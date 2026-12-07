@@ -179,8 +179,9 @@ struct ChatView: View {
             .allowsHitTesting(false)
 
             if isFace {
+                // 贴住圆的下沿，压进去一点，像挂在玻璃边上
                 NamePill(title: "在呢", status: store.stateText, working: store.busy)
-                    .padding(.top, faceSide + 8)
+                    .padding(.top, faceSide - 12)
                     .transition(.opacity)
             }
         }

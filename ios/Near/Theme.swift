@@ -243,7 +243,7 @@ struct NearSegment: View {
     }
 }
 
-/// 圆脸下面的胶囊：上面是名字，下面一行才是状态（照豆包那个来）
+/// 圆脸下面挂着的那块玻璃：上面是名字，下面一行才是状态（照豆包那个来）
 struct NamePill: View {
     let title: String
     let status: String
@@ -268,9 +268,9 @@ struct NamePill: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 17)
         .padding(.vertical, 7)
-        .background(GlassSurface(radius: 17, strength: 0.9))
+        .background(GlassSurface(radius: 18, strength: 1.15))
     }
 }
 
