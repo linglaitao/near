@@ -9,27 +9,29 @@ struct CharacterSettingsPage: View {
 
     @StateObject private var bridge = Live2DBridge()
 
+    // 预览尺寸：圆圈是方的，全身是竖的
+    private var isFacePreview: Bool { !store.role.fullBody }
+    private var previewW: CGFloat { isFacePreview ? 148 : 200 }
+    private var previewH: CGFloat { isFacePreview ? 148 : 268 }
+    private var previewR: CGFloat { isFacePreview ? 74 : 26 }
+
     var body: some View {
         VStack(spacing: 0) {
 
             // 预览和「圆圈 / 全身」钉在顶上，滚到哪儿都能切形态看效果
             VStack(spacing: 12) {
-                let isFace = !store.role.fullBody
-                let pw: CGFloat = isFace ? 148 : 200
-                let ph: CGFloat = isFace ? 148 : 268
-                let pr: CGFloat = isFace ? 74 : 26
-
                 ZStack {
-                    RoundedRectangle(cornerRadius: pr, style: isFace ? .circular : .continuous)
+                    RoundedRectangle(cornerRadius: previewR,
+                                     style: isFacePreview ? .circular : .continuous)
                         .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: pw + 2, height: ph + 2)
+                        .frame(width: previewW + 2, height: previewH + 2)
 
                     Live2DView(
                         character: store.role.character,
                         settings: store.role,
                         command: store.command,
-                        faceMode: isFace,
+                        faceMode: isFacePreview,
                         bridge: bridge,
                         onReady: { _ in },
                         onTap: { part, _ in
@@ -37,11 +39,12 @@ struct CharacterSettingsPage: View {
                         },
                         onError: { _ in }
                     )
-                    .frame(width: pw, height: ph)
-                    .clipShape(RoundedRectangle(cornerRadius: pr, style: isFace ? .circular : .continuous))
+                    .frame(width: previewW, height: previewH)
+                    .clipShape(RoundedRectangle(cornerRadius: previewR,
+                                                style: isFacePreview ? .circular : .continuous))
                 }
                 .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
-                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: isFace)
+                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: isFacePreview)
 
                 NearSegment(
                     options: ["圆圈", "全身"],
@@ -166,8 +169,9 @@ struct CharacterSettingsPage: View {
             Text("模型授权：CC BY-NC-SA 4.0 · 上善无形 / ZipZipPipe / 氵六青")
                 .font(.system(size: 11))
                 .foregroundColor(Palette.faint)
+                .multilineTextAlignment(.center)
                 .padding(.top, 4)
-                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 190 + Screen.bottom)
