@@ -92,7 +92,7 @@ struct CharacterSettingsPage: View {
             // 圆脸取景
             group("圆脸取景") {
                 VStack(spacing: 0) {
-                    Text("只在「圆圈」形态下生效。脸偏上就把位置调小，想只露头肩就加大倍数。")
+                    Text("上面两根管取景（框住哪一块），下面两根管那个圈本身。都是「圆圈」形态下才看得到效果。")
                         .font(.system(size: 12))
                         .foregroundColor(Palette.dim)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,6 +113,20 @@ struct CharacterSettingsPage: View {
                                    set: { store.role.faceZoom = $0 }
                                ),
                                range: 1.5...6.0, unit: "×", decimals: 1)
+                    divider
+                    sliderRow("圆圈大小",
+                              value: Binding(
+                                  get: { store.role.faceSize },
+                                  set: { store.role.faceSize = $0 }
+                              ),
+                              range: 100...200, unit: "")
+                    divider
+                    sliderRow("离顶距离",
+                              value: Binding(
+                                  get: { store.role.faceTop },
+                                  set: { store.role.faceTop = $0 }
+                              ),
+                              range: 0...140, unit: "")
                 }
             }
 

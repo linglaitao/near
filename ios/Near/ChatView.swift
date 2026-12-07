@@ -91,8 +91,8 @@ struct ChatView: View {
             t.onTap = { p in
                 if store.faceMode {
                     // 小形态：点那个圆切回全身
-                    let top = Screen.top + 18
-                    let r = Metrics.faceSize
+                    let top = Screen.top + CGFloat(store.role.faceTop)
+                    let r = CGFloat(store.role.faceSize)
                     let cx = Screen.width / 2
                     if abs(p.x - cx) < r / 2 && p.y > top - 8 && p.y < top + r + 30 {
                         store.toggleFaceMode()
@@ -122,9 +122,11 @@ struct ChatView: View {
 
     private var characterLayer: some View {
         let isFace = store.faceMode
-        let side: CGFloat = isFace ? Metrics.faceSize : Screen.width
-        let boxH: CGFloat = isFace ? Metrics.faceSize : stageH
-        let radius: CGFloat = isFace ? Metrics.faceSize / 2 : 0
+        let faceSide = CGFloat(store.role.faceSize)
+        let faceTopInset = CGFloat(store.role.faceTop)
+        let side: CGFloat = isFace ? faceSide : Screen.width
+        let boxH: CGFloat = isFace ? faceSide : stageH
+        let radius: CGFloat = isFace ? faceSide / 2 : 0
 
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
@@ -178,12 +180,12 @@ struct ChatView: View {
 
             if isFace {
                 NamePill(title: "在呢", status: store.stateText, working: store.busy)
-                    .padding(.top, Metrics.faceSize + 8)
+                    .padding(.top, faceSide + 8)
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, isFace ? Screen.top + 18 : 0)
+        .padding(.top, isFace ? Screen.top + faceTopInset : 0)
     }
 
     // MARK: - 消息流

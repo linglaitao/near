@@ -32,6 +32,10 @@ struct CharacterSettings: Codable, Equatable {
     var faceCenterSmall: Double = 0.13
     var faceZoomSmall: Double = 4.6
 
+    // 小形态那个圈本身的大小和在屏幕上的位置，也放设置里调
+    var faceSize: Double = 132       // 100 ~ 200
+    var faceTop: Double = 18         // 离安全区顶端多少
+
     var faceCenter: Double {
         get { character == .big ? faceCenterBig : faceCenterSmall }
         set {
