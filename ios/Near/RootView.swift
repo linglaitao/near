@@ -51,7 +51,7 @@ struct RootView: View {
                 openSettings: openSettings
             )
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, 16 + Screen.bottom)
+            .padding(.bottom, 8 + Screen.bottom)
             .opacity(dockVisible ? 1 : 0)
             .offset(y: dockVisible ? 0 : 40)
             .allowsHitTesting(dockVisible)

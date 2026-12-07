@@ -26,10 +26,11 @@ struct DockBar: View {
             }
         }
         .frame(height: Metrics.dockH)
-        .background(GlassSurface(radius: Metrics.dockH / 2, strength: 1.35))
+        .background(GlassSurface(radius: Metrics.dockH / 2, strength: 1.1).allowsHitTesting(false))
         .overlay(
             Capsule()
-                .strokeBorder(Color(hex: 0xE6EAEF), lineWidth: 1)
+                .strokeBorder(Color(hex: 0xE6EAEF).opacity(0.55), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .padding(.horizontal, Metrics.dockInset)
     }

@@ -35,6 +35,10 @@ struct Live2DView: UIViewRepresentable {
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
+        if #available(iOS 15.0, *) {
+            // 这层默认是白的，圆脸裁剪时会在边上露出一个方块
+            web.underPageBackgroundColor = .clear
+        }
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never

@@ -527,11 +527,12 @@ struct ChatView: View {
             .background(
                 RoundedRectangle(cornerRadius: 30, style: .continuous)
                     .fill(Color.clear)
-                    .background(GlassSurface(radius: 30, strength: 1.0))
+                    .background(GlassSurface(radius: 30, strength: 0.85).allowsHitTesting(false))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .strokeBorder(Color(hex: 0xE6EAEF), lineWidth: 1)
+                    .strokeBorder(Color(hex: 0xE6EAEF).opacity(0.55), lineWidth: 1)
+                    .allowsHitTesting(false)
             )
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)
