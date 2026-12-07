@@ -30,9 +30,7 @@ struct CharacterCommand: Equatable {
     }
 }
 
-@MainActor
 final class AppStore: ObservableObject {
-
     // MARK: 导航
     @Published var tab: AppTab = .chat
     @Published var faceMode: Bool = false          // true = 小形态（圆脸）

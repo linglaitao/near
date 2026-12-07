@@ -1,23 +1,24 @@
 import SwiftUI
 import UIKit
+import Combine
 
-/// 屏幕尺寸与安全区（启动后不变，缓存一次）
+/// 屏幕尺寸与安全区（每次都问一下窗口，首帧拿不到就回落到常见值）
 enum Screen {
-    static let bounds: CGRect = {
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let win = scene.windows.first {
-            return win.bounds
-        }
-        return UIScreen.main.bounds
-    }()
+    static var window: UIWindow? {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return nil }
+        return scene.windows.first
+    }
 
-    static let insets: UIEdgeInsets = {
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let win = scene.windows.first {
-            return win.safeAreaInsets
+    static var bounds: CGRect {
+        window?.bounds ?? UIScreen.main.bounds
+    }
+
+    static var insets: UIEdgeInsets {
+        if let i = window?.safeAreaInsets, i.top > 0 {
+            return i
         }
         return UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
-    }()
+    }
 
     static var width: CGFloat { bounds.width }
     static var height: CGFloat { bounds.height }
@@ -33,10 +34,18 @@ struct ChatView: View {
     @State private var showPlus = false
     @State private var showModePanel = false
     @State private var showWorkspacePop = false
+    @State private var kbHeight: CGFloat = 0
     @FocusState private var inputFocused: Bool
 
     private var H: CGFloat { Screen.height }
     private var stageH: CGFloat { H * (store.isEmptySession ? 0.40 : 0.46) }
+
+    /// 键盘弹起时输入条浮在键盘上，收起时落在胶囊上方
+    private var composerBottom: CGFloat {
+        kbHeight > 0
+            ? kbHeight + 10
+            : 16 + Metrics.dockH + 14 + Screen.bottom
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -54,6 +63,8 @@ struct ChatView: View {
 
             composer
             dock
+                .opacity(kbHeight > 0 ? 0 : 1)
+                .allowsHitTesting(kbHeight == 0)
 
             if showPlus {
                 plusSheet
@@ -68,6 +79,18 @@ struct ChatView: View {
             }
         }
         .ignoresSafeArea()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let h = max(0, Screen.height - frame.origin.y)
+            withAnimation(.easeOut(duration: 0.22)) {
+                kbHeight = h > 40 ? h : 0
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.22)) {
+                kbHeight = 0
+            }
+        }
     }
 
     // MARK: - 角色
@@ -401,7 +424,7 @@ struct ChatView: View {
         )
         .padding(.horizontal, Metrics.dockInset)
         .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 16 + Metrics.dockH + 14 + Screen.bottom)
+        .padding(.bottom, composerBottom)
     }
 
     // MARK: - 底部胶囊

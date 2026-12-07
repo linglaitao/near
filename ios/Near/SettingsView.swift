@@ -212,9 +212,9 @@ struct SettingsView: View {
                     Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
                 }
 
-                ForEach(Array(g.rows.enumerated()), id: \.element.id) { idx, row in
+                ForEach(g.rows) { row in
                     rowView(row)
-                    if idx != g.rows.count - 1 {
+                    if row.id != g.rows.last?.id {
                         Divider()
                             .overlay(Color(hex: 0x8C9BAF).opacity(0.14))
                             .padding(.leading, 16)
