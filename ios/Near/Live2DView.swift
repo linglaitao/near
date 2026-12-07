@@ -176,7 +176,7 @@ enum Live2DScript {
         let js = """
         (function(){
           if (!window.dshNear) return false;
-          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts)});
+          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts),faceCenter:\(String(format: "%.3f", s.faceCenter)),faceZoom:\(String(format: "%.2f", s.faceZoom))});
           return true;
         })();
         """

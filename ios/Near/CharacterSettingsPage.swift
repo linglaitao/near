@@ -89,6 +89,25 @@ struct CharacterSettingsPage: View {
                 }
             }
 
+            // 圆脸取景
+            group("圆脸取景") {
+                VStack(spacing: 0) {
+                    Text("只在「圆圈」形态下生效。脸偏上就把位置调小，想只露头肩就加大倍数。")
+                        .font(.system(size: 12))
+                        .foregroundColor(Palette.dim)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
+
+                    sliderRowF("脸的位置", value: $store.role.faceCenter,
+                               range: 0...1, unit: "", decimals: 2)
+                    divider
+                    sliderRowF("放大倍数", value: $store.role.faceZoom,
+                               range: 1.5...6.0, unit: "×", decimals: 1)
+                }
+            }
+
             // 交互行为
             group("交互行为") {
                 VStack(spacing: 0) {
@@ -241,6 +260,26 @@ struct CharacterSettingsPage: View {
                     .foregroundColor(Palette.ink)
                 Spacer()
                 Text("\(Int(value.wrappedValue))\(unit)")
+                    .font(.system(size: 13))
+                    .foregroundColor(Palette.dim)
+            }
+            Slider(value: value, in: range)
+                .tint(Palette.blue)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func sliderRowF(_ title: String, value: Binding<Double>,
+                            range: ClosedRange<Double>, unit: String,
+                            decimals: Int) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(Palette.ink)
+                Spacer()
+                Text(String(format: "%.\(decimals)f%@", value.wrappedValue, unit))
                     .font(.system(size: 13))
                     .foregroundColor(Palette.dim)
             }

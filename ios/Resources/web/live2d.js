@@ -42,6 +42,8 @@
   /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
   var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true };
   var faceMode = false;
+  // 圆脸取景：设置页那两根滑杆推过来的，没推过就用角色表里的默认值
+  var faceOverride = { center: null, zoom: null };
 
   /* ---------- 状态机 ---------- */
   var STATES = {
@@ -132,11 +134,15 @@
     var k = Math.max(0.2, cfg.scale / 65);
 
     if (faceMode) {
-      // 圆脸：按角色各自的 center/zoom 取景，眼睛落在圆心
-      var f = ch.face || { center: 0.30, zoom: 3.2 };
-      var s = (h / b.height) * f.zoom * k;
-      // 圆脸里也要认「垂直位置」，不然设置页那根滑杆就是死的
-      var shift = ((cfg.offsetY - 40) / 100) * h * 0.35;
+      // 圆脸：按角色各自的 center/zoom 取景，眼睛落在圆心。
+      // 这里不吃「角色大小」那个倍率——两根滑杆各管一头，不然调小脸会连身子一起露出来
+      var base = ch.face || { center: 0.30, zoom: 3.2 };
+      var f = {
+        center: faceOverride.center != null ? faceOverride.center : base.center,
+        zoom: faceOverride.zoom != null ? faceOverride.zoom : base.zoom
+      };
+      var s = (h / b.height) * f.zoom;
+      var shift = ((cfg.offsetY - 40) / 100) * h * 0.18;
       model.scale.set(s);
       model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
       model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
@@ -485,6 +491,8 @@
         hiddenParts = obj.hideParts.slice();
         applyHiddenParts();
       }
+      if (obj.faceCenter != null) faceOverride.center = +obj.faceCenter;
+      if (obj.faceZoom != null) faceOverride.zoom = +obj.faceZoom;
       fit();
       return true;
     },

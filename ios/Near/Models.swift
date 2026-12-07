@@ -25,6 +25,27 @@ struct CharacterSettings: Codable, Equatable {
     var fullBody: Bool = true       // true 全身 / false 圆圈
     var hideNose: Bool = true       // 大鱼那两块黑矩形鼻子（Part10 / Part46）
 
+    // 圆脸取景：center 是「脸落在模型高度的哪个位置」，zoom 是放大倍数。
+    // 两个角色差得远，各存一份，不然换人就得重调
+    var faceCenterBig: Double = 0.26
+    var faceZoomBig: Double = 3.0
+    var faceCenterSmall: Double = 0.42
+    var faceZoomSmall: Double = 3.2
+
+    var faceCenter: Double {
+        get { character == .big ? faceCenterBig : faceCenterSmall }
+        set {
+            if character == .big { faceCenterBig = newValue } else { faceCenterSmall = newValue }
+        }
+    }
+
+    var faceZoom: Double {
+        get { character == .big ? faceZoomBig : faceZoomSmall }
+        set {
+            if character == .big { faceZoomBig = newValue } else { faceZoomSmall = newValue }
+        }
+    }
+
     static let `default` = CharacterSettings()
 }
 
