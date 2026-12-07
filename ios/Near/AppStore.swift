@@ -47,6 +47,8 @@ final class AppStore: ObservableObject {
     @Published var isEmptySession: Bool = true
     /// 底部弹出面板开着的时候，常亮底栏要让位
     @Published var sheetOpen: Bool = false
+    /// 往下翻的时候把底栏和输入条收起来，往上翻再浮回来
+    @Published var chromeHidden: Bool = false
 
     // MARK: 角色
     @Published var role: CharacterSettings = .default {

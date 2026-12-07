@@ -40,6 +40,8 @@ struct ChatView: View {
     @State private var showWorkspacePop = false
     @State private var showWorkspacePicker = false
     @State private var kbHeight: CGFloat = 0
+    @State private var lastScrollY: CGFloat = 0
+    @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
 
@@ -208,28 +210,60 @@ struct ChatView: View {
         .padding(.top, isFace ? Screen.top + faceTopInset : 0)
     }
 
+    // MARK: - 滚动联动
+
+    private func handleScroll(_ y: CGFloat) {
+        let delta = y - lastScrollY
+        lastScrollY = y
+        guard !store.isEmptySession else { return }
+        // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
+        if delta < -6, y < -60, !store.chromeHidden {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                store.chromeHidden = true
+            }
+        } else if delta > 6, store.chromeHidden {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+                store.chromeHidden = false
+            }
+        }
+    }
+
     // MARK: - 消息流
 
     private var messageLayer: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 1).id("top")
-
-                    ForEach(store.items) { item in
-                        switch item {
-                        case .msg(let m):
-                            bubble(m)
-                        case .tool(let t):
-                            toolRow(t)
-                        }
+                VStack(spacing: 0) {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: ScrollOffsetKey.self,
+                            value: geo.frame(in: .named("msgScroll")).minY
+                        )
                     }
+                    .frame(height: 0)
 
-                    Color.clear.frame(height: 1).id("bottom")
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        Color.clear.frame(height: 1).id("top")
+
+                        ForEach(store.items) { item in
+                            switch item {
+                            case .msg(let m):
+                                bubble(m)
+                            case .tool(let t):
+                                toolRow(t)
+                            }
+                        }
+
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
+                    .padding(.bottom, 216 + Screen.bottom)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
-                .padding(.bottom, 216 + Screen.bottom)
+            }
+            .coordinateSpace(name: "msgScroll")
+            .onPreferenceChange(ScrollOffsetKey.self) { y in
+                handleScroll(y)
             }
             .mask(
                 LinearGradient(
@@ -548,6 +582,9 @@ struct ChatView: View {
         .padding(.horizontal, Metrics.dockInset)
         .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(.bottom, composerBottom)
+        .offset(y: store.chromeHidden ? 140 : 0)
+        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+        .opacity(store.chromeHidden ? 0 : 1)
     }
 
     // MARK: - 工作区选择

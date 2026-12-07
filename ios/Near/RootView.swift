@@ -52,9 +52,10 @@ struct RootView: View {
             )
             .frame(maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, 8 + Screen.bottom)
-            .opacity(dockVisible ? 1 : 0)
-            .offset(y: dockVisible ? 0 : 40)
-            .allowsHitTesting(dockVisible)
+            .opacity(dockVisible ? (store.chromeHidden ? 0 : 1) : 0)
+            .offset(y: dockVisible ? (store.chromeHidden ? 110 : 0) : 40)
+            .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+            .allowsHitTesting(dockVisible && !store.chromeHidden)
             .animation(.easeInOut(duration: 0.24), value: dockVisible)
             .zIndex(10)
         }
