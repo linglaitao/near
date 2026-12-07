@@ -88,6 +88,14 @@ struct ChatView: View {
                     bridge.gaze(value.location,
                                 in: CGSize(width: Screen.width, height: Screen.height))
                 }
+                .onEnded { value in
+                    // 轻轻一下算「摸她」：角色区域里按高度分头身
+                    let moved = abs(value.translation.width) + abs(value.translation.height)
+                    guard moved < 8, !store.faceMode else { return }
+                    guard value.location.y < stageH else { return }
+                    let head = value.location.y < stageH * 0.45
+                    store.pump(.emotion(head ? "shy" : "happy"))
+                }
         )
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -170,6 +178,8 @@ struct ChatView: View {
                         endPoint: .bottom
                     )
                 )
+                // 她自己不拦触摸：那块地方要能照常滚消息，点她也由整页手势判定
+                .allowsHitTesting(false)
                 .frame(maxHeight: .infinity, alignment: .top)
             }
         }
@@ -424,6 +434,7 @@ struct ChatView: View {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
                         showPlus = true
                     }
+                    store.sheetOpen = true
                 } label: {
                     ZStack {
                         Circle().fill(Color.white.opacity(0.60))
@@ -493,6 +504,7 @@ struct ChatView: View {
                 .ignoresSafeArea()
                 .onTapGesture {
                     withAnimation(.easeOut(duration: 0.24)) { showPlus = false }
+                    store.sheetOpen = false
                 }
 
             VStack(spacing: 14) {

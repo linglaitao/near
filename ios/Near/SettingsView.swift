@@ -40,6 +40,12 @@ struct SettingsView: View {
             TextField("值", text: $editText)
             Button("取消", role: .cancel) {}
             Button("好") {
+                let v = editText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if editingRow?.label == "更换 Key" {
+                    UserDefaults.standard.set(v, forKey: "near.apikey")
+                    showToast(v.isEmpty ? "Key 清空了" : "Key 存好了，下一条就生效")
+                    return
+                }
                 if let row = editingRow {
                     store.texts[row.label] = editText
                     if case .input(let key, _) = row.kind {
@@ -352,6 +358,12 @@ struct SettingsView: View {
 
         case .action(let cta, let go):
             Button {
+                if r.label == "更换 Key" {
+                    editingRow = r
+                    editText = ChatService.shared.apiKey
+                    showEditor = true
+                    return
+                }
                 if let go = go { push(go) } else { showToast("\(r.label)还没接上") }
             } label: {
                 rowShell(r) {

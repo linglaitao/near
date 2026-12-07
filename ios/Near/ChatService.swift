@@ -6,7 +6,12 @@ struct ChatService {
 
     static let shared = ChatService()
 
+    /// 设置页里填过的优先，其次才是编译时注入的那把
     var apiKey: String {
+        if let saved = UserDefaults.standard.string(forKey: "near.apikey"),
+           !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return saved.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let v = (Bundle.main.object(forInfoDictionaryKey: "DSKey") as? String) ?? ""
         return v.trimmingCharacters(in: .whitespacesAndNewlines)
     }

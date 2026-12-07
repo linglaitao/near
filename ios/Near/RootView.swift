@@ -19,6 +19,7 @@ struct RootView: View {
     /// 一级页面常亮；进了二级页面（设置里的子页）就收起来
     private var dockVisible: Bool {
         guard kbHeight == 0 else { return false }
+        if store.sheetOpen { return false }
         if showSettings && settingsDepth > 1 { return false }
         return true
     }
