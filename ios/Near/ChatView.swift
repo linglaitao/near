@@ -117,14 +117,23 @@ struct ChatView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let h = max(0, Screen.height - frame.origin.y)
-            withAnimation(.easeOut(duration: 0.22)) {
+            // 跟着系统的动画曲线走，玻璃才不会在键盘弹起时被拉扯
+            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
+            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
+            withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
                 kbHeight = h > 40 ? h : 0
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
-                kbHeight = 0
-            }
+    }
+
+    private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
+        switch curve {
+        case .easeIn:    return .easeIn(duration: duration)
+        case .easeOut:   return .easeOut(duration: duration)
+        case .linear:    return .linear(duration: duration)
+        case .easeInOut: return .easeInOut(duration: duration)
+        @unknown default: return .easeInOut(duration: duration)
         }
     }
 
@@ -531,7 +540,7 @@ struct ChatView: View {
             .padding(.vertical, 8)
             .frame(height: 50)
             .background(
-                GlassSurface(radius: 30, strength: 0.85)
+                GlassSurface(radius: 25, thin: true, glow: inputFocused)
                     .allowsHitTesting(false)
             )
         }

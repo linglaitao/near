@@ -57,17 +57,34 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 纯系统材质，没有一层是我自己画的。
-/// 形状（圆角/胶囊）得自己裁，系统玻璃只给材质不给轮廓——裁形状不算伪造。
+/// 纯系统材质，没有一层是假的。
+/// thin = 最薄那档（输入框）；glow = 聚焦时边缘泛光
 struct GlassSurface: View {
     var radius: CGFloat = 26
-    var strength: Double = 1.0          // 兼容老调用，现在不参与计算
+    var strength: Double = 1.0          // 兼容老调用，不参与计算
     var showsHighlight: Bool = true
     var tint: Color = .clear
+    var thin: Bool = false
+    var glow: Bool = false
 
     var body: some View {
-        NativeGlassLayer(fallbackStyle: .systemThinMaterialLight)
-            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        NativeGlassLayer(
+            thin: thin,
+            fallbackStyle: thin ? .systemUltraThinMaterial : .systemThinMaterialLight
+        )
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            // 那圈 1px 的高光边：平时细白，聚焦时更亮
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Color.white.opacity(glow ? 0.95 : 0.55), lineWidth: 1)
+        )
+        .overlay(
+            // 聚焦时的微泛光
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Color.white.opacity(glow ? 0.55 : 0), lineWidth: 3)
+                .blur(radius: 5)
+        )
+        .animation(.easeOut(duration: 0.22), value: glow)
     }
 }
 
