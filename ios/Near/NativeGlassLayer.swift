@@ -16,7 +16,16 @@ struct NativeGlassLayer: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
-        apply(to: uiView)
+        // 只在材质真的变了才重设，反复赋值会让玻璃闪
+        let want: UIVisualEffect
+        if #available(iOS 26.0, *) {
+            want = UIGlassEffect(style: .regular)
+        } else {
+            want = UIBlurEffect(style: fallbackStyle)
+        }
+        if String(describing: type(of: uiView.effect)) != String(describing: type(of: want)) {
+            uiView.effect = want
+        }
     }
 
     private func apply(to view: UIVisualEffectView) {

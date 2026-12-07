@@ -89,9 +89,9 @@ struct SettingsView: View {
                     }
                 } label: {
                     ZStack {
-                        Circle().fill(Color.white.opacity(0.72))
+                        GlassSurface(radius: 16, strength: 0.85)
                             .frame(width: 32, height: 32)
-                            .shadow(color: Palette.shadow.opacity(0.07), radius: 5, x: 0, y: 2)
+                            .allowsHitTesting(false)
                         Image(systemName: "chevron.left")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(Color(hex: 0x5B6570))

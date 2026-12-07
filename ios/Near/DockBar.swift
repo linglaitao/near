@@ -28,11 +28,6 @@ struct DockBar: View {
                 GlassSurface(radius: Metrics.dockH / 2, strength: 1.1)
                     .allowsHitTesting(false)
             )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color(hex: 0xE6EAEF).opacity(0.5), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
 
             // 单独的圆：切换大小模式
             Button {
@@ -53,11 +48,6 @@ struct DockBar: View {
                         .foregroundColor(active == .her ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
                 }
                 .frame(width: Metrics.dockH, height: Metrics.dockH)
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.7), lineWidth: 1)
-                        .allowsHitTesting(false)
-                )
             }
             .buttonStyle(GlassPressStyle())
         }

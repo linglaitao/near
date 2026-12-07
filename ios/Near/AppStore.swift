@@ -332,8 +332,8 @@ final class AppStore: ObservableObject {
 
     /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致
     func setFullBody(_ v: Bool) {
-        role.fullBody = v
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            role.fullBody = v
             faceMode = !v
         }
     }

@@ -50,7 +50,7 @@ struct ChatView: View {
     private var composerBottom: CGFloat {
         kbHeight > 0
             ? kbHeight + 10
-            : 16 + Metrics.dockH + 14 + Screen.bottom
+            : 8 + Metrics.dockH + 14 + Screen.bottom
     }
 
     var body: some View {
@@ -107,6 +107,12 @@ struct ChatView: View {
                 let head = p.y < stageH * 0.45
                 store.pump(.emotion(head ? "shy" : "happy"))
             }
+        }
+        .onChange(of: showModePanel) { v in
+            store.sheetOpen = v || showPlus || showWorkspacePicker
+        }
+        .onChange(of: showWorkspacePicker) { v in
+            store.sheetOpen = v || showPlus || showModePanel
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -391,10 +397,9 @@ struct ChatView: View {
                     openSettings("home")
                 } label: {
                     ZStack {
-                        Circle()
-                            .fill(Color.white.opacity(0.72))
+                        GlassSurface(radius: 15, strength: 0.8)
                             .frame(width: 30, height: 30)
-                            .shadow(color: Palette.shadow.opacity(0.07), radius: 5, x: 0, y: 2)
+                            .allowsHitTesting(false)
                         HStack(spacing: 2.5) {
                             ForEach(0..<3, id: \.self) { _ in
                                 Circle()
@@ -481,8 +486,9 @@ struct ChatView: View {
                     store.sheetOpen = true
                 } label: {
                     ZStack {
-                        Circle().fill(Color.white.opacity(0.60))
+                        GlassSurface(radius: 15, strength: 0.8)
                             .frame(width: 30, height: 30)
+                            .allowsHitTesting(false)
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundColor(Color(hex: 0x6E7885))
@@ -525,13 +531,7 @@ struct ChatView: View {
             .padding(.vertical, 8)
             .frame(height: 50)
             .background(
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .fill(Color.clear)
-                    .background(GlassSurface(radius: 30, strength: 0.85).allowsHitTesting(false))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .strokeBorder(Color(hex: 0xE6EAEF).opacity(0.55), lineWidth: 1)
+                GlassSurface(radius: 30, strength: 0.85)
                     .allowsHitTesting(false)
             )
         }
@@ -858,11 +858,7 @@ struct ChatView: View {
                 }
                 .frame(width: 250, alignment: .leading)
                 .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.98))
-                        .shadow(color: Palette.shadow.opacity(0.18), radius: 22, x: 0, y: 12)
-                )
+                .background(GlassSurface(radius: 22, strength: 1.1))
                 .padding(.trailing, 16)
             }
             Spacer()
