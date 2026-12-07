@@ -79,10 +79,7 @@ struct SessionsView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(4)
-                .background(
-                    Capsule().fill(Color.white.opacity(0.75))
-                        .shadow(color: Palette.shadow.opacity(0.07), radius: 6, x: 0, y: 2)
-                )
+                .background(GlassSurface(radius: 22, strength: 0.9))
                 .padding(.trailing, 14)
             }
         }
@@ -336,19 +333,13 @@ struct SessionsView: View {
                 Spacer().frame(height: 24 + Screen.bottom)
             }
             .padding(.horizontal, 16)
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(Color(hex: 0xF8FAFD).opacity(0.97))
-                    .shadow(color: Palette.shadow.opacity(0.14), radius: 20, x: 0, y: -6)
-            )
+            .background(GlassSurface(radius: 26, strength: 1.15))
             .transition(.move(edge: .bottom))
         }
     }
 
     private var cardBG: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color.white)
-            .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
+        GlassSurface(radius: 18, strength: 0.7)
     }
 
     private func modelRow(_ title: String, sub: String, id: String) -> some View {

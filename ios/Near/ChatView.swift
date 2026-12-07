@@ -323,8 +323,7 @@ struct ChatView: View {
                         .foregroundColor(Palette.inkSoft)
                         .padding(.horizontal, 15)
                         .padding(.vertical, 11)
-                        .background(Capsule().fill(Color.white.opacity(0.92)))
-                        .shadow(color: Palette.shadow.opacity(0.08), radius: 7, x: 0, y: 4)
+                        .background(GlassSurface(radius: 22, strength: 0.85))
                 }
                 .buttonStyle(GlassPressStyle())
             }
@@ -517,8 +516,8 @@ struct ChatView: View {
                     sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
                              action: { openSettings("model") })
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
-                .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
+                .background(GlassSurface(radius: 18, strength: 0.7))
+                
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
@@ -530,26 +529,21 @@ struct ChatView: View {
                               subtitle: "用共享任务板协调多个智能体的分工，复杂任务表现更好",
                               key: "team", on: false)
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
-                .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
+                .background(GlassSurface(radius: 18, strength: 0.7))
+                
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
                     sheetRow(icon: Icon.shield, title: "访问模式", value: "完全权限",
                              action: { openSettings("perm") })
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
-                .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
+                .background(GlassSurface(radius: 18, strength: 0.7))
+                
                 .padding(.horizontal, 16)
 
                 Spacer().frame(height: 28 + Screen.bottom)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(Color(hex: 0xF8FAFD).opacity(0.97))
-                    .background(BlurLayer(style: .systemThickMaterialLight).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)))
-                    .shadow(color: Palette.shadow.opacity(0.14), radius: 20, x: 0, y: -6)
-            )
+            .background(GlassSurface(radius: 26, strength: 1.15))
             .transition(.move(edge: .bottom))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -566,8 +560,7 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 84)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
-        .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
+        .background(GlassSurface(radius: 18, strength: 0.7))
     }
 
     private func sheetRow(icon: String, title: String, value: String? = nil,

@@ -227,15 +227,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.white.opacity(0.82))
-                    .background(
-                        BlurLayer(style: .systemUltraThinMaterialLight)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    )
-                    .shadow(color: Palette.shadow.opacity(0.06), radius: 11, x: 0, y: 6)
-            )
+            .background(GlassSurface(radius: 20, strength: 0.72))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
