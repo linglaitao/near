@@ -75,9 +75,9 @@ struct CharacterSettingsPage: View {
             // 外观调整
             group("外观调整") {
                 VStack(spacing: 0) {
-                    sliderRow("角色大小", value: $store.role.scale, range: 30...120, unit: "%")
+                    sliderRow("角色大小", value: $store.role.scale, range: 20...200, unit: "%")
                     divider
-                    sliderRow("垂直位置", value: $store.role.offsetY, range: 0...100, unit: "%")
+                    sliderRow("垂直位置", value: $store.role.offsetY, range: -100...200, unit: "%")
                     divider
                     sliderRow("透明度", value: $store.role.opacity, range: 20...100, unit: "%")
                     divider
@@ -119,14 +119,14 @@ struct CharacterSettingsPage: View {
                                   get: { store.role.faceSize },
                                   set: { store.role.faceSize = $0 }
                               ),
-                              range: 100...200, unit: "")
+                              range: 80...280, unit: "")
                     divider
                     sliderRow("离顶距离",
                               value: Binding(
                                   get: { store.role.faceTop },
                                   set: { store.role.faceTop = $0 }
                               ),
-                              range: 0...140, unit: "")
+                              range: 0...320, unit: "")
                 }
             }
 

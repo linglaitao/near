@@ -142,7 +142,7 @@
         zoom: faceOverride.zoom != null ? faceOverride.zoom : base.zoom
       };
       var s = (h / b.height) * f.zoom;
-      var shift = ((cfg.offsetY - 40) / 100) * h * 0.18;
+      var shift = ((cfg.offsetY - 40) / 100) * h * 0.6;
       model.scale.set(s);
       model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
       model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
