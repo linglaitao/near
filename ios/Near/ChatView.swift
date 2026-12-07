@@ -114,76 +114,65 @@ struct ChatView: View {
     // MARK: - 角色
 
     private var characterLayer: some View {
-        Group {
-            if store.faceMode {
-                // 小形态：132 的圆，压在内容上
-                VStack(spacing: 6) {
-                    Live2DView(
-                        character: store.role.character,
-                        settings: store.role,
-                        command: store.command,
-                        faceMode: true,
-                        bridge: bridge,
-                        onReady: { _ in store.characterReady = true },
-                        onTap: { _, _ in },
-                        onError: { store.characterError = $0 }
-                    )
-                    .frame(width: Metrics.faceSize, height: Metrics.faceSize)
-                    .clipShape(Circle())
-                    .overlay(
-                        // 圆脸那圈玻璃边：外亮内冷，纯白底上才立得起来
-                        Circle().strokeBorder(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: Color.white, location: 0),
-                                    .init(color: Color(hex: 0xE1EAF5), location: 0.45),
-                                    .init(color: Color.white, location: 1)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 2.5
-                        )
-                    )
-                    .background(
-                        Circle().fill(Color(hex: 0xEAF0F6))
-                    )
-                    .shadow(color: Palette.shadow.opacity(0.12), radius: 12, x: 0, y: 6)
+        let isFace = store.faceMode
+        let side: CGFloat = isFace ? Metrics.faceSize : Screen.width
+        let boxH: CGFloat = isFace ? Metrics.faceSize : stageH
+        let radius: CGFloat = isFace ? Metrics.faceSize / 2 : 0
 
-                    NamePill(title: "在呢", status: store.stateText, working: store.busy)
+        // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
+        return ZStack(alignment: .top) {
+            Live2DView(
+                character: store.role.character,
+                settings: store.role,
+                command: store.command,
+                faceMode: isFace,
+                bridge: bridge,
+                onReady: { _ in store.characterReady = true },
+                onTap: { _, _ in },
+                onError: { store.characterError = $0 }
+            )
+            .frame(width: side, height: boxH)
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
+                                  lineWidth: isFace ? 2.5 : 0)
+            )
+            .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
+                    radius: isFace ? 12 : 0, x: 0, y: isFace ? 6 : 0)
+            .mask(
+                Group {
+                    if isFace {
+                        Color.black
+                    } else {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black.opacity(0.96), location: 0.38),
+                                .init(color: .black.opacity(0.55), location: 0.66),
+                                .init(color: .clear, location: 0.98)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, Screen.top + 18)
-            } else {
-                Live2DView(
-                    character: store.role.character,
-                    settings: store.role,
-                    command: store.command,
-                    faceMode: false,
-                    bridge: bridge,
-                    onReady: { _ in store.characterReady = true },
-                    onTap: { _, _ in },
-                    onError: { store.characterError = $0 }
-                )
-                .frame(width: Screen.width, height: stageH)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black.opacity(0.96), location: 0.38),
-                            .init(color: .black.opacity(0.55), location: 0.66),
-                            .init(color: .clear, location: 0.98)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                // 她自己不拦触摸：那块地方要能照常滚消息，点她也由整页手势判定
-                .allowsHitTesting(false)
-                .frame(maxHeight: .infinity, alignment: .top)
+            )
+            // 她自己不拦触摸：那块地方要能照常滚消息，点她也由整页手势判定
+            .allowsHitTesting(false)
+
+            if isFace {
+                NamePill(title: "在呢", status: store.stateText, working: store.busy)
+                    .padding(.top, Metrics.faceSize + 8)
+                    .transition(.opacity)
             }
         }
-        .allowsHitTesting(!showPlus)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, isFace ? Screen.top + 18 : 0)
     }
 
     // MARK: - 消息流
