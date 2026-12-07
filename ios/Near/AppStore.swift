@@ -25,7 +25,6 @@ struct CharacterCommand: Equatable {
         let parts = s.hideNose ? "['Part10','Part46']" : "[]"
         let js = """
         dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts)});
-        dshNear.face(\(!s.fullBody));
         """
         return CharacterCommand(js: js)
     }
@@ -76,6 +75,7 @@ final class AppStore: ObservableObject {
 
     init() {
         loadRole()
+        faceMode = !role.fullBody
         loadDemo()
     }
 
@@ -263,7 +263,16 @@ final class AppStore: ObservableObject {
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             faceMode.toggle()
         }
-        pump(.config(role))
+        // 记住上次：设置页的「默认形态」跟这里同步
+        role.fullBody = !faceMode
+    }
+
+    /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致
+    func setFullBody(_ v: Bool) {
+        role.fullBody = v
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            faceMode = !v
+        }
     }
 
     private func loadRole() {

@@ -21,6 +21,7 @@ struct CharacterSettingsPage: View {
                         character: store.role.character,
                         settings: store.role,
                         command: store.command,
+                        faceMode: true,
                         onReady: { _ in },
                         onTap: { part, _ in
                             store.pump(.emotion(part == "head" ? "shy" : "happy"))
@@ -37,7 +38,7 @@ struct CharacterSettingsPage: View {
                     options: ["圆圈", "全身"],
                     pick: Binding(
                         get: { store.role.fullBody ? 1 : 0 },
-                        set: { store.role.fullBody = ($0 == 1); store.pushRoleConfig() }
+                        set: { store.setFullBody($0 == 1) }
                     )
                 )
             }
@@ -59,7 +60,7 @@ struct CharacterSettingsPage: View {
                             options: ["圆圈", "全身", "记住上次"],
                             pick: Binding(
                                 get: { store.role.fullBody ? 1 : 0 },
-                                set: { store.role.fullBody = ($0 == 1); store.pushRoleConfig() }
+                                set: { store.setFullBody($0 == 1) }
                             )
                         )
                     }

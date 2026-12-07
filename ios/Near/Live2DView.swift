@@ -8,6 +8,8 @@ struct Live2DView: UIViewRepresentable {
     var character: CharacterID
     var settings: CharacterSettings
     var command: CharacterCommand?
+    /// true = 圆脸取景，false = 全屏取景。由外层容器决定，跟设置页的「默认形态」是同一件事
+    var faceMode: Bool = false
 
     var onReady: (CharacterID) -> Void
     var onTap: (String, Int) -> Void
@@ -66,6 +68,11 @@ struct Live2DView: UIViewRepresentable {
             c.lastSettings = settings
             c.run(Live2DScript.config(settings), in: web)
         }
+
+        if c.lastFaceMode != faceMode {
+            c.lastFaceMode = faceMode
+            c.run(Live2DScript.face(faceMode), in: web)
+        }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
@@ -83,6 +90,7 @@ struct Live2DView: UIViewRepresentable {
         var loadedCharacter: CharacterID?
         var lastCommandID: UUID?
         var lastSettings: CharacterSettings?
+        var lastFaceMode: Bool?
         var isReady = false
         var pending: [String] = []
 
@@ -131,6 +139,7 @@ struct Live2DView: UIViewRepresentable {
                 let queue = pending
                 pending.removeAll()
                 if let web = web {
+                    web.evaluateJavaScript(Live2DScript.face(parent.faceMode), completionHandler: nil)
                     if let s = lastSettings {
                         web.evaluateJavaScript(Live2DScript.config(s), completionHandler: nil)
                     }
@@ -156,13 +165,16 @@ struct Live2DView: UIViewRepresentable {
 }
 
 enum Live2DScript {
+    static func face(_ on: Bool) -> String {
+        "(function(){ if (window.dshNear) { dshNear.face(\(on)); return true; } return false; })();"
+    }
+
     static func config(_ s: CharacterSettings) -> String {
         let parts = s.hideNose ? "['Part10','Part46']" : "[]"
         let js = """
         (function(){
           if (!window.dshNear) return false;
           dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts)});
-          dshNear.face(\(!s.fullBody));
           return true;
         })();
         """

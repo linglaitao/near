@@ -104,6 +104,7 @@ struct ChatView: View {
                         character: store.role.character,
                         settings: store.role,
                         command: store.command,
+                        faceMode: true,
                         onReady: { _ in store.characterReady = true },
                         onTap: { _, _ in },
                         onError: { store.characterError = $0 }
@@ -127,6 +128,7 @@ struct ChatView: View {
                     character: store.role.character,
                     settings: store.role,
                     command: store.command,
+                    faceMode: false,
                     onReady: { _ in store.characterReady = true },
                     onTap: { _, _ in },
                     onError: { store.characterError = $0 }
@@ -170,7 +172,7 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
-                .padding(.bottom, 190 + Screen.bottom)
+                .padding(.bottom, 216 + Screen.bottom)
             }
             .mask(
                 LinearGradient(
