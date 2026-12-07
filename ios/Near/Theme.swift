@@ -57,8 +57,8 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 纯系统材质，没有一层是假的。
-/// thin = 最薄那档（输入框）；glow = 聚焦时边缘泛光
+/// 就一块系统材质，裁个形状。到此为止，一个像素都不再补。
+/// 描边、泛光、渐变、阴影全撤——系统玻璃自己带边缘光，我补的全是假的。
 struct GlassSurface: View {
     var radius: CGFloat = 26
     var strength: Double = 1.0          // 兼容老调用，不参与计算
@@ -73,18 +73,6 @@ struct GlassSurface: View {
             fallbackStyle: thin ? .systemUltraThinMaterial : .systemThinMaterialLight
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay(
-            // 那圈 1px 的高光边：平时细白，聚焦时更亮
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Color.white.opacity(glow ? 0.95 : 0.55), lineWidth: 1)
-        )
-        .overlay(
-            // 聚焦时的微泛光
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Color.white.opacity(glow ? 0.55 : 0), lineWidth: 3)
-                .blur(radius: 5)
-        )
-        .animation(.easeOut(duration: 0.22), value: glow)
     }
 }
 
