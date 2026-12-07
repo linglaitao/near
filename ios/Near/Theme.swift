@@ -281,7 +281,7 @@ struct NamePill: View {
             Text(text)
                 .font(.system(size: 13.5))
                 .foregroundColor(Color(hex: 0x5F6873))
-                .letterSpacing(0.6)
+                .tracking(0.6)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 7)
