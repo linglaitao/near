@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>在呢 · 手机画框</title>
+<style>
+  html,body{height:100%;margin:0;background:#1b1f26;
+    font-family:-apple-system,"PingFang SC",system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .stage{display:flex;flex-direction:column;align-items:center;gap:14px}
+  /* 390×844 = iPhone 14 的逻辑尺寸 */
+  .phone{width:390px;height:844px;border-radius:44px;overflow:hidden;
+    box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 10px #0e1116,0 0 0 11px #2a2f38;
+    background:#F7F8FA;position:relative}
+  .phone iframe{width:100%;height:100%;border:0;display:block;background:#F7F8FA}
+  .bar{display:flex;gap:8px}
+  .bar button{appearance:none;border:1px solid #333a45;background:#232830;color:#cfd8e3;
+    font-size:13px;padding:7px 14px;border-radius:999px;cursor:pointer}
+  .bar button:hover{background:#2c333d}
+  .hint{color:#5f6a78;font-size:12px;letter-spacing:.04em}
+  /* 视口再小也把整块缩进来，别裁 */
+  .stage{transform-origin:center center}
+
+  /* 手机上：直接铺满，不套框不打黑边 */
+  @media (max-width:520px){
+    body{background:#F7F8FA;display:block}
+    .stage{display:block;transform:none !important}
+    .phone{width:100vw;height:100dvh;border-radius:0;box-shadow:none}
+    .bar{position:fixed;right:10px;top:calc(64px + env(safe-area-inset-top,0px));
+      flex-direction:column;z-index:99;opacity:.85}
+    .bar button{font-size:12px;padding:6px 10px;background:rgba(35,40,48,.8)}
+    .hint{display:none}
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="phone">
+      <iframe id="view" src="./chat.html?c=big"></iframe>
+    </div>
+    <div class="bar">
+      <button data-go="chat.html?c=big">大形态（大鱼）</button>
+      <button data-go="chat.html?c=small">小形态（小鱼）</button>
+      <button data-go="index.html?c=big">纯角色页</button>
+    </div>
+    <div class="hint">390 × 844 · iPhone 逻辑尺寸</div>
+  </div>
+
+  <script>
+    const stage = document.querySelector(".stage");
+
+    /* 整块按可用空间等比缩小，留 24px 边 */
+    function fitStage() {
+      stage.style.transform = "none";
+      const w = stage.offsetWidth || 420;
+      const h = stage.offsetHeight || 940;
+      const s = Math.min((innerWidth - 24) / w, (innerHeight - 24) / h, 1);
+      stage.style.transform = `scale(${s.toFixed(3)})`;
+    }
+    addEventListener("resize", fitStage);
+    fitStage();
+    setTimeout(fitStage, 300);
+
+    document.querySelectorAll(".bar button").forEach((b) => {
+      b.onclick = () => {
+        document.getElementById("view").src = "./" + b.dataset.go + "&t=" + Date.now();
+        setTimeout(fitStage, 300);
+      };
+    });
+  </script>
+</body>
+</html>
