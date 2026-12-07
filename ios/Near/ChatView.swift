@@ -38,6 +38,7 @@ struct ChatView: View {
     @State private var showPlus = false
     @State private var showModePanel = false
     @State private var showWorkspacePop = false
+    @State private var showWorkspacePicker = false
     @State private var kbHeight: CGFloat = 0
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -300,8 +301,8 @@ struct ChatView: View {
     // MARK: - 空会话
 
     private var emptyHero: some View {
-        VStack(spacing: 26) {
-            Color.clear.frame(height: H * 0.40)
+        VStack(spacing: 20) {
+            Color.clear.frame(height: H * 0.34)
 
             Text("探索未至之境")
                 .font(.system(size: 31, weight: .bold))
@@ -309,42 +310,44 @@ struct ChatView: View {
                 .tracking(0.6)
 
             HStack(spacing: 10) {
-                Button {
-                    openSettings("model")
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(.white)
-                        Text("导入 DeepSeek 会话")
-                            .font(.system(size: 14))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 11)
-                    .background(Capsule().fill(Color(hex: 0x111418)))
-                    .shadow(color: Color(hex: 0x0A1423).opacity(0.22), radius: 9, x: 0, y: 6)
+                pill(icon: "folder", text: store.currentWorkspace) {
+                    showWorkspacePicker = true
                 }
-                .buttonStyle(GlassPressStyle())
-
-                Button {
-                    store.input = "看看我今天有什么安排"
-                    inputFocused = true
-                } label: {
-                    Text("看看我今天有什么安排")
-                        .font(.system(size: 14))
-                        .foregroundColor(Palette.inkSoft)
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 11)
-                        .background(GlassSurface(radius: 22, strength: 0.85))
+                pill(icon: "square.grid.2x2", text: store.currentMode.name) {
+                    withAnimation(.easeOut(duration: 0.26)) { showModePanel = true }
                 }
-                .buttonStyle(GlassPressStyle())
             }
-            .padding(.top, 2)
 
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity)
+        .confirmationDialog("工作区", isPresented: $showWorkspacePicker, titleVisibility: .visible) {
+            ForEach(store.workspaces) { ws in
+                Button(ws.name) { store.currentWorkspace = ws.name }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func pill(icon: String, text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Color(hex: 0x5F6873))
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundColor(Palette.inkSoft)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(Color(hex: 0xB6BCC5))
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 11)
+            .background(GlassSurface(radius: 21, strength: 0.9))
+        }
+        .buttonStyle(GlassPressStyle())
     }
 
     // MARK: - 顶栏
@@ -423,6 +426,42 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 7) {
+            if store.isEmptySession {
+                HStack(spacing: 10) {
+                    Button {
+                        openSettings("model")
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(.white)
+                            Text("导入 DeepSeek 会话")
+                                .font(.system(size: 14))
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Color(hex: 0x111418)))
+                        .shadow(color: Color(hex: 0x0A1423).opacity(0.20), radius: 10, x: 0, y: 6)
+                    }
+                    .buttonStyle(GlassPressStyle())
+
+                    Button {
+                        store.input = "看看我今天有什么安排"
+                        inputFocused = true
+                    } label: {
+                        Text("看看我今天有什么安排")
+                            .font(.system(size: 14))
+                            .foregroundColor(Palette.inkSoft)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(GlassSurface(radius: 22, strength: 0.9))
+                    }
+                    .buttonStyle(GlassPressStyle())
+                }
+                .padding(.bottom, 2)
+            }
+
             if let line = statusLine {
                 Text(line)
                     .font(.system(size: 11.5))
