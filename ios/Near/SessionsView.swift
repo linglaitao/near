@@ -152,7 +152,7 @@ struct SessionsView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.bottom, 110 + Screen.bottom)
+            .padding(.bottom, 190 + Screen.bottom)
         }
     }
 

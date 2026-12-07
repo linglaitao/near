@@ -12,18 +12,24 @@ struct CharacterSettingsPage: View {
     var body: some View {
         VStack(spacing: 18) {
 
-            // 实时预览
+            // 实时预览：选「全身」就是竖着的整身景，选「圆圈」才是圆的
             VStack(spacing: 12) {
+                let isFace = !store.role.fullBody
+                let pw: CGFloat = isFace ? 148 : 200
+                let ph: CGFloat = isFace ? 148 : 268
+                let pr: CGFloat = isFace ? 74 : 26
+
                 ZStack {
-                    Circle()
+                    RoundedRectangle(cornerRadius: pr, style: .continuous)
                         .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 150, height: 150)
+                        .frame(width: pw + 2, height: ph + 2)
+
                     Live2DView(
                         character: store.role.character,
                         settings: store.role,
                         command: store.command,
-                        faceMode: true,
+                        faceMode: isFace,
                         bridge: bridge,
                         onReady: { _ in },
                         onTap: { part, _ in
@@ -31,11 +37,11 @@ struct CharacterSettingsPage: View {
                         },
                         onError: { _ in }
                     )
-                    .frame(width: 148, height: 148)
-                    .clipShape(Circle())
+                    .frame(width: pw, height: ph)
+                    .clipShape(RoundedRectangle(cornerRadius: pr, style: .continuous))
                 }
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1).frame(width: 150, height: 150))
                 .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
+                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: isFace)
 
                 NearSegment(
                     options: ["圆圈", "全身"],
