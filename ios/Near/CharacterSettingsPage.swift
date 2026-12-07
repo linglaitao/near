@@ -145,13 +145,6 @@ struct CharacterSettingsPage: View {
                 .padding(.top, 4)
         }
         .padding(.horizontal, 16)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    bridge.gaze(value.location,
-                                in: CGSize(width: Screen.width, height: Screen.height))
-                }
-        )
         .onChange(of: store.role) { _ in
             store.pushRoleConfig()
         }

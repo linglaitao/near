@@ -69,29 +69,28 @@ struct GlassSurface: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         ZStack {
-            BlurLayer(style: .systemUltraThinMaterialLight)
+            // iOS 26 起用系统原生液态玻璃（真折射）；老系统退回模糊材质
+            NativeGlassLayer()
 
-            // 比纯白低一档的冷灰：不然控件和背景一样白，看不出是一块玻璃
-            tint.opacity(0.82 * strength)
+            // 只在系统玻璃之上补一点点冷色，别盖过它自己的质感
+            tint.opacity(0.26 * strength)
 
-            // 内部折射：左上偏冷、右下偏暖一点点，模拟玻璃厚度带来的色散
             LinearGradient(
                 colors: [
-                    Color(hex: 0xDCE8FA).opacity(0.55),
-                    Color(hex: 0xF3EEFB).opacity(0.28),
-                    Color(hex: 0xE6F2FF).opacity(0.42)
+                    Color(hex: 0xDCE8FA).opacity(0.28),
+                    Color(hex: 0xF3EEFB).opacity(0.14),
+                    Color(hex: 0xE6F2FF).opacity(0.22)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-            // 表面那层光泽
             LinearGradient(
                 stops: [
-                    .init(color: .white.opacity(0.72 * strength), location: 0),
-                    .init(color: .white.opacity(0.14), location: 0.34),
-                    .init(color: .white.opacity(0.0), location: 0.66),
-                    .init(color: .white.opacity(0.24 * strength), location: 1)
+                    .init(color: .white.opacity(0.40 * strength), location: 0),
+                    .init(color: .white.opacity(0.06), location: 0.36),
+                    .init(color: .white.opacity(0.0), location: 0.68),
+                    .init(color: .white.opacity(0.14 * strength), location: 1)
                 ],
                 startPoint: .top,
                 endPoint: .bottom

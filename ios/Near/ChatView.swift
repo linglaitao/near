@@ -82,21 +82,19 @@ struct ChatView: View {
             }
         }
         .ignoresSafeArea()
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    bridge.gaze(value.location,
-                                in: CGSize(width: Screen.width, height: Screen.height))
-                }
-                .onEnded { value in
-                    // 轻轻一下算「摸她」：角色区域里按高度分头身
-                    let moved = abs(value.translation.width) + abs(value.translation.height)
-                    guard moved < 8, !store.faceMode else { return }
-                    guard value.location.y < stageH else { return }
-                    let head = value.location.y < stageH * 0.45
-                    store.pump(.emotion(head ? "shy" : "happy"))
-                }
-        )
+        .onAppear {
+            let t = GazeTracker.shared
+            t.install()
+            t.onMove = { p in
+                bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
+            }
+            t.onTap = { p in
+                guard !store.faceMode else { return }
+                guard p.y > Screen.top + 44, p.y < stageH else { return }
+                let head = p.y < stageH * 0.45
+                store.pump(.emotion(head ? "shy" : "happy"))
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let h = max(0, Screen.height - frame.origin.y)
