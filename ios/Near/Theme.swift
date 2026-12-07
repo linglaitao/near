@@ -57,72 +57,17 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 液态玻璃。纯白背景上玻璃最容易变成「白板」，
-/// 所以靠四样东西把它从背景里拎出来：冷一档的底、内部折射色、镜面边、双层阴影
+/// 纯系统材质，没有一层是我自己画的。
+/// 形状（圆角/胶囊）得自己裁，系统玻璃只给材质不给轮廓——裁形状不算伪造。
 struct GlassSurface: View {
     var radius: CGFloat = 26
-    var strength: Double = 1.0          // 0.6 弱 / 1.0 中 / 1.35 强
+    var strength: Double = 1.0          // 兼容老调用，现在不参与计算
     var showsHighlight: Bool = true
-    var tint: Color = Color(hex: 0xE9EFF8)
+    var tint: Color = .clear
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-
-        ZStack {
-            // iOS 26 起用系统原生液态玻璃（真折射）；老系统退回模糊材质
-            NativeGlassLayer()
-
-            // 几乎是透明的：只留一丁点冷色，别把背后的东西盖住（豆包那种能透出字的才是对的）
-            tint.opacity(0.07 * strength)
-
-            LinearGradient(
-                stops: [
-                    .init(color: .white.opacity(0.14 * strength), location: 0),
-                    .init(color: .white.opacity(0.0), location: 0.40),
-                    .init(color: .white.opacity(0.0), location: 0.74),
-                    .init(color: .white.opacity(0.08 * strength), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .clipShape(shape)
-        // 让背后的颜色更活一点，玻璃才有折射感（老系统的 UIBlurEffect 不带这一层）
-        .saturation(1.25)
-        .overlay(
-            shape.strokeBorder(
-                LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(1.0), location: 0),
-                        .init(color: .white.opacity(0.55), location: 0.26),
-                        .init(color: Color(hex: 0x1B2E4A).opacity(0.07), location: 0.70),
-                        .init(color: .white.opacity(0.90), location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: 1.6
-            )
-        )
-        .overlay(alignment: .top) {
-            if showsHighlight {
-                Capsule()
-                    .fill(Color.white.opacity(1.0))
-                    .frame(height: 2)
-                    .padding(.horizontal, max(8, radius * 0.40))
-                    .blur(radius: 0.9)
-                    .padding(.top, 0.5)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            Capsule()
-                .fill(Color.white.opacity(0.28))
-                .frame(height: 1.4)
-                .padding(.horizontal, max(10, radius * 0.60))
-                .padding(.bottom, 1)
-        }
-        .shadow(color: Color(hex: 0x16263F).opacity(0.16), radius: 22, x: 0, y: 12)
-        .shadow(color: Color(hex: 0x16263F).opacity(0.07), radius: 3, x: 0, y: 1)
+        NativeGlassLayer(fallbackStyle: .systemThinMaterialLight)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
