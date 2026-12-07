@@ -7,6 +7,8 @@ struct CharacterSettingsPage: View {
     var push: (String) -> Void
     var toast: (String) -> Void
 
+    @StateObject private var bridge = Live2DBridge()
+
     var body: some View {
         VStack(spacing: 18) {
 
@@ -22,6 +24,7 @@ struct CharacterSettingsPage: View {
                         settings: store.role,
                         command: store.command,
                         faceMode: true,
+                        bridge: bridge,
                         onReady: { _ in },
                         onTap: { part, _ in
                             store.pump(.emotion(part == "head" ? "shy" : "happy"))
@@ -115,6 +118,13 @@ struct CharacterSettingsPage: View {
                 .padding(.top, 4)
         }
         .padding(.horizontal, 16)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    bridge.gaze(value.location,
+                                in: CGSize(width: Screen.width, height: Screen.height))
+                }
+        )
         .onChange(of: store.role) { _ in
             store.pushRoleConfig()
         }
