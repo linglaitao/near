@@ -1,0 +1,117 @@
+import SwiftUI
+
+// MARK: - 角色
+
+enum CharacterID: String, CaseIterable, Codable {
+    case big
+    case small
+
+    var title: String { self == .big ? "大鱼" : "小鱼" }
+    var call: String { self == .big ? "主人" : "老大" }
+    var desc: String { self == .big ? "Live2D 模型 · 立绘" : "Live2D 模型 · Q 版" }
+    var shot: String { self == .big ? "big" : "small" }
+}
+
+/// 角色外观与行为（设置页「角色」那一页真调这个）
+struct CharacterSettings: Codable, Equatable {
+    var character: CharacterID = .big
+    var scale: Double = 65          // 30...120
+    var offsetY: Double = 40        // 0...100
+    var opacity: Double = 100       // 20...100
+    var followFinger: Bool = true
+    var idleAnim: Bool = true
+    var followMood: Bool = true
+    var quickSwitch: Bool = true
+    var fullBody: Bool = true       // true 全身 / false 圆圈
+
+    static let `default` = CharacterSettings()
+}
+
+// MARK: - 聊天
+
+struct ChatMessage: Identifiable, Equatable {
+    enum Role { case her, me }
+    var id = UUID()
+    var role: Role
+    var text: String
+}
+
+struct ToolLine: Identifiable, Equatable {
+    enum Style { case running, done, failed }
+    var id = UUID()
+    var text: String
+    var style: Style
+}
+
+enum ChatItem: Identifiable {
+    case msg(ChatMessage)
+    case tool(ToolLine)
+
+    var id: UUID {
+        switch self {
+        case .msg(let m): return m.id
+        case .tool(let t): return t.id
+        }
+    }
+}
+
+// MARK: - 会话
+
+struct Session: Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var time: String
+    var pinned: Bool = false
+
+    static let samples: [Session] = [
+        Session(name: "鱼小勤", time: "1分钟", pinned: true),
+        Session(name: "攻击渗透", time: "4天", pinned: true),
+        Session(name: "Debugging session", time: "4天"),
+        Session(name: "1", time: "4天"),
+        Session(name: "Numeric Input Message", time: "4天")
+    ]
+}
+
+// MARK: - 外壳导航
+
+enum AppTab: String, CaseIterable {
+    case chat, her, look, more
+
+    var icon: String {
+        switch self {
+        case .chat: return Icon.chat
+        case .her: return Icon.her
+        case .look: return Icon.look
+        case .more: return Icon.more
+        }
+    }
+}
+
+/// 模式（照 chat.js 里那七条）
+struct AgentMode: Identifiable {
+    let id = UUID()
+    var name: String
+    var desc: String
+
+    static let all: [AgentMode] = [
+        AgentMode(name: "标准模式", desc: "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"),
+        AgentMode(name: "极简模式", desc: "Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。"),
+        AgentMode(name: "创造模式", desc: "用对话定制 DSH：让 Agent 编写插件，添加新工具、接入外部服务；也能组合工具和提示词，创建自己的模式。"),
+        AgentMode(name: "OPS (PTC)", desc: "代码驱动的 PTC 工具面，由 dsh-ops 的 ops_* 工具扩展。"),
+        AgentMode(name: "红队模式", desc: "攻防演练模式：发送一个靶标单位名称即可拉起红队智能体。"),
+        AgentMode(name: "自在模式", desc: "用户指令最高优先级的完整编码 Agent：逐条覆盖层 + 文件操作中和块。"),
+        AgentMode(name: "无限制模式", desc: "dsh-go-unrestricted 自带骨架：操作者意图优先、不重复声明边界；工具面沿用标准集。")
+    ]
+}
+
+/// 工作区
+struct Workspace: Identifiable {
+    let id = UUID()
+    var name: String
+    var selected: Bool
+
+    static let samples: [Workspace] = [
+        Workspace(name: "DS Bot", selected: false),
+        Workspace(name: "默认工作区", selected: true)
+    ]
+}

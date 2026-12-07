@@ -1,0 +1,308 @@
+import SwiftUI
+
+/// 设置 → 角色：这一页是真能用的，滑块直接驱动 Live2D
+struct CharacterSettingsPage: View {
+
+    @ObservedObject var store: AppStore
+    var push: (String) -> Void
+    var toast: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 18) {
+
+            // 实时预览
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 150, height: 150)
+                    Live2DView(
+                        character: store.role.character,
+                        settings: store.role,
+                        command: store.command,
+                        onReady: { _ in },
+                        onTap: { part, _ in
+                            store.pump(.emotion(part == "head" ? "shy" : "happy"))
+                        },
+                        onError: { _ in }
+                    )
+                    .frame(width: 148, height: 148)
+                    .clipShape(Circle())
+                }
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1).frame(width: 150, height: 150))
+                .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
+
+                NearSegment(
+                    options: ["圆圈", "全身"],
+                    pick: Binding(
+                        get: { store.role.fullBody ? 1 : 0 },
+                        set: { store.role.fullBody = ($0 == 1); store.pushRoleConfig() }
+                    )
+                )
+            }
+            .padding(.top, 12)
+
+            // 模型与形态
+            group("模型与形态") {
+                VStack(spacing: 0) {
+                    modelStrip
+                        .padding(.top, 12)
+                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+
+                    HStack(spacing: 12) {
+                        Text("默认形态")
+                            .font(.system(size: 15.5))
+                            .foregroundColor(Palette.ink)
+                        Spacer()
+                        NearSegment(
+                            options: ["圆圈", "全身", "记住上次"],
+                            pick: Binding(
+                                get: { store.role.fullBody ? 1 : 0 },
+                                set: { store.role.fullBody = ($0 == 1); store.pushRoleConfig() }
+                            )
+                        )
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                }
+            }
+
+            // 外观调整
+            group("外观调整") {
+                VStack(spacing: 0) {
+                    sliderRow("角色大小", value: $store.role.scale, range: 30...120, unit: "%")
+                    divider
+                    sliderRow("垂直位置", value: $store.role.offsetY, range: 0...100, unit: "%")
+                    divider
+                    sliderRow("透明度", value: $store.role.opacity, range: 20...100, unit: "%")
+                    divider
+                    switchLine("待机动画", desc: "角色在空闲时播放待机动作",
+                               on: $store.role.idleAnim)
+                }
+            }
+
+            // 交互行为
+            group("交互行为") {
+                VStack(spacing: 0) {
+                    switchLine("跟随手指", desc: "角色是否跟随手指移动",
+                               on: $store.role.followFinger)
+                    divider
+                    navLine("点击角色时", value: "轻微动作") { push("tapAction") }
+                    divider
+                    switchLine("跟随会话状态切换表情", desc: "根据对话内容自动切换表情",
+                               on: $store.role.followMood)
+                    divider
+                    navLine("状态表情映射", value: "") { push("moodMap") }
+                }
+            }
+
+            // 底部快捷栏
+            group("底部快捷栏") {
+                VStack(spacing: 0) {
+                    switchLine("显示形态切换按钮", desc: "在底部快捷栏显示形态切换按钮",
+                               on: $store.role.quickSwitch)
+                }
+            }
+
+            Text("模型授权：CC BY-NC-SA 4.0 · 上善无形 / ZipZipPipe / 氵六青")
+                .font(.system(size: 11))
+                .foregroundColor(Palette.faint)
+                .padding(.top, 4)
+        }
+        .padding(.horizontal, 16)
+        .onChange(of: store.role) { _ in
+            store.pushRoleConfig()
+        }
+    }
+
+    // MARK: - 组件
+
+    private var divider: some View {
+        Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+    }
+
+    private var modelStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                modelCard(.big, emoji: "🐟")
+                modelCard(.small, emoji: "🐠")
+                addCard
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func modelCard(_ id: CharacterID, emoji: String) -> some View {
+        let on = store.role.character == id
+        return Button {
+            store.switchCharacter(id)
+            toast("换成\(id.title)了")
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [Color(hex: 0xE9F2FD), Color(hex: 0xF8FBFF)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 64, height: 64)
+                    Text(emoji).font(.system(size: 27))
+                }
+                Text(id.title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(Palette.ink)
+                Text(id.desc)
+                    .font(.system(size: 11))
+                    .foregroundColor(Palette.dim)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(width: 108)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(on ? Palette.blue.opacity(0.05) : Color.white.opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(on ? Palette.blue : Color(hex: 0x8C9BAF).opacity(0.18), lineWidth: 1.5)
+            )
+            .overlay(alignment: .topTrailing) {
+                if on {
+                    ZStack {
+                        Circle().fill(Palette.blue).frame(width: 18, height: 18)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                    .padding(6)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var addCard: some View {
+        Button {
+            push("live2dAdd")
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(Color(hex: 0xEFF3F8))
+                        .frame(width: 64, height: 64)
+                    Image(systemName: "plus")
+                        .font(.system(size: 22, weight: .light))
+                        .foregroundColor(Color(hex: 0x8B939E))
+                }
+                Text("添加")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(Palette.ink)
+                Text("导入 .model3.json")
+                    .font(.system(size: 11))
+                    .foregroundColor(Palette.dim)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(width: 108)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.white.opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color(hex: 0x8C9BAF).opacity(0.18), lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>,
+                           range: ClosedRange<Double>, unit: String) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(Palette.ink)
+                Spacer()
+                Text("\(Int(value.wrappedValue))\(unit)")
+                    .font(.system(size: 13))
+                    .foregroundColor(Palette.dim)
+            }
+            Slider(value: value, in: range)
+                .tint(Palette.blue)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func switchLine(_ title: String, desc: String? = nil,
+                            on: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(Palette.ink)
+                if let d = desc {
+                    Text(d)
+                        .font(.system(size: 12))
+                        .foregroundColor(Palette.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            NearSwitch(on: on)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(minHeight: 52)
+    }
+
+    private func navLine(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(Palette.ink)
+                Spacer()
+                if !value.isEmpty {
+                    Text(value)
+                        .font(.system(size: 14.5))
+                        .foregroundColor(Palette.dim)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color(hex: 0xC9CFD8))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func group<Content: View>(_ title: String,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12.5))
+                .foregroundColor(Palette.dim)
+                .tracking(0.6)
+                .padding(.horizontal, 6)
+
+            content()
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.white.opacity(0.82))
+                        .background(
+                            BlurLayer(style: .systemUltraThinMaterialLight)
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        )
+                        .shadow(color: Palette.shadow.opacity(0.06), radius: 11, x: 0, y: 6)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+}

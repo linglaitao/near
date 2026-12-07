@@ -4,9 +4,8 @@ import SwiftUI
 struct NearApp: App {
     var body: some Scene {
         WindowGroup {
-            ShellView()
+            RootView()
                 .ignoresSafeArea()
-                .preferredColorScheme(.light)
         }
     }
 }

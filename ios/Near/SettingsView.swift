@@ -1,0 +1,418 @@
+import SwiftUI
+
+struct SettingsView: View {
+
+    @ObservedObject var store: AppStore
+    var entry: String
+    var close: () -> Void
+
+    @State private var stack: [String]
+
+    init(store: AppStore, entry: String = "home", close: @escaping () -> Void) {
+        self.store = store
+        self.entry = entry
+        self.close = close
+        _stack = State(initialValue: [entry])
+    }
+    @State private var editingRow: SettingRow?
+    @State private var editText: String = ""
+    @State private var showEditor = false
+    @State private var toast: String?
+    @State private var toastTask: Task<Void, Never>?
+
+    private var current: String { stack.last ?? "home" }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            AppBackground()
+
+            VStack(spacing: 0) {
+                navBar
+                content
+            }
+        }
+        .ignoresSafeArea()
+        .alert("修改", isPresented: $showEditor) {
+            TextField("值", text: $editText)
+            Button("取消", role: .cancel) {}
+            Button("好") {
+                if let row = editingRow {
+                    store.texts[row.label] = editText
+                    if case .input(let key, _) = row.kind {
+                        store.texts[key] = editText
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let t = toast {
+                Text(t)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Color.black.opacity(0.78)))
+                    .padding(.bottom, 120)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    // MARK: - 顶栏
+
+    private var navBar: some View {
+        ZStack {
+            Text(SettingsData.page(current).title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(Palette.ink)
+
+            HStack {
+                Button {
+                    if stack.count > 1 {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            _ = stack.removeLast()
+                        }
+                    } else {
+                        close()
+                    }
+                } label: {
+                    ZStack {
+                        Circle().fill(Color.white.opacity(0.72))
+                            .frame(width: 32, height: 32)
+                            .shadow(color: Palette.shadow.opacity(0.07), radius: 5, x: 0, y: 2)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color(hex: 0x5B6570))
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 14)
+
+                Spacer()
+            }
+        }
+        .frame(height: 52)
+        .padding(.top, Screen.top)
+        .background(
+            GlassSurface(radius: 0, strength: 0.8, showsHighlight: false)
+                .ignoresSafeArea(edges: .top)
+        )
+    }
+
+    // MARK: - 内容
+
+    private var content: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            Group {
+                if current == "character" {
+                    CharacterSettingsPage(store: store, push: push, toast: showToast)
+                } else {
+                    pageBody(SettingsData.page(current))
+                }
+            }
+            .padding(.bottom, 40 + Screen.bottom)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func pageBody(_ page: SettingPage) -> some View {
+        VStack(spacing: 18) {
+            if let ov = page.overview {
+                overviewCard(ov)
+                    .padding(.top, 14)
+            }
+
+            if let hero = page.hero {
+                heroCard(hero)
+                    .padding(.top, 8)
+            }
+
+            if page.overview == nil && page.hero == nil {
+                Color.clear.frame(height: 8)
+            }
+
+            ForEach(page.groups) { group in
+                groupView(group)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func overviewCard(_ ov: OverviewCard) -> some View {
+        Button {
+            push(ov.go)
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [Color(hex: 0xDCEBFC), Color(hex: 0xF2F8FF)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 56, height: 56)
+                    Text("🐋").font(.system(size: 24))
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ov.name)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(Palette.ink)
+                    Text(ov.balance)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(Palette.dim)
+                    HStack(spacing: 6) {
+                        Circle().fill(Palette.green).frame(width: 6, height: 6)
+                        Text(ov.engine)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(Color(hex: 0x4E9A72))
+                    }
+                    .padding(.top, 2)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color(hex: 0xC9CFD8))
+            }
+            .padding(18)
+            .background(GlassSurface(radius: 24, strength: 1.0))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func heroCard(_ hero: HeroCard) -> some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 150, height: 150)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
+                    .shadow(color: Palette.shadow.opacity(0.12), radius: 17, x: 0, y: 12)
+                Text(hero.emoji).font(.system(size: 62))
+            }
+            NearSegment(options: hero.options, pick: .constant(hero.pick))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+    }
+
+    private func groupView(_ g: SettingGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = g.title {
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Palette.dim)
+                    .tracking(0.6)
+                    .padding(.horizontal, 6)
+            }
+
+            VStack(spacing: 0) {
+                if let models = g.models {
+                    modelStrip(models)
+                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+                }
+
+                ForEach(Array(g.rows.enumerated()), id: \.element.id) { idx, row in
+                    rowView(row)
+                    if idx != g.rows.count - 1 {
+                        Divider()
+                            .overlay(Color(hex: 0x8C9BAF).opacity(0.14))
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.white.opacity(0.82))
+                    .background(
+                        BlurLayer(style: .systemUltraThinMaterialLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    )
+                    .shadow(color: Palette.shadow.opacity(0.06), radius: 11, x: 0, y: 6)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private func modelStrip(_ models: [ModelCard]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(models) { m in
+                    Button {
+                        if m.add { push("live2dAdd"); return }
+                        if let id = CharacterID(rawValue: m.name == "大鱼" ? "big" : "small") {
+                            store.switchCharacter(id)
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            ZStack {
+                                Circle()
+                                    .fill(LinearGradient(colors: [Color(hex: 0xE9F2FD), Color(hex: 0xF8FBFF)],
+                                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    .frame(width: 64, height: 64)
+                                Text(m.add ? "＋" : (m.name == "大鱼" ? "🐟" : "🐠"))
+                                    .font(.system(size: 26))
+                            }
+                            Text(m.name)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundColor(Palette.ink)
+                            Text(m.desc)
+                                .font(.system(size: 11))
+                                .foregroundColor(Palette.dim)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .frame(width: 108)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(m.on ? Color(hex: 0x2F7CF6).opacity(0.05) : Color.white.opacity(0.6))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(m.on ? Palette.blue : Color(hex: 0x8C9BAF).opacity(0.18),
+                                              lineWidth: 1.5)
+                        )
+                        .overlay(alignment: .topTrailing) {
+                            if m.on {
+                                ZStack {
+                                    Circle().fill(Palette.blue).frame(width: 18, height: 18)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(6)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
+    // MARK: - 行
+
+    @ViewBuilder
+    private func rowView(_ r: SettingRow) -> some View {
+        switch r.kind {
+
+        case .sub(let go):
+            Button {
+                if let go = go { push(go) } else { showToast("\(r.label)还没接上") }
+            } label: {
+                rowShell(r) {
+                    Text(r.value)
+                        .font(.system(size: 14.5))
+                        .foregroundColor(Palette.dim)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(hex: 0xC9CFD8))
+                }
+            }
+            .buttonStyle(.plain)
+
+        case .toggle(let key, let on):
+            rowShell(r) {
+                NearSwitch(on: store.binding(toggle: key, fallback: on))
+            }
+
+        case .segment(let key, let options, let pick):
+            rowShell(r) {
+                NearSegment(options: options, pick: store.binding(pick: key, fallback: pick))
+            }
+
+        case .input(let key, let value):
+            Button {
+                editingRow = r
+                editText = store.texts[key] ?? value
+                showEditor = true
+            } label: {
+                rowShell(r) {
+                    Text(store.texts[key] ?? value)
+                        .font(.system(size: 14.5))
+                        .foregroundColor(Palette.dim)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(hex: 0xC9CFD8))
+                }
+            }
+            .buttonStyle(.plain)
+
+        case .readonly(let value):
+            rowShell(r) {
+                Text(store.texts[r.label] ?? value)
+                    .font(.system(size: 14.5))
+                    .foregroundColor(Palette.dim)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.trailing)
+            }
+
+        case .action(let cta, let go):
+            Button {
+                if let go = go { push(go) } else { showToast("\(r.label)还没接上") }
+            } label: {
+                rowShell(r) {
+                    Text(cta)
+                        .font(.system(size: 14.5))
+                        .foregroundColor(Palette.blue)
+                }
+            }
+            .buttonStyle(.plain)
+
+        case .danger:
+            rowShell(r) { EmptyView() }
+        }
+    }
+
+    private func rowShell<Content: View>(_ r: SettingRow,
+                                         @ViewBuilder trailing: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.label)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(r.isDanger ? Palette.fail : Palette.ink)
+                if let d = r.desc {
+                    Text(d)
+                        .font(.system(size: 12))
+                        .foregroundColor(Palette.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - 导航
+
+    private func push(_ key: String) {
+        withAnimation(.easeInOut(duration: 0.24)) {
+            stack.append(key)
+        }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.easeOut(duration: 0.18)) { toast = text }
+        toastTask?.cancel()
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            withAnimation(.easeOut(duration: 0.3)) { toast = nil }
+        }
+    }
+}
+
+extension SettingRow {
+    var isDanger: Bool {
+        if case .danger = kind { return true }
+        return false
+    }
+}

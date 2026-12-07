@@ -10,14 +10,16 @@ workflows:
         XCODE_PROJECT: "Near.xcodeproj"
         XCODE_SCHEME: "Near"
     scripts:
-      - name: 把网页资源拷进工程
+      - name: 检查资源
         script: |
           set -e
-          mkdir -p ios/Resources/web
-          cp -R models dsh-whale-girl-live2d design ios/Resources/web/
-          cp *.html *.js ios/Resources/web/ || true
-          rm -f ios/Resources/web/server.mjs
           du -sh ios/Resources/web
+          ls ios/Resources/web
+          echo "---- models ----"
+          ls ios/Resources/web/models/big | head -6
+          ls ios/Resources/web/models/small | head -6
+          echo "---- vendor ----"
+          ls -lh ios/Resources/web/vendor
 
       - name: 装 XcodeGen
         script: |
@@ -58,7 +60,7 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            -quiet 2>&1 | tail -120
+            2>&1 | tail -200
           echo "archive 完成"
           echo "---- archive 里有什么 ----"
           find build/Near.xcarchive/Products -maxdepth 3 || true

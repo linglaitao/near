@@ -35,11 +35,21 @@
 	<array>
 		<string>arm64</string>
 	</array>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleDarkContent</string>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
+	<key>UIUserInterfaceStyle</key>
+	<string>Light</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>拍照发给在呢</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>选照片发给在呢</string>
 	<key>DSKey</key>
 	<string>__DS_KEY__</string>
 	<key>DSBase</key>

@@ -13,6 +13,7 @@ settings:
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
 
 targets:
   Near:
@@ -20,7 +21,8 @@ targets:
     platform: iOS
     sources:
       - path: Near
-      - path: Resources
+      - path: Resources/web
+        type: folder
         buildPhase: resources
     settings:
       base:
@@ -29,6 +31,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_BITCODE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        SWIFT_EMIT_LOC_STRINGS: NO
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 
 schemes:
   Near:

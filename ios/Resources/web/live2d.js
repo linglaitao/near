@@ -1,0 +1,503 @@
+/* near · Live2D 角色页（原生 WebView 专用）
+   只负责「她长什么样、动不动、什么表情」，不掺聊天与引擎。
+   原生单向调用：dshNear.emotion / state / expression / motion / setConfig / face / setCharacter
+   反向回报：window.webkit.messageHandlers.nearHost（ready / tap / error）
+   授权：CC BY-NC-SA 4.0 — 上善无形 / ZipZipPipe / 氵六青 */
+
+(function () {
+  "use strict";
+
+  var host = null;
+  try { host = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nearHost) || null; } catch (e) { host = null; }
+
+  function post(obj) {
+    try { if (host) host.postMessage(obj); } catch (e) {}
+  }
+
+  var errEl = document.getElementById("err");
+  var errCount = 0;
+  function fail(msg) {
+    if (errCount > 6) return;
+    errCount++;
+    if (errEl) {
+      errEl.style.display = "block";
+      errEl.textContent += msg + "\n";
+    }
+    post({ type: "error", message: String(msg) });
+    try { console.error(msg); } catch (e) {}
+  }
+
+  window.addEventListener("error", function (e) { fail("JS 报错: " + e.message); });
+  window.addEventListener("unhandledrejection", function (e) {
+    fail("Promise 拒绝: " + ((e.reason && e.reason.message) || e.reason));
+  });
+
+  if (!window.PIXI) { fail("pixi.min.js 没加载上"); return; }
+  if (!window.Live2DCubismCore) { fail("live2dcubismcore.min.js 没加载上"); return; }
+  if (!PIXI.live2d) { fail("cubism4.min.js 没加载上"); return; }
+
+  var ch = window.pickCharacter();
+  var stageEl = document.getElementById("stage");
+
+  /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
+  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true };
+  var faceMode = false;
+
+  /* ---------- 状态机 ---------- */
+  var STATES = {
+    idle: {
+      text: "在呢", mood: "neutral", dot: false, busy: false,
+      pose: { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 }
+    },
+    thinking: {
+      text: "正在想…", mood: "thinking", dot: true, busy: true,
+      pose: { headX: 9, headY: -7, bodyX: 3, eyeY: -0.45, eyeOpen: 1, breath: 0.85 }
+    },
+    writing: {
+      text: "写着呢…", mood: "writing", dot: true, busy: true,
+      pose: { headX: 0, headY: 11, bodyX: 0, eyeY: 0.5, eyeOpen: 0.92, breath: 0.7 }
+    },
+    success: {
+      text: "办好了", mood: "happy", dot: false, busy: false, back: 2400,
+      pose: { headX: -4, headY: -5, bodyX: -2, eyeY: -0.2, eyeOpen: 1, breath: 1.2 }
+    },
+    fail: {
+      text: "没弄成", mood: "sad", dot: false, busy: false, back: 2600,
+      pose: { headX: 3, headY: 15, bodyX: 2, eyeY: 0.55, eyeOpen: 0.8, breath: 0.65 }
+    },
+    incoming: {
+      text: "来消息了", mood: "surprised", dot: true, busy: false, back: 1600,
+      pose: { headX: 0, headY: -10, bodyX: 0, eyeY: -0.3, eyeOpen: 1.15, breath: 1.1 }
+    },
+    idleLong: {
+      text: "睡着了…", mood: "sleepy", dot: false, busy: false,
+      pose: { headX: 13, headY: 17, bodyX: 6, eyeY: 0.6, eyeOpen: 0, breath: 1.5 }
+    }
+  };
+
+  /* 情绪 → 表情候选，找不到就顺到下一个，全没有返回 false */
+  var EMOTION = {
+    happy: ["开心兴奋", "开心", "调皮", "星星眼", "爱心眼", "＞＜"],
+    shy: ["脸红", "害羞", "呆呆眼", "＞＜"],
+    annoyed: ["黑脸", "生气", "鼓脸", "＞＜"],
+    love: ["爱心眼", "脸红"],
+    sad: ["悲伤", "哭", "流泪", "委屈", "流冷汗"],
+    sleepy: ["闭眼口水", "困", "睡着", "流冷汗"],
+    thinking: ["圈圈眼", "晕晕", "屑屑眼", "前倾", "问号", "呆呆眼"],
+    writing: ["屑屑眼", "黑框眼镜", "前倾", "单边马尾", "圆眼镜"],
+    surprised: ["感叹号", "问号", "晕晕", "＞＜", "圈圈眼", "流冷汗"],
+    neutral: []
+  };
+
+  var app, model, core, exprs = [], motions = [], idleGroup = "idle";
+  var baseX = 0, baseY = 0, baseScale = 1;
+  var ready = false;
+
+  function makeApp() {
+    app = new PIXI.Application({
+      width: Math.max(1, window.innerWidth),
+      height: Math.max(1, window.innerHeight),
+      antialias: true,
+      backgroundAlpha: 0,
+      resolution: Math.min(window.devicePixelRatio || 1, 3),
+      autoDensity: true
+    });
+    app.view.style.display = "block";
+    app.view.style.background = "transparent";
+    stageEl.appendChild(app.view);
+  }
+
+  /* ---------- 取景 ---------- */
+  function fit() {
+    if (!model || !app) return;
+    var w = Math.max(1, window.innerWidth);
+    var h = Math.max(1, window.innerHeight);
+    var res = app.renderer.resolution;
+    if (app.renderer.width !== Math.round(w * res) || app.renderer.height !== Math.round(h * res)) {
+      app.renderer.resize(w, h);
+    }
+    model.scale.set(1);
+    var b = model.getLocalBounds();
+    if (!b.width || !b.height) return;
+
+    var k = Math.max(0.2, cfg.scale / 65);
+
+    if (faceMode) {
+      // 圆脸：按角色各自的 center/zoom 取景，眼睛落在圆心
+      var f = ch.face || { center: 0.30, zoom: 3.2 };
+      var s = (h / b.height) * f.zoom * k;
+      model.scale.set(s);
+      model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
+      model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center));
+    } else {
+      var s2 = Math.min(w / b.width, h / b.height) * (ch.scale || 0.95) * k;
+      model.scale.set(s2);
+      model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
+      model.position.set(w / 2, h * 0.5 + ((cfg.offsetY - 40) / 100) * h * 0.35);
+    }
+
+    model.alpha = Math.max(0, Math.min(1, cfg.opacity / 100));
+    baseScale = model.scale.x;
+    baseX = model.position.x;
+    baseY = model.position.y;
+  }
+
+  /* ---------- 加载模型 ---------- */
+  async function load() {
+    try {
+      model = await PIXI.live2d.Live2DModel.from(ch.model, { autoInteract: false });
+    } catch (e) {
+      fail(ch.name + " 的模型没加载上：" + ch.model + "\n" + ((e && e.message) || e));
+      return;
+    }
+    app.stage.addChild(model);
+    core = model.internalModel.coreModel;
+
+    // 隐藏不该露面的部件（大鱼的黑鼻子）
+    var hiddenParts = ch.hideParts || [];
+    function hideParts() {
+      for (var i = 0; i < hiddenParts.length; i++) {
+        try { core.setPartOpacityById(hiddenParts[i], 0); } catch (e) {}
+      }
+    }
+    hideParts();
+
+    var mm = model.internalModel.motionManager;
+    var em = mm.expressionManager;
+    exprs = ((em && em.definitions) || [])
+      .map(function (d) { return String(d.Name || d.name || "").replace(/\.exp3$/, ""); })
+      .filter(Boolean);
+    motions = (ch.motions || []).slice();
+    idleGroup = motions.filter(function (m) { return String(m).toLowerCase() === "idle"; })[0] || motions[0] || "idle";
+    try { if (mm.groups) mm.groups.idle = idleGroup; } catch (e) {}
+
+    fit();
+    var n = 0;
+    var t = setInterval(function () { fit(); if (++n > 8) clearInterval(t); }, 220);
+    window.addEventListener("resize", fit);
+
+    startLoop(hideParts);
+    setState("idle");
+    try { model.motion(idleGroup); } catch (e) {}
+
+    ready = true;
+    post({
+      type: "ready",
+      character: ch.id,
+      name: ch.name,
+      expressions: exprs.slice(),
+      motions: motions.slice()
+    });
+  }
+
+  /* ---------- 表情 ---------- */
+  function hasExpr(name) {
+    if (!name) return null;
+    for (var i = 0; i < exprs.length; i++) { if (exprs[i] === name) return exprs[i]; }
+    for (var j = 0; j < exprs.length; j++) { if (exprs[j].indexOf(name) >= 0) return exprs[j]; }
+    return null;
+  }
+
+  function setExpr(name) {
+    var em = model && model.internalModel && model.internalModel.motionManager
+      ? model.internalModel.motionManager.expressionManager : null;
+    if (!name) {
+      try { if (em && em.resetExpression) em.resetExpression(); } catch (e) {}
+      return true;
+    }
+    var hit = hasExpr(name);
+    if (!hit) return false;
+    try { model.expression(hit); return true; } catch (e) { return false; }
+  }
+
+  function setEmotion(tag) {
+    if (!tag) { setExpr(null); return true; }
+    var list = EMOTION[tag];
+    if (!list) return setExpr(tag);          // 直接传表情名也认
+    if (!list.length) { setExpr(null); return true; }
+    for (var i = 0; i < list.length; i++) {
+      if (hasExpr(list[i])) return setExpr(list[i]);
+    }
+    return false;
+  }
+
+  /* ---------- 参数 ---------- */
+  function setP(id, v) {
+    try { core.setParameterValueById(id, v); } catch (e) {}
+  }
+
+  var pose = { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 };
+  var poseTo = { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 };
+  function setPose(p) {
+    poseTo.headX = (p && p.headX) || 0;
+    poseTo.headY = (p && p.headY) || 0;
+    poseTo.bodyX = (p && p.bodyX) || 0;
+    poseTo.eyeY = (p && p.eyeY) || 0;
+    poseTo.eyeOpen = (p && p.eyeOpen != null) ? p.eyeOpen : 1;
+    poseTo.breath = (p && p.breath != null) ? p.breath : 1;
+  }
+
+  var stateTimer = null;
+  var currentState = "idle";
+
+  function setState(key) {
+    var st = STATES[key] || STATES.idle;
+    currentState = key;
+    clearTimeout(stateTimer);
+    setPose(st.pose);
+    if (st.mood) setEmotion(st.mood);
+    if (st.back) stateTimer = setTimeout(function () { setState("idle"); }, st.back);
+    post({ type: "state", state: key, text: st.text, busy: !!st.busy });
+  }
+
+  /* ---------- 交互：视线 / 摸她 ---------- */
+  var gazeTX = 0, gazeTY = 0, gazeX = 0, gazeY = 0, lastMove = 0;
+  var touchedAt = 0, touchCount = 0, touchWindow = 0;
+
+  function pointAt(clientX, clientY) {
+    if (!cfg.followFinger) return;
+    var w = window.innerWidth || 1, h = window.innerHeight || 1;
+    gazeTX = Math.max(-1, Math.min(1, (clientX / w) * 2 - 1));
+    gazeTY = Math.max(-1, Math.min(1, (clientY / h) * 2 - 1));
+    lastMove = performance.now();
+  }
+
+  function bumpTouch() {
+    var now = performance.now();
+    if (now - touchWindow > 6000) { touchCount = 0; touchWindow = now; }
+    touchCount++;
+    return touchCount;
+  }
+
+  function react(part) {
+    touchedAt = performance.now();
+    var n = bumpTouch();
+    if (n >= 4) {
+      setEmotion("annoyed");
+      post({ type: "tap", part: part, count: n, text: "别摸啦" });
+      clearTimeout(react._t);
+      react._t = setTimeout(function () { if (currentState === "idle") setEmotion("neutral"); }, 2600);
+      return;
+    }
+    if (part === "head") setEmotion("shy");
+    else setEmotion("happy");
+    if (Math.random() < 0.35) {
+      var pool = motions.filter(function (m) { return String(m).toLowerCase() !== "idle"; });
+      if (pool.length) {
+        var g = pool[Math.floor(Math.random() * pool.length)];
+        try { model.motion(g); } catch (e) {}
+      }
+    }
+    post({ type: "tap", part: part, count: n });
+    clearTimeout(react._t);
+    react._t = setTimeout(function () { if (currentState === "idle") setEmotion("neutral"); }, 2800);
+  }
+
+  function bindInput() {
+    var el = app.view;
+
+    el.addEventListener("pointermove", function (e) { pointAt(e.clientX, e.clientY); }, { passive: true });
+    el.addEventListener("touchmove", function (e) {
+      var t = e.touches[0]; if (!t) return;
+      if (e.cancelable) e.preventDefault();
+      pointAt(t.clientX, t.clientY);
+    }, { passive: false });
+
+    function down(clientX, clientY) {
+      pointAt(clientX, clientY);
+      var w = window.innerWidth || 1, h = window.innerHeight || 1;
+      var rel = clientY / h;
+      // 圆脸模式：整块都是脸；全屏模式：上 26% 算头
+      react(faceMode ? "head" : (rel < 0.26 ? "head" : "body"));
+    }
+
+    el.addEventListener("pointerdown", function (e) { down(e.clientX, e.clientY); }, { passive: true });
+    el.addEventListener("touchstart", function (e) {
+      var t = e.touches[0]; if (!t) return;
+      if (e.cancelable) e.preventDefault();
+      down(t.clientX, t.clientY);
+    }, { passive: false });
+  }
+
+  /* ---------- 主循环 ---------- */
+  function startLoop(hideParts) {
+    var rnd = function (a, b) { return a + Math.random() * (b - a); };
+    var TWO_PI = Math.PI * 2;
+    var ph = { breath: rnd(0, TWO_PI), x: rnd(0, TWO_PI), y: rnd(0, TWO_PI), z: rnd(0, TWO_PI), body: rnd(0, TWO_PI) };
+    var fr = {
+      breath: TWO_PI / rnd(2.8, 4.2),
+      x: TWO_PI / rnd(6.5, 9.0),
+      y: TWO_PI / rnd(8.0, 11.0),
+      z: TWO_PI / rnd(10.0, 15.0),
+      body: TWO_PI / rnd(12.0, 18.0)
+    };
+
+    try { model.internalModel.eyeBlink = undefined; } catch (e) {}
+
+    var nextBlink = performance.now() + rnd(1800, 4200);
+    var blinkStart = 0, blinkDur = 0, blinkDouble = false;
+    var nz = 0, nzTarget = 0, nzNext = 0;
+    var glanceTX = 0, glanceTY = 0, glanceUntil = 0, nextGlance = performance.now() + 3000;
+    var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
+    var lastZ = 0;
+
+    function tick() {
+      if (!model || !core) return;
+      var now = performance.now();
+      var t = now / 1000;
+
+      if (hideParts && (ch.hideParts || []).length) hideParts();
+
+      if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
+
+      // 没人理就自己东张西望
+      if (now > nextGlance) {
+        glanceTX = (Math.random() - 0.5) * 1.2;
+        glanceTY = (Math.random() - 0.5) * 0.7;
+        glanceUntil = now + 900 + Math.random() * 700;
+        nextGlance = now + 2600 + Math.random() * 3800;
+      }
+      var extra = now < glanceUntil ? 1 : 0;
+      var tx = Math.max(-1, Math.min(1, gazeTX + glanceTX * extra * 0.35));
+      var ty = Math.max(-1, Math.min(1, gazeTY + glanceTY * extra * 0.35));
+      gazeX += (tx - gazeX) * 0.07;
+      gazeY += (ty - gazeY) * 0.07;
+
+      // 姿态平滑
+      pose.headX += (poseTo.headX - pose.headX) * 0.055;
+      pose.headY += (poseTo.headY - pose.headY) * 0.055;
+      pose.bodyX += (poseTo.bodyX - pose.bodyX) * 0.05;
+      pose.eyeY += (poseTo.eyeY - pose.eyeY) * 0.08;
+      pose.eyeOpen += (poseTo.eyeOpen - pose.eyeOpen) * 0.12;
+      pose.breath += (poseTo.breath - pose.breath) * 0.04;
+
+      // 说话时轻轻点头
+      var sinceWord = now - lastWordAt;
+      var nod = sinceWord < 340 ? Math.sin((sinceWord / 340) * Math.PI) * 3.2 : 0;
+
+      // 噪声漂移
+      if (now > nzNext) { nzTarget = rnd(-1, 1); nzNext = now + rnd(1200, 2400); }
+      nz += (nzTarget - nz) * 0.012;
+
+      lastZ = gazeX * -3 + Math.sin(t * fr.z + ph.z) * 1.0 + pose.headX * 0.2;
+      setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 1.6 + nz * 1.2 + pose.headX);
+      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY);
+      setP("ParamAngleZ", lastZ);
+      setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 1.0 + pose.bodyX);
+      setP("ParamBodyAngleY", -gazeY * 3.2);
+      setP("ParamBodyAngleZ", Math.sin(t * fr.body * 0.7 + ph.z) * 0.5);
+      setP("HipAngleX", gazeX * 4.0);
+      setP("HipAngleZ", -gazeX * 1.8);
+      setP("ParamEyeBallX", gazeX * 0.95);
+      setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
+      setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath);
+
+      // 眨眼
+      if (now > nextBlink && !blinkDur) {
+        blinkDur = rnd(90, 150);
+        blinkStart = now;
+        blinkDouble = Math.random() < 0.28;
+      }
+      if (blinkDur) {
+        var p = (now - blinkStart) / blinkDur;
+        if (p >= 1) {
+          blinkDur = 0;
+          setP("ParamEyeLOpen", pose.eyeOpen);
+          setP("ParamEyeROpen", pose.eyeOpen);
+          nextBlink = now + (blinkDouble ? rnd(120, 220) : rnd(2400, 6400));
+        } else {
+          var o = (1 - Math.sin(Math.min(1, p) * Math.PI)) * Math.max(0.02, pose.eyeOpen);
+          setP("ParamEyeLOpen", o);
+          setP("ParamEyeROpen", o);
+        }
+      }
+
+      // 缎带 / 马尾带动静（小鱼专有参数，没有就跳过）
+      var swayV = Math.sin(t * 0.55) * 1.2;
+      setP("ribbonX1", swayV);
+      setP("ribbonX2", swayV * 1.35);
+      setP("ribbonX3", swayV * 1.6);
+      setP("ribbonY1", Math.sin(t * 1.35) * 1.8);
+      setP("ribbonY2", Math.sin(t * 1.35 + 0.4) * 2.0);
+      setP("LRibbonX1", swayV * 0.9);
+      setP("RRibbonX1", swayV * 0.9);
+      setP("ShortPonytailX1", swayV * 0.85);
+      setP("ShortPonytailX2", swayV * 1.1);
+      setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4);
+
+      // 跟手的重心偏移只作用在模型位置，别整只扭
+      var lean = gazeX * Math.min(8, window.innerWidth * 0.010);
+      model.position.x = baseX + lean;
+      var dip = now - touchedAt;
+      model.position.y = baseY - (dip < 200 ? (1 - dip / 200) * 3 : 0);
+
+      // 隔一阵随机播个自带动作，光靠参数微动不够看
+      if (cfg.idleAnim && now > nextIdleMotion && currentState === "idle") {
+        nextIdleMotion = now + rnd(15000, 30000);
+        var pool = motions.filter(function (m) { return String(m).toLowerCase() !== "idle"; });
+        if (pool.length) {
+          try { model.motion(pool[Math.floor(Math.random() * pool.length)]); } catch (e) {}
+        }
+      }
+    }
+
+    // beforeModelUpdate 是唯一赶得上本帧渲染的钩子
+    var hooked = false;
+    try { model.internalModel.on("beforeModelUpdate", tick); hooked = true; } catch (e) {}
+    if (!hooked) app.ticker.add(tick);
+
+    window.__tick = tick;
+    window.__notifyWord = function () { lastWordAt = performance.now(); };
+  }
+
+  /* ---------- 启动 ---------- */
+  makeApp();
+  bindInput();
+  load();
+
+  /* ---------- 对外接口 ---------- */
+  var api = {
+    emotion: function (tag) { return setEmotion(tag); },
+    expression: function (name) { return setExpr(name); },
+    state: function (name) { setState(name || "idle"); return true; },
+    motion: function (name) {
+      try { model.motion(name || idleGroup); return true; } catch (e) { return false; }
+    },
+    face: function (on) {
+      faceMode = on === true;
+      fit();
+      return true;
+    },
+    setConfig: function (obj) {
+      obj = obj || {};
+      if (obj.scale != null) cfg.scale = +obj.scale;
+      if (obj.offsetY != null) cfg.offsetY = +obj.offsetY;
+      if (obj.opacity != null) cfg.opacity = +obj.opacity;
+      if (obj.followFinger != null) cfg.followFinger = !!obj.followFinger;
+      if (obj.idleAnim != null) cfg.idleAnim = !!obj.idleAnim;
+      fit();
+      return true;
+    },
+    gaze: function (x, y) { pointAt(x, y); return true; },
+    word: function () { try { window.__notifyWord && window.__notifyWord(); } catch (e) {} return true; },
+    setCharacter: function (id) {
+      var next = window.CHARACTERS[id];
+      if (!next || next.id === ch.id) return false;
+      try {
+        next.tapMotion; // 存在性检查
+        ch = window.pickCharacter(id);
+        location.search = "?c=" + encodeURIComponent(id);
+        return true;
+      } catch (e) { return false; }
+    },
+    reset: function () { setState("idle"); setExpr(null); fit(); return true; },
+    expressions: function () { return exprs.slice(); },
+    motions: function () { return motions.slice(); },
+    character: function () { return ch.id; },
+    isReady: function () { return ready; }
+  };
+
+  Object.defineProperty(window, "dshNear", {
+    value: api, writable: false, enumerable: false, configurable: true
+  });
+})();

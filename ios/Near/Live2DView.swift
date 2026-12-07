@@ -1,0 +1,170 @@
+import SwiftUI
+import WebKit
+
+/// 角色那块：一个透明 WebView，只装 Live2D。
+/// 形态（全屏 / 圆脸）由外面的 frame 决定，内部只负责取景，不用 transform scale（会糊）。
+struct Live2DView: UIViewRepresentable {
+
+    var character: CharacterID
+    var settings: CharacterSettings
+    var command: CharacterCommand?
+
+    var onReady: (CharacterID) -> Void
+    var onTap: (String, Int) -> Void
+    var onError: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(NearSchemeHandler(), forURLScheme: NearSchemeHandler.scheme)
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        cfg.userContentController.add(context.coordinator, name: "nearHost")
+
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
+        web.scrollView.isScrollEnabled = false
+        web.scrollView.bounces = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.showsVerticalScrollIndicator = false
+        web.scrollView.showsHorizontalScrollIndicator = false
+        web.allowsBackForwardNavigationGestures = false
+        web.isUserInteractionEnabled = true
+
+        if #available(iOS 16.4, *) {
+            web.isInspectable = true
+        }
+
+        context.coordinator.web = web
+        context.coordinator.load(character: character, in: web)
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+
+        if c.loadedCharacter != character {
+            c.load(character: character, in: web)
+            return
+        }
+
+        if c.lastCommandID != command?.id {
+            c.lastCommandID = command?.id
+            if let js = command?.js {
+                c.run(js, in: web)
+            }
+        }
+
+        if c.lastSettings != settings {
+            c.lastSettings = settings
+            c.run(Live2DScript.config(settings), in: web)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "nearHost")
+        uiView.stopLoading()
+        coordinator.web = nil
+    }
+
+    // MARK: - Coordinator
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var parent: Live2DView
+        weak var web: WKWebView?
+
+        var loadedCharacter: CharacterID?
+        var lastCommandID: UUID?
+        var lastSettings: CharacterSettings?
+        var isReady = false
+        var pending: [String] = []
+
+        init(parent: Live2DView) {
+            self.parent = parent
+        }
+
+        func load(character: CharacterID, in web: WKWebView) {
+            loadedCharacter = character
+            isReady = false
+            pending.removeAll()
+            guard let url = URL(string: "\(NearSchemeHandler.scheme)://\(NearSchemeHandler.host)/live2d.html?c=\(character.rawValue)") else { return }
+            web.load(URLRequest(url: url))
+        }
+
+        func run(_ js: String, in web: WKWebView) {
+            guard isReady else {
+                pending.append(js)
+                if pending.count > 12 { pending.removeFirst() }
+                return
+            }
+            web.evaluateJavaScript(js) { _, error in
+                if let error = error {
+                    // 接口还没挂上时静默丢弃，别把 UI 拖红
+                    print("near js:", error.localizedDescription)
+                }
+            }
+        }
+
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "nearHost",
+                  let body = message.body as? [String: Any],
+                  let type = body["type"] as? String else { return }
+
+            switch type {
+            case "ready":
+                isReady = true
+                if let id = body["character"] as? String,
+                   let cid = CharacterID(rawValue: id) {
+                    DispatchQueue.main.async { self.parent.onReady(cid) }
+                } else {
+                    DispatchQueue.main.async { self.parent.onReady(self.parent.character) }
+                }
+                // 把攒着的指令放出去
+                let queue = pending
+                pending.removeAll()
+                if let web = web {
+                    if let s = lastSettings {
+                        web.evaluateJavaScript(Live2DScript.config(s), completionHandler: nil)
+                    }
+                    for js in queue {
+                        web.evaluateJavaScript(js, completionHandler: nil)
+                    }
+                }
+
+            case "tap":
+                let part = (body["part"] as? String) ?? "body"
+                let count = (body["count"] as? Int) ?? 1
+                DispatchQueue.main.async { self.parent.onTap(part, count) }
+
+            case "error":
+                let msg = (body["message"] as? String) ?? "未知错误"
+                DispatchQueue.main.async { self.parent.onError(msg) }
+
+            default:
+                break
+            }
+        }
+    }
+}
+
+enum Live2DScript {
+    static func config(_ s: CharacterSettings) -> String {
+        let js = """
+        (function(){
+          if (!window.dshNear) return false;
+          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim)});
+          dshNear.face(\(!s.fullBody));
+          return true;
+        })();
+        """
+        return js
+    }
+}
