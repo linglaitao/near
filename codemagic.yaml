@@ -38,32 +38,40 @@ workflows:
 
       - name: 生成工程
         script: |
+          set -e
           cd ios
           xcodegen generate
+          echo "---- 生成的 scheme ----"
+          xcodebuild -list -project "$XCODE_PROJECT" || true
           ls -la
 
-      - name: 编译（不签名）
+      - name: 编译（archive，不签名）
         script: |
+          set -euo pipefail
           cd ios
-          set -o pipefail
-          xcodebuild -project "$XCODE_PROJECT" \
+          xcodebuild archive \
+            -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
             -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Near.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tail -120
-          echo "xcodebuild 退出码: $?"
+            -quiet 2>&1 | tail -120
+          echo "archive 完成"
+          echo "---- archive 里有什么 ----"
+          find build/Near.xcarchive/Products -maxdepth 3 || true
 
       - name: 打包 ipa
         script: |
+          set -euo pipefail
           cd ios
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find build/Near.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
           echo "app = [$APP]"
           if [ -z "$APP" ] || [ ! -d "$APP" ]; then
-            echo "编译没有产出 .app，先看上面编译日志"
+            echo "FATAL: archive 里没有 .app，下面是现场"
+            find build -maxdepth 4 || true
             exit 1
           fi
           rm -rf Payload Near-unsigned.ipa

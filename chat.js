@@ -1,9 +1,10 @@
+﻿(async () => {
 /* 聊天页 · 浅色（照鱼袋那套）
    大形态 = 角色铺在顶部内容区，白底渐变收边
    小形态 = 标题右边一个圆头像 */
 
-const V = new URL(import.meta.url).searchParams.get("v") || String(Date.now());
-const { pickCharacter } = await import(`./characters.js?v=${V}`);
+const V = "1";
+const pickCharacter = window.pickCharacter;
 
 const ch = pickCharacter();
 const stageEl = document.getElementById("stage");
@@ -386,3 +387,6 @@ document.querySelectorAll("#tabbar .tab").forEach((el) => {
     }
   };
 });
+
+})();
+

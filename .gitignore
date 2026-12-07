@@ -4,3 +4,4 @@ node_modules/
 *.ipa
 ios/Near.xcodeproj/
 ios/build/
+*.bak

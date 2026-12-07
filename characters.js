@@ -1,9 +1,9 @@
-/* 角色表
+﻿/* 角色表
    大鱼 = 立绘版（KAMIYA / VGen，站姿全身）
    小鱼 = 桌宠 Q 版（氵六青，坐着画画，大头小身）
    页面只认这张表：换 model 就是换人。 */
 
-export const CHARACTERS = {
+window.CHARACTERS = {
   big: {
     id: "big",
     name: "大鱼",
@@ -42,9 +42,9 @@ export const CHARACTERS = {
   },
 };
 
-export const DEFAULT_CHARACTER = "small";
+window.DEFAULT_CHARACTER = "small";
 
-export function pickCharacter() {
+window.pickCharacter = function pickCharacter() {
   const q = new URLSearchParams(location.search).get("c");
   const saved = localStorage.getItem("dsh-near.character");
   const id = q || saved || DEFAULT_CHARACTER;
@@ -53,6 +53,7 @@ export function pickCharacter() {
   return ch;
 }
 
-export function otherCharacter(id) {
+window.otherCharacter = function otherCharacter(id) {
   return id === "big" ? CHARACTERS.small : CHARACTERS.big;
 }
+
