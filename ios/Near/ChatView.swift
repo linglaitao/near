@@ -375,13 +375,18 @@ struct ChatView: View {
                 Button {
                     store.showSessions = true
                 } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(Color(hex: 0x9AA3AE))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
+                    ZStack {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 44, height: 44)
+                            .shadow(color: Palette.shadow.opacity(0.08), radius: 8, x: 0, y: 3)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(Color(hex: 0x111418))
+                    }
+                    .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPressStyle())
 
                 Spacer()
 
