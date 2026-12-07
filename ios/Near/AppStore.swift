@@ -73,7 +73,7 @@ final class AppStore: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
 
-    private let roleKey = "near.role.settings"
+    private let roleKey = "near.role.settings.v2"
 
     init() {
         loadRole()

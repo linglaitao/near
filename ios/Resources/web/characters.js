@@ -19,7 +19,7 @@ window.CHARACTERS = {
     // TapBody 是配对开关：先「默认手切举手」，过几秒必须播「举手切默认手」，不然会多出一只手
     tapMotion: { group: "TapBody", enter: 0, exit: 1, hold: 4200 },
     // 圆脸取景：center 是「脸在模型高度里的位置」（0 头顶 / 1 脚），zoom 是放大倍数
-    face: { center: 0.26, zoom: 3.0 },
+    face: { center: 0.10, zoom: 3.6 },
     // 这两块「鼻子」在 Cubism 里画成黑矩形，VTube Studio 靠别的参数压着，这里直接隐藏
     hideParts: ["Part10", "Part46"],
     ready: true
@@ -36,7 +36,9 @@ window.CHARACTERS = {
     faceOrigin: "50% 30%",
     motions: ["idle", "aidale", "selfie", "selfieQuick", "ketchup", "openLid", "bubble", "splash"],
     tapMotion: null,
-    face: { center: 0.42, zoom: 2.7 },
+    // 圆脸取景：小鱼这一点特别要紧，她的模型里画板/桌子占了大半高度，
+    // 人是低着头的，取景偏下就只剩头顶和桌角，压根看不见脸
+    face: { center: 0.13, zoom: 4.6 },
     hideParts: [],
     ready: true
   }

@@ -393,7 +393,7 @@
 
       lastZ = gazeX * -3 + Math.sin(t * fr.z + ph.z) * 1.0 + pose.headX * 0.2;
       setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 1.6 + nz * 1.2 + pose.headX);
-      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY);
+      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY + (faceMode ? -8 : 0));
       setP("ParamAngleZ", lastZ);
       setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 1.0 + pose.bodyX);
       setP("ParamBodyAngleY", -gazeY * 3.2);

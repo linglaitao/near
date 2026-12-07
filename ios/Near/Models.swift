@@ -27,10 +27,10 @@ struct CharacterSettings: Codable, Equatable {
 
     // 圆脸取景：center 是「脸落在模型高度的哪个位置」，zoom 是放大倍数。
     // 两个角色差得远，各存一份，不然换人就得重调
-    var faceCenterBig: Double = 0.26
-    var faceZoomBig: Double = 3.0
-    var faceCenterSmall: Double = 0.42
-    var faceZoomSmall: Double = 3.2
+    var faceCenterBig: Double = 0.10
+    var faceZoomBig: Double = 3.6
+    var faceCenterSmall: Double = 0.13
+    var faceZoomSmall: Double = 4.6
 
     var faceCenter: Double {
         get { character == .big ? faceCenterBig : faceCenterSmall }
