@@ -64,13 +64,7 @@ struct Session: Identifiable, Equatable {
     var time: String
     var pinned: Bool = false
 
-    static let samples: [Session] = [
-        Session(name: "鱼小勤", time: "1分钟", pinned: true),
-        Session(name: "攻击渗透", time: "4天", pinned: true),
-        Session(name: "Debugging session", time: "4天"),
-        Session(name: "1", time: "4天"),
-        Session(name: "Numeric Input Message", time: "4天")
-    ]
+    static let samples: [Session] = []
 }
 
 // MARK: - 外壳导航

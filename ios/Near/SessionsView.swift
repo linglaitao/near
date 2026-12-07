@@ -113,43 +113,51 @@ struct SessionsView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-                ForEach(store.sessions) { s in
-                    Button {
-                        store.showSessions = false
-                    } label: {
-                        HStack(spacing: 10) {
-                            Text(s.name)
-                                .font(.system(size: 16.5))
-                                .foregroundColor(Palette.ink)
-                                .lineLimit(1)
-                            Spacer()
-                            if s.pinned {
-                                Image(systemName: Icon.pin)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(Color(hex: 0xB8BFC8))
+                if store.sessions.isEmpty {
+                    Text("还没有会话，点右上角那个笔新建一个")
+                        .font(.system(size: 14))
+                        .foregroundColor(Palette.faint)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                } else {
+                    ForEach(store.sessions) { s in
+                        Button {
+                            store.showSessions = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(s.name)
+                                    .font(.system(size: 16.5))
+                                    .foregroundColor(Palette.ink)
+                                    .lineLimit(1)
+                                Spacer()
+                                if s.pinned {
+                                    Image(systemName: Icon.pin)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color(hex: 0xB8BFC8))
+                                }
+                                Text(s.time)
+                                    .font(.system(size: 13.5))
+                                    .foregroundColor(Palette.faint)
+                                    .frame(minWidth: 44, alignment: .trailing)
                             }
-                            Text(s.time)
-                                .font(.system(size: 13.5))
-                                .foregroundColor(Palette.faint)
-                                .frame(minWidth: 44, alignment: .trailing)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 15)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 15)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        showAll = true
+                    } label: {
+                        Text(showAll ? "已经到底了" : "展开其余会话")
+                            .font(.system(size: 15))
+                            .foregroundColor(Palette.dim)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 16)
                     }
                     .buttonStyle(.plain)
                 }
-
-                Button {
-                    showAll = true
-                } label: {
-                    Text(showAll ? "已经到底了" : "展开其余 16 个会话")
-                        .font(.system(size: 15))
-                        .foregroundColor(Palette.dim)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 16)
-                }
-                .buttonStyle(.plain)
             }
             .padding(.bottom, 110 + Screen.bottom)
         }

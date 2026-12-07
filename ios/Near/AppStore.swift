@@ -76,23 +76,9 @@ final class AppStore: ObservableObject {
     init() {
         loadRole()
         faceMode = !role.fullBody
-        loadDemo()
     }
 
-    // MARK: - 演示会话（第一次打开就有内容可看，UI 不至于空着）
-
-    private func loadDemo() {
-        guard UserDefaults.standard.bool(forKey: "near.demo.seeded") == false else { return }
-        UserDefaults.standard.set(true, forKey: "near.demo.seeded")
-        items = [
-            .tool(ToolLine(text: "读了 4 个文件", style: .done)),
-            .tool(ToolLine(text: "解析仓库文件清单", style: .failed)),
-            .msg(ChatMessage(role: .her, text: "主人，那三个页面都排好了。先看聊天这屏。")),
-            .msg(ChatMessage(role: .me, text: "先用浅色那种")),
-            .msg(ChatMessage(role: .her, text: "好，照着鱼袋这套来，白底、卡片、工具一行一条。"))
-        ]
-        isEmptySession = false
-    }
+    // MARK: - 新会话
 
     func startNewSession() {
         items = []

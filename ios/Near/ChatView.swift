@@ -138,8 +138,9 @@ struct ChatView: View {
                     LinearGradient(
                         stops: [
                             .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.60),
-                            .init(color: .clear, location: 1)
+                            .init(color: .black.opacity(0.96), location: 0.38),
+                            .init(color: .black.opacity(0.55), location: 0.66),
+                            .init(color: .clear, location: 0.98)
                         ],
                         startPoint: .top,
                         endPoint: .bottom

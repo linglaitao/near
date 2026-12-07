@@ -40,36 +40,43 @@ struct AppBackground: View {
 
     var body: some View {
         ZStack {
-            Palette.bg
+            Color(hex: 0xEDF3FB)
 
             RadialGradient(
-                colors: [Color(hex: 0xE5F0FD), Color.clear],
-                center: UnitPoint(x: 0.5, y: -0.08),
+                colors: [Color(hex: 0xD3E7FF), Color.clear],
+                center: UnitPoint(x: 0.5, y: -0.06),
                 startRadius: 0,
-                endRadius: 520
+                endRadius: 640
             )
 
             RadialGradient(
-                colors: [Color(hex: 0xDFEBFB), Color.clear],
-                center: UnitPoint(x: 0.5, y: 1.06),
+                colors: [Color(hex: 0xC7DFFA), Color.clear],
+                center: UnitPoint(x: 0.5, y: 1.08),
                 startRadius: 0,
-                endRadius: 420
+                endRadius: 540
             )
 
-            // 液态光斑：两块很淡的色在慢慢漂，玻璃才有东西可折
+            // 三块慢慢漂的色团：玻璃得有东西可折才看得出是玻璃
             Circle()
-                .fill(Color(hex: 0xBFDDFB).opacity(0.55))
-                .frame(width: 300, height: 300)
-                .blur(radius: 80)
-                .offset(x: drift ? -90 : -30, y: drift ? -230 : -180)
-                .animation(.easeInOut(duration: 11).repeatForever(autoreverses: true), value: drift)
+                .fill(Color(hex: 0xBFC6FF).opacity(0.62))
+                .frame(width: 360, height: 360)
+                .blur(radius: 95)
+                .offset(x: drift ? -120 : -60, y: drift ? -250 : -190)
+                .animation(.easeInOut(duration: 12).repeatForever(autoreverses: true), value: drift)
 
             Circle()
-                .fill(Color(hex: 0xCFE4FF).opacity(0.45))
-                .frame(width: 260, height: 260)
-                .blur(radius: 90)
-                .offset(x: drift ? 100 : 40, y: drift ? 250 : 300)
-                .animation(.easeInOut(duration: 13).repeatForever(autoreverses: true), value: drift)
+                .fill(Color(hex: 0x9FE2F2).opacity(0.52))
+                .frame(width: 320, height: 320)
+                .blur(radius: 105)
+                .offset(x: drift ? 130 : 60, y: drift ? 280 : 330)
+                .animation(.easeInOut(duration: 15).repeatForever(autoreverses: true), value: drift)
+
+            Circle()
+                .fill(Color(hex: 0xBFD8FF).opacity(0.38))
+                .frame(width: 250, height: 250)
+                .blur(radius: 85)
+                .offset(x: drift ? 50 : -50, y: drift ? 30 : 100)
+                .animation(.easeInOut(duration: 9).repeatForever(autoreverses: true), value: drift)
         }
         .ignoresSafeArea()
         .onAppear { drift = true }
@@ -92,28 +99,27 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 液态玻璃：厚材质 + 内部渐变 + 镜面边 + 顶部一道 specular + 双层悬浮影
-/// 只给悬浮层用（顶栏 / 输入条 / 底部胶囊 / 状态胶囊），内容区一律实色
+/// 液态玻璃：越透越像玻璃。厚材质会糊成一块白塑料，所以只用 UltraThin + 白染 + 镜面边
 struct GlassSurface: View {
     var radius: CGFloat = 26
     var strength: Double = 1.0          // 0.6 弱 / 1.0 中 / 1.35 强
     var showsHighlight: Bool = true
-    var tint: Color = .white
+    var tint: Color = Color(hex: 0xEAF2FF)
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         ZStack {
-            BlurLayer(style: strength >= 1.2 ? .systemThickMaterialLight : .systemThinMaterialLight)
+            BlurLayer(style: .systemUltraThinMaterialLight)
 
-            tint.opacity(0.16 * strength)
+            tint.opacity(0.30 * strength)
 
             LinearGradient(
                 stops: [
-                    .init(color: .white.opacity(0.50 * strength), location: 0),
-                    .init(color: .white.opacity(0.10), location: 0.38),
-                    .init(color: .white.opacity(0.02), location: 0.72),
-                    .init(color: .white.opacity(0.20 * strength), location: 1)
+                    .init(color: .white.opacity(0.55 * strength), location: 0),
+                    .init(color: .white.opacity(0.12), location: 0.30),
+                    .init(color: .white.opacity(0.02), location: 0.62),
+                    .init(color: .white.opacity(0.22 * strength), location: 1)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -124,35 +130,35 @@ struct GlassSurface: View {
             shape.strokeBorder(
                 LinearGradient(
                     stops: [
-                        .init(color: .white.opacity(0.98), location: 0),
-                        .init(color: .white.opacity(0.34), location: 0.34),
-                        .init(color: .white.opacity(0.12), location: 0.62),
-                        .init(color: .white.opacity(0.72), location: 1)
+                        .init(color: .white.opacity(1.0), location: 0),
+                        .init(color: .white.opacity(0.42), location: 0.30),
+                        .init(color: .white.opacity(0.16), location: 0.60),
+                        .init(color: .white.opacity(0.85), location: 1)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 1.2
+                lineWidth: 1.4
             )
         )
         .overlay(alignment: .top) {
             if showsHighlight {
                 Capsule()
-                    .fill(Color.white.opacity(0.92))
-                    .frame(height: 1.4)
-                    .padding(.horizontal, max(6, radius * 0.5))
-                    .blur(radius: 0.6)
-                    .padding(.top, 0.5)
+                    .fill(Color.white.opacity(0.95))
+                    .frame(height: 1.6)
+                    .padding(.horizontal, max(8, radius * 0.45))
+                    .blur(radius: 0.7)
+                    .padding(.top, 0.6)
             }
         }
         .overlay(alignment: .bottom) {
             Capsule()
-                .fill(Color.white.opacity(0.13))
+                .fill(Color.white.opacity(0.18))
                 .frame(height: 1)
-                .padding(.horizontal, max(8, radius * 0.7))
+                .padding(.horizontal, max(10, radius * 0.65))
                 .padding(.bottom, 1)
         }
-        .shadow(color: Palette.shadow.opacity(0.13), radius: 22, x: 0, y: 10)
+        .shadow(color: Palette.shadow.opacity(0.16), radius: 24, x: 0, y: 12)
         .shadow(color: Palette.shadow.opacity(0.06), radius: 4, x: 0, y: 1)
     }
 }
