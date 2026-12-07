@@ -5,10 +5,13 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-13
-    timeout-minutes: 40
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +46,7 @@ jobs:
           s = p.read_text()
           s = s.replace("__DS_KEY__", key)
           p.write_text(s)
-          print("key injected, len =", len(key))
+          print("key len =", len(key), "(0 表示仓库没配 DS_KEY，界面能看但聊不了天)")
           PY
 
       - name: 生成工程
@@ -81,3 +84,12 @@ jobs:
           name: Near-unsigned-ipa
           path: ios/Near-unsigned.ipa
           retention-days: 7
+
+      - name: 发到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: near build ${{ github.run_number }}
+          files: ios/Near-unsigned.ipa
+          draft: false
+          prerelease: true
