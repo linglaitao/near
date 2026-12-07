@@ -11,13 +11,16 @@ struct DockBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            // 胶囊
+            // 胶囊：三个入口
             HStack(spacing: 0) {
                 tab(icon: "bubble.left", on: active == .chat) {
                     onChat()
                 }
                 tab(icon: "slider.horizontal.3", on: false) {
                     openSettings("character")
+                }
+                tab(icon: "gearshape", on: active == .more) {
+                    openSettings("home")
                 }
             }
             .frame(height: Metrics.dockH)
@@ -75,7 +78,7 @@ struct DockBar: View {
                     .font(.system(size: 18, weight: on ? .semibold : .regular))
                     .foregroundColor(on ? Color(hex: 0x111418) : Color(hex: 0x9AA1AB).opacity(0.8))
             }
-            .frame(width: 74, height: Metrics.dockH)
+            .frame(width: 62, height: Metrics.dockH)
             .contentShape(Rectangle())
         }
         .buttonStyle(GlassPressStyle())
