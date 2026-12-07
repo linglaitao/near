@@ -57,13 +57,13 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 液态玻璃：越透越像玻璃。厚材质会糊成一块白塑料，所以只用 UltraThin + 冷白染色 + 镜面边。
-/// 纯白底上玻璃要显出来，靠三样：背后内容被模糊、边缘那道镜面高光、比周围低一点点的冷色
+/// 液态玻璃。纯白背景上玻璃最容易变成「白板」，
+/// 所以靠四样东西把它从背景里拎出来：冷一档的底、内部折射色、镜面边、双层阴影
 struct GlassSurface: View {
     var radius: CGFloat = 26
     var strength: Double = 1.0          // 0.6 弱 / 1.0 中 / 1.35 强
     var showsHighlight: Bool = true
-    var tint: Color = Color(hex: 0xE7EFF9)
+    var tint: Color = Color(hex: 0xE9EFF8)
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -71,17 +71,30 @@ struct GlassSurface: View {
         ZStack {
             BlurLayer(style: .systemUltraThinMaterialLight)
 
-            tint.opacity(0.55 * strength)
+            // 比纯白低一档的冷灰：不然控件和背景一样白，看不出是一块玻璃
+            tint.opacity(0.82 * strength)
 
+            // 内部折射：左上偏冷、右下偏暖一点点，模拟玻璃厚度带来的色散
             LinearGradient(
-                stops: [
-                    .init(color: .white.opacity(0.62 * strength), location: 0),
-                    .init(color: .white.opacity(0.16), location: 0.28),
-                    .init(color: .white.opacity(0.02), location: 0.60),
-                    .init(color: .white.opacity(0.26 * strength), location: 1)
+                colors: [
+                    Color(hex: 0xDCE8FA).opacity(0.55),
+                    Color(hex: 0xF3EEFB).opacity(0.28),
+                    Color(hex: 0xE6F2FF).opacity(0.42)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
+            )
+
+            // 表面那层光泽
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(0.72 * strength), location: 0),
+                    .init(color: .white.opacity(0.14), location: 0.34),
+                    .init(color: .white.opacity(0.0), location: 0.66),
+                    .init(color: .white.opacity(0.24 * strength), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
         }
         .clipShape(shape)
@@ -90,35 +103,35 @@ struct GlassSurface: View {
                 LinearGradient(
                     stops: [
                         .init(color: .white.opacity(1.0), location: 0),
-                        .init(color: .white.opacity(0.50), location: 0.30),
-                        .init(color: Color(hex: 0x183050).opacity(0.05), location: 0.68),
-                        .init(color: .white.opacity(0.85), location: 1)
+                        .init(color: .white.opacity(0.55), location: 0.26),
+                        .init(color: Color(hex: 0x1B2E4A).opacity(0.07), location: 0.70),
+                        .init(color: .white.opacity(0.90), location: 1)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 ),
-                lineWidth: 1.5
+                lineWidth: 1.6
             )
         )
         .overlay(alignment: .top) {
             if showsHighlight {
                 Capsule()
                     .fill(Color.white.opacity(1.0))
-                    .frame(height: 1.8)
-                    .padding(.horizontal, max(8, radius * 0.42))
-                    .blur(radius: 0.8)
-                    .padding(.top, 0.6)
+                    .frame(height: 2)
+                    .padding(.horizontal, max(8, radius * 0.40))
+                    .blur(radius: 0.9)
+                    .padding(.top, 0.5)
             }
         }
         .overlay(alignment: .bottom) {
             Capsule()
-                .fill(Color.white.opacity(0.22))
-                .frame(height: 1.2)
-                .padding(.horizontal, max(10, radius * 0.62))
+                .fill(Color.white.opacity(0.28))
+                .frame(height: 1.4)
+                .padding(.horizontal, max(10, radius * 0.60))
                 .padding(.bottom, 1)
         }
-        .shadow(color: Palette.shadow.opacity(0.14), radius: 20, x: 0, y: 10)
-        .shadow(color: Palette.shadow.opacity(0.07), radius: 4, x: 0, y: 2)
+        .shadow(color: Color(hex: 0x16263F).opacity(0.16), radius: 22, x: 0, y: 12)
+        .shadow(color: Color(hex: 0x16263F).opacity(0.07), radius: 3, x: 0, y: 1)
     }
 }
 
