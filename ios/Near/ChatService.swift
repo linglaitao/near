@@ -26,13 +26,15 @@ struct ChatService {
         !apiKey.isEmpty && !apiKey.hasPrefix("__")
     }
 
-    private var session: URLSession {
+    private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 120
         cfg.timeoutIntervalForResource = 300
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
-    }
+    }()
+
+    private var session: URLSession { Self.sharedSession }
 
     func stream(history: [[String: String]]) -> AsyncThrowingStream<String, any Error> {
         AsyncThrowingStream { continuation in

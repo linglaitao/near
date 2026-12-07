@@ -66,16 +66,16 @@ struct ChatView: View {
                 .opacity(kbHeight > 0 ? 0 : 1)
                 .allowsHitTesting(kbHeight == 0)
 
-            if showPlus {
-                plusSheet
-            }
-
-            if showModePanel {
-                modePanel
-            }
-
-            if showWorkspacePop {
-                workspacePop
+            Group {
+                if showPlus {
+                    plusSheet
+                }
+                if showModePanel {
+                    modePanel
+                }
+                if showWorkspacePop {
+                    workspacePop
+                }
             }
         }
         .ignoresSafeArea()
@@ -254,7 +254,7 @@ struct ChatView: View {
 
     private var emptyHero: some View {
         VStack(spacing: 26) {
-            Spacer()
+            Color.clear.frame(height: H * 0.40)
 
             Text("探索未至之境")
                 .font(.system(size: 31, weight: .bold))
@@ -296,7 +296,7 @@ struct ChatView: View {
             }
             .padding(.top, 2)
 
-            Spacer().frame(height: H * 0.30)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity)
     }
@@ -468,7 +468,8 @@ struct ChatView: View {
                     Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
                     sheetRow(icon: Icon.command, title: "指令")
                     Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
-                    sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1")
+                    sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
+                             action: { openSettings("model") })
                 }
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
                 .shadow(color: Palette.shadow.opacity(0.05), radius: 5, x: 0, y: 2)
