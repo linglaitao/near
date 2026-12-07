@@ -14,7 +14,8 @@ struct DockBar: View {
                 onChat()
             }
             tab(icon: Icon.her, on: active == .her) {
-                if !store.faceMode { store.toggleFaceMode() }
+                // 来回都能切：大点小、小点回大
+                store.toggleFaceMode()
                 onChat()
             }
             tab(icon: Icon.look, on: false) {

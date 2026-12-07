@@ -89,7 +89,16 @@ struct ChatView: View {
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
             t.onTap = { p in
-                guard !store.faceMode else { return }
+                if store.faceMode {
+                    // 小形态：点那个圆切回全身
+                    let top = Screen.top + 18
+                    let r = Metrics.faceSize
+                    let cx = Screen.width / 2
+                    if abs(p.x - cx) < r / 2 && p.y > top - 8 && p.y < top + r + 30 {
+                        store.toggleFaceMode()
+                    }
+                    return
+                }
                 guard p.y > Screen.top + 44, p.y < stageH else { return }
                 let head = p.y < stageH * 0.45
                 store.pump(.emotion(head ? "shy" : "happy"))
