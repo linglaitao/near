@@ -100,10 +100,18 @@ struct CharacterSettingsPage: View {
                         .padding(.top, 12)
                         .padding(.bottom, 4)
 
-                    sliderRowF("脸的位置", value: $store.role.faceCenter,
+                    sliderRowF("脸的位置",
+                               value: Binding(
+                                   get: { store.role.faceCenter },
+                                   set: { store.role.faceCenter = $0 }
+                               ),
                                range: 0...1, unit: "", decimals: 2)
                     divider
-                    sliderRowF("放大倍数", value: $store.role.faceZoom,
+                    sliderRowF("放大倍数",
+                               value: Binding(
+                                   get: { store.role.faceZoom },
+                                   set: { store.role.faceZoom = $0 }
+                               ),
                                range: 1.5...6.0, unit: "×", decimals: 1)
                 }
             }
