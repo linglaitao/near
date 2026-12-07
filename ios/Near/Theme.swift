@@ -57,12 +57,13 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 液态玻璃：越透越像玻璃。厚材质会糊成一块白塑料，所以只用 UltraThin + 白染 + 镜面边
+/// 液态玻璃：越透越像玻璃。厚材质会糊成一块白塑料，所以只用 UltraThin + 冷白染色 + 镜面边。
+/// 纯白底上玻璃要显出来，靠三样：背后内容被模糊、边缘那道镜面高光、比周围低一点点的冷色
 struct GlassSurface: View {
     var radius: CGFloat = 26
     var strength: Double = 1.0          // 0.6 弱 / 1.0 中 / 1.35 强
     var showsHighlight: Bool = true
-    var tint: Color = Color(hex: 0xEAF2FF)
+    var tint: Color = Color(hex: 0xE7EFF9)
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -70,14 +71,14 @@ struct GlassSurface: View {
         ZStack {
             BlurLayer(style: .systemUltraThinMaterialLight)
 
-            tint.opacity(0.30 * strength)
+            tint.opacity(0.55 * strength)
 
             LinearGradient(
                 stops: [
-                    .init(color: .white.opacity(0.55 * strength), location: 0),
-                    .init(color: .white.opacity(0.12), location: 0.30),
-                    .init(color: .white.opacity(0.02), location: 0.62),
-                    .init(color: .white.opacity(0.22 * strength), location: 1)
+                    .init(color: .white.opacity(0.62 * strength), location: 0),
+                    .init(color: .white.opacity(0.16), location: 0.28),
+                    .init(color: .white.opacity(0.02), location: 0.60),
+                    .init(color: .white.opacity(0.26 * strength), location: 1)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -89,35 +90,35 @@ struct GlassSurface: View {
                 LinearGradient(
                     stops: [
                         .init(color: .white.opacity(1.0), location: 0),
-                        .init(color: .white.opacity(0.42), location: 0.30),
-                        .init(color: .white.opacity(0.16), location: 0.60),
+                        .init(color: .white.opacity(0.50), location: 0.30),
+                        .init(color: Color(hex: 0x183050).opacity(0.05), location: 0.68),
                         .init(color: .white.opacity(0.85), location: 1)
                     ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    startPoint: .top,
+                    endPoint: .bottom
                 ),
-                lineWidth: 1.4
+                lineWidth: 1.5
             )
         )
         .overlay(alignment: .top) {
             if showsHighlight {
                 Capsule()
-                    .fill(Color.white.opacity(0.95))
-                    .frame(height: 1.6)
-                    .padding(.horizontal, max(8, radius * 0.45))
-                    .blur(radius: 0.7)
+                    .fill(Color.white.opacity(1.0))
+                    .frame(height: 1.8)
+                    .padding(.horizontal, max(8, radius * 0.42))
+                    .blur(radius: 0.8)
                     .padding(.top, 0.6)
             }
         }
         .overlay(alignment: .bottom) {
             Capsule()
-                .fill(Color.white.opacity(0.18))
-                .frame(height: 1)
-                .padding(.horizontal, max(10, radius * 0.65))
+                .fill(Color.white.opacity(0.22))
+                .frame(height: 1.2)
+                .padding(.horizontal, max(10, radius * 0.62))
                 .padding(.bottom, 1)
         }
-        .shadow(color: Palette.shadow.opacity(0.16), radius: 24, x: 0, y: 12)
-        .shadow(color: Palette.shadow.opacity(0.06), radius: 4, x: 0, y: 1)
+        .shadow(color: Palette.shadow.opacity(0.14), radius: 20, x: 0, y: 10)
+        .shadow(color: Palette.shadow.opacity(0.07), radius: 4, x: 0, y: 2)
     }
 }
 

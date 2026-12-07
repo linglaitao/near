@@ -126,7 +126,19 @@ struct ChatView: View {
                     .frame(width: Metrics.faceSize, height: Metrics.faceSize)
                     .clipShape(Circle())
                     .overlay(
-                        Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
+                        // 圆脸那圈玻璃边：外亮内冷，纯白底上才立得起来
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white, location: 0),
+                                    .init(color: Color(hex: 0xE1EAF5), location: 0.45),
+                                    .init(color: Color.white, location: 1)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 2.5
+                        )
                     )
                     .background(
                         Circle().fill(Color(hex: 0xEAF0F6))
