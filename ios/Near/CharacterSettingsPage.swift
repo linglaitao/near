@@ -20,7 +20,7 @@ struct CharacterSettingsPage: View {
                 let pr: CGFloat = isFace ? 74 : 26
 
                 ZStack {
-                    RoundedRectangle(cornerRadius: pr, style: .continuous)
+                    RoundedRectangle(cornerRadius: pr, style: isFace ? .circular : .continuous)
                         .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: pw + 2, height: ph + 2)
@@ -38,7 +38,7 @@ struct CharacterSettingsPage: View {
                         onError: { _ in }
                     )
                     .frame(width: pw, height: ph)
-                    .clipShape(RoundedRectangle(cornerRadius: pr, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: pr, style: isFace ? .circular : .continuous))
                 }
                 .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
                 .animation(.spring(response: 0.38, dampingFraction: 0.86), value: isFace)

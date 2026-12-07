@@ -150,12 +150,12 @@ struct ChatView: View {
             )
             .frame(width: side, height: boxH)
             .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous)
                     .fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
             )
-            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous)
                     .strokeBorder(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
                                   lineWidth: isFace ? 2.5 : 0)
             )
@@ -184,7 +184,7 @@ struct ChatView: View {
 
             if isFace {
                 // 贴住圆的下沿，压进去一点，像挂在玻璃边上
-                NamePill(title: "在呢", status: store.stateText, working: store.busy)
+                NamePill(title: "在呢", status: store.stateKey == "idle" ? "" : store.stateText, working: store.busy)
                     .padding(.top, faceSide - 12)
                     .transition(.opacity)
             }

@@ -246,16 +246,18 @@ struct NamePill: View {
                 .foregroundColor(Color(hex: 0x2E343C))
                 .tracking(0.4)
 
-            HStack(spacing: 5) {
-                if working {
-                    Circle()
-                        .fill(Palette.blue)
-                        .frame(width: 4.5, height: 4.5)
+            if !status.isEmpty {
+                HStack(spacing: 5) {
+                    if working {
+                        Circle()
+                            .fill(Palette.blue)
+                            .frame(width: 4.5, height: 4.5)
+                    }
+                    Text(status)
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(hex: 0x8B939E))
+                        .lineLimit(1)
                 }
-                Text(status)
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(hex: 0x8B939E))
-                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 17)
