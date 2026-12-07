@@ -46,14 +46,19 @@ struct DockBar: View {
         Button(action: action) {
             ZStack {
                 if on {
-                    Capsule()
-                        .fill(Color.white.opacity(0.92))
-                        .frame(width: 72, height: Metrics.dockH - 20)
-                        .shadow(color: Color(hex: 0x16263F).opacity(0.10), radius: 8, x: 0, y: 2)
+                    // 选中：发光的圆环透过玻璃，像一块被灯从后面照亮的小透镜
+                    Circle()
+                        .fill(Color.white.opacity(0.95))
+                        .frame(width: 46, height: 46)
+                        .overlay(
+                            Circle().strokeBorder(Color.white, lineWidth: 1.5)
+                        )
+                        .shadow(color: Color.white.opacity(0.85), radius: 9, x: 0, y: 0)
+                        .shadow(color: Color(hex: 0x16263F).opacity(0.13), radius: 5, x: 0, y: 2)
                 }
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: on ? .semibold : .regular))
-                    .foregroundColor(on ? Color(hex: 0x111418) : Color(hex: 0x9AA1AB))
+                    .foregroundColor(on ? Color(hex: 0x111418) : Color(hex: 0x9AA1AB).opacity(0.75))
             }
             .frame(maxWidth: .infinity)
             .frame(height: Metrics.dockH)

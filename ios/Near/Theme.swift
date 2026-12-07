@@ -87,6 +87,8 @@ struct GlassSurface: View {
             )
         }
         .clipShape(shape)
+        // 让背后的颜色更活一点，玻璃才有折射感（老系统的 UIBlurEffect 不带这一层）
+        .saturation(1.25)
         .overlay(
             shape.strokeBorder(
                 LinearGradient(
