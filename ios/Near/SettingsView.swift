@@ -114,15 +114,16 @@ struct SettingsView: View {
     // MARK: - 内容
 
     private var content: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            Group {
-                if current == "character" {
-                    CharacterSettingsPage(store: store, push: push, toast: showToast)
-                } else {
+        Group {
+            if current == "character" {
+                // 这一页自己管滚动：预览钉在顶上不跟着走
+                CharacterSettingsPage(store: store, push: push, toast: showToast)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))
+                        .padding(.bottom, 190 + Screen.bottom)
                 }
             }
-            .padding(.bottom, 190 + Screen.bottom)
         }
         .frame(maxHeight: .infinity)
     }

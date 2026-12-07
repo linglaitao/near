@@ -10,9 +10,9 @@ struct CharacterSettingsPage: View {
     @StateObject private var bridge = Live2DBridge()
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 0) {
 
-            // 实时预览：选「全身」就是竖着的整身景，选「圆圈」才是圆的
+            // 预览和「圆圈 / 全身」钉在顶上，滚到哪儿都能切形态看效果
             VStack(spacing: 12) {
                 let isFace = !store.role.fullBody
                 let pw: CGFloat = isFace ? 148 : 200
@@ -52,6 +52,10 @@ struct CharacterSettingsPage: View {
                 )
             }
             .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 18) {
 
             // 模型与形态
             group("模型与形态") {
@@ -163,8 +167,12 @@ struct CharacterSettingsPage: View {
                 .font(.system(size: 11))
                 .foregroundColor(Palette.faint)
                 .padding(.top, 4)
+                .padding(.horizontal, 16)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 190 + Screen.bottom)
+            }
         }
-        .padding(.horizontal, 16)
         .onChange(of: store.role) { _ in
             store.pushRoleConfig()
         }
