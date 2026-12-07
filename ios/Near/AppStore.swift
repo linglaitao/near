@@ -22,8 +22,9 @@ struct CharacterCommand: Equatable {
         CharacterCommand(js: "dshNear.motion('\(name)')")
     }
     static func config(_ s: CharacterSettings) -> CharacterCommand {
+        let parts = s.hideNose ? "['Part10','Part46']" : "[]"
         let js = """
-        dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim)});
+        dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts)});
         dshNear.face(\(!s.fullBody));
         """
         return CharacterCommand(js: js)

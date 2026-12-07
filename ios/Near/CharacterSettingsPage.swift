@@ -79,6 +79,9 @@ struct CharacterSettingsPage: View {
                     divider
                     switchLine("待机动画", desc: "角色在空闲时播放待机动作",
                                on: $store.role.idleAnim)
+                    divider
+                    switchLine("隐藏鼻子部件", desc: "大鱼模型里那两块会被画成黑矩形，关掉就会露出来",
+                               on: $store.role.hideNose)
                 }
             }
 

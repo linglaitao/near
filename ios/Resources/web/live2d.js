@@ -90,8 +90,17 @@
   };
 
   var app, model, core, exprs = [], motions = [], idleGroup = "idle";
+  var hiddenParts = [];
   var baseX = 0, baseY = 0, baseScale = 1;
   var ready = false;
+
+  // 隐藏不该露面的部件（大鱼的黑鼻子 Part10 / Part46）
+  function applyHiddenParts() {
+    if (!core) return;
+    for (var i = 0; i < hiddenParts.length; i++) {
+      try { core.setPartOpacityById(hiddenParts[i], 0); } catch (e) {}
+    }
+  }
 
   function makeApp() {
     app = new PIXI.Application({
@@ -154,13 +163,8 @@
     core = model.internalModel.coreModel;
 
     // 隐藏不该露面的部件（大鱼的黑鼻子）
-    var hiddenParts = ch.hideParts || [];
-    function hideParts() {
-      for (var i = 0; i < hiddenParts.length; i++) {
-        try { core.setPartOpacityById(hiddenParts[i], 0); } catch (e) {}
-      }
-    }
-    hideParts();
+    hiddenParts = (ch.hideParts || []).slice();
+    applyHiddenParts();
 
     var mm = model.internalModel.motionManager;
     var em = mm.expressionManager;
@@ -176,7 +180,7 @@
     var t = setInterval(function () { fit(); if (++n > 8) clearInterval(t); }, 220);
     window.addEventListener("resize", fit);
 
-    startLoop(hideParts);
+    startLoop();
     setState("idle");
     try { model.motion(idleGroup); } catch (e) {}
 
@@ -320,7 +324,7 @@
   }
 
   /* ---------- 主循环 ---------- */
-  function startLoop(hideParts) {
+  function startLoop() {
     var rnd = function (a, b) { return a + Math.random() * (b - a); };
     var TWO_PI = Math.PI * 2;
     var ph = { breath: rnd(0, TWO_PI), x: rnd(0, TWO_PI), y: rnd(0, TWO_PI), z: rnd(0, TWO_PI), body: rnd(0, TWO_PI) };
@@ -346,7 +350,7 @@
       var now = performance.now();
       var t = now / 1000;
 
-      if (hideParts && (ch.hideParts || []).length) hideParts();
+      if (hiddenParts.length) applyHiddenParts();
 
       if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
 
@@ -475,6 +479,10 @@
       if (obj.opacity != null) cfg.opacity = +obj.opacity;
       if (obj.followFinger != null) cfg.followFinger = !!obj.followFinger;
       if (obj.idleAnim != null) cfg.idleAnim = !!obj.idleAnim;
+      if (Object.prototype.toString.call(obj.hideParts) === "[object Array]") {
+        hiddenParts = obj.hideParts.slice();
+        applyHiddenParts();
+      }
       fit();
       return true;
     },

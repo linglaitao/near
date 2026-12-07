@@ -23,6 +23,7 @@ struct CharacterSettings: Codable, Equatable {
     var followMood: Bool = true
     var quickSwitch: Bool = true
     var fullBody: Bool = true       // true 全身 / false 圆圈
+    var hideNose: Bool = true       // 大鱼那两块黑矩形鼻子（Part10 / Part46）
 
     static let `default` = CharacterSettings()
 }

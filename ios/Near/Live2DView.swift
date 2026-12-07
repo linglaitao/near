@@ -157,10 +157,11 @@ struct Live2DView: UIViewRepresentable {
 
 enum Live2DScript {
     static func config(_ s: CharacterSettings) -> String {
+        let parts = s.hideNose ? "['Part10','Part46']" : "[]"
         let js = """
         (function(){
           if (!window.dshNear) return false;
-          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim)});
+          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts)});
           dshNear.face(\(!s.fullBody));
           return true;
         })();
