@@ -135,9 +135,11 @@
       // 圆脸：按角色各自的 center/zoom 取景，眼睛落在圆心
       var f = ch.face || { center: 0.30, zoom: 3.2 };
       var s = (h / b.height) * f.zoom * k;
+      // 圆脸里也要认「垂直位置」，不然设置页那根滑杆就是死的
+      var shift = ((cfg.offsetY - 40) / 100) * h * 0.35;
       model.scale.set(s);
       model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
-      model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center));
+      model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
     } else {
       var s2 = Math.min(w / b.width, h / b.height) * (ch.scale || 0.95) * k;
       model.scale.set(s2);
