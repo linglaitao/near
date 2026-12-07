@@ -486,7 +486,14 @@
       fit();
       return true;
     },
-    gaze: function (x, y) { pointAt(x, y); return true; },
+    gaze: function (x, y) {
+      // 原生传进来的是 0..1000 的归一化坐标
+      if (!cfg.followFinger) return true;
+      gazeTX = Math.max(-1, Math.min(1, (x / 500) - 1));
+      gazeTY = Math.max(-1, Math.min(1, (y / 500) - 1));
+      lastMove = performance.now();
+      return true;
+    },
     word: function () { try { window.__notifyWord && window.__notifyWord(); } catch (e) {} return true; },
     setCharacter: function (id) {
       var next = window.CHARACTERS[id];

@@ -35,6 +35,7 @@ struct ChatView: View {
     @State private var showModePanel = false
     @State private var showWorkspacePop = false
     @State private var kbHeight: CGFloat = 0
+    @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
 
     private var H: CGFloat { Screen.height }
@@ -79,6 +80,13 @@ struct ChatView: View {
             }
         }
         .ignoresSafeArea()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    bridge.gaze(value.location,
+                                in: CGSize(width: Screen.width, height: Screen.height))
+                }
+        )
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let h = max(0, Screen.height - frame.origin.y)
@@ -105,6 +113,7 @@ struct ChatView: View {
                         settings: store.role,
                         command: store.command,
                         faceMode: true,
+                        bridge: bridge,
                         onReady: { _ in store.characterReady = true },
                         onTap: { _, _ in },
                         onError: { store.characterError = $0 }
@@ -129,6 +138,7 @@ struct ChatView: View {
                     settings: store.role,
                     command: store.command,
                     faceMode: false,
+                    bridge: bridge,
                     onReady: { _ in store.characterReady = true },
                     onTap: { _, _ in },
                     onError: { store.characterError = $0 }
@@ -368,63 +378,84 @@ struct ChatView: View {
 
     // MARK: - 输入条
 
-    private var composer: some View {
-        HStack(spacing: 10) {
-            Button {
-                showWorkspacePop = false
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                    showPlus = true
-                }
-            } label: {
-                ZStack {
-                    Circle().fill(Color.white.opacity(0.60))
-                        .frame(width: 30, height: 30)
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(Color(hex: 0x6E7885))
-                }
-            }
-            .buttonStyle(.plain)
-
-            TextField("和她说点什么", text: $store.input)
-                .font(.system(size: 16))
-                .foregroundColor(Palette.ink)
-                .focused($inputFocused)
-                .submitLabel(.send)
-                .onSubmit { store.send() }
-                .frame(height: 34)
-
-            Button {
-                if store.busy {
-                    store.cancel()
-                } else {
-                    store.send()
-                }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(store.busy ? Palette.fail : Color(hex: 0x111418))
-                        .frame(width: 34, height: 34)
-                        .shadow(
-                            color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
-                            radius: 6, x: 0, y: 4
-                        )
-                    Image(systemName: store.busy ? Icon.stop : Icon.send)
-                        .font(.system(size: store.busy ? 11 : 12, weight: .bold))
-                        .foregroundColor(.white)
-                }
-            }
-            .buttonStyle(.plain)
+    private var statusLine: String? {
+        if store.busy {
+            return "\(store.stateText)，用时 \(store.elapsed / 60) 分 \(store.elapsed % 60) 秒"
         }
-        .padding(.leading, 20)
-        .padding(.trailing, 10)
-        .padding(.vertical, 8)
-        .frame(height: 50)
-        .background(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(Color.clear)
-                .background(GlassSurface(radius: 30, strength: 1.0))
-        )
+        if store.stateKey == "success" || store.stateKey == "fail" {
+            return store.stateText
+        }
+        return nil
+    }
+
+    private var composer: some View {
+        VStack(spacing: 7) {
+            if let line = statusLine {
+                Text(line)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Palette.dimFaint)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    showWorkspacePop = false
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                        showPlus = true
+                    }
+                } label: {
+                    ZStack {
+                        Circle().fill(Color.white.opacity(0.60))
+                            .frame(width: 30, height: 30)
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(Color(hex: 0x6E7885))
+                    }
+                }
+                .buttonStyle(.plain)
+
+                TextField("和她说点什么", text: $store.input)
+                    .font(.system(size: 16))
+                    .foregroundColor(Palette.ink)
+                    .focused($inputFocused)
+                    .submitLabel(.send)
+                    .onSubmit { store.send() }
+                    .frame(height: 34)
+
+                Button {
+                    if store.busy {
+                        store.cancel()
+                    } else {
+                        store.send()
+                    }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(store.busy ? Palette.fail : Color(hex: 0x111418))
+                            .frame(width: 34, height: 34)
+                            .shadow(
+                                color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
+                                radius: 6, x: 0, y: 4
+                            )
+                        Image(systemName: store.busy ? Icon.stop : Icon.send)
+                            .font(.system(size: store.busy ? 11 : 12, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, 10)
+            .padding(.vertical, 8)
+            .frame(height: 50)
+            .background(
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .fill(Color.clear)
+                    .background(GlassSurface(radius: 30, strength: 1.0))
+            )
+        }
+        .animation(.easeOut(duration: 0.2), value: store.busy)
         .padding(.horizontal, Metrics.dockInset)
         .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(.bottom, composerBottom)

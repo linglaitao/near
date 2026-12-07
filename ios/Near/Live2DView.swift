@@ -10,6 +10,8 @@ struct Live2DView: UIViewRepresentable {
     var command: CharacterCommand?
     /// true = 圆脸取景，false = 全屏取景。由外层容器决定，跟设置页的「默认形态」是同一件事
     var faceMode: Bool = false
+    /// 跟手用的轻量通道，可选
+    var bridge: Live2DBridge? = nil
 
     var onReady: (CharacterID) -> Void
     var onTap: (String, Int) -> Void
@@ -44,6 +46,7 @@ struct Live2DView: UIViewRepresentable {
         }
 
         context.coordinator.web = web
+        bridge?.web = web
         context.coordinator.load(character: character, in: web)
         return web
     }
@@ -80,7 +83,6 @@ struct Live2DView: UIViewRepresentable {
         uiView.stopLoading()
         coordinator.web = nil
     }
-
     // MARK: - Coordinator
 
     final class Coordinator: NSObject, WKScriptMessageHandler {
