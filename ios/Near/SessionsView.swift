@@ -27,10 +27,6 @@ struct SessionsView: View {
 
             if showMenu { menu }
 
-            DockBar(store: store, active: .chat, onChat: close, openSettings: openSettings)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 16 + Screen.bottom)
-
             if showNew {
                 newSessionSheet
             }

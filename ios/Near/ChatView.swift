@@ -68,9 +68,6 @@ struct ChatView: View {
             topBar
 
             composer
-            dock
-                .opacity(kbHeight > 0 ? 0 : 1)
-                .allowsHitTesting(kbHeight == 0)
 
             Group {
                 if showPlus {
@@ -487,19 +484,6 @@ struct ChatView: View {
         .padding(.horizontal, Metrics.dockInset)
         .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(.bottom, composerBottom)
-    }
-
-    // MARK: - 底部胶囊
-
-    private var dock: some View {
-        DockBar(
-            store: store,
-            active: store.faceMode ? .her : .chat,
-            onChat: { store.showSessions = false },
-            openSettings: openSettings
-        )
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 16 + Screen.bottom)
     }
 
     // MARK: - 加号面板

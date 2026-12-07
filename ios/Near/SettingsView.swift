@@ -110,7 +110,7 @@ struct SettingsView: View {
                     pageBody(SettingsData.page(current))
                 }
             }
-            .padding(.bottom, 40 + Screen.bottom)
+            .padding(.bottom, 110 + Screen.bottom)
         }
         .frame(maxHeight: .infinity)
     }
