@@ -177,11 +177,7 @@ struct SessionsView: View {
                 }
                 .frame(width: 220)
                 .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.97))
-                        .shadow(color: Palette.shadow.opacity(0.2), radius: 23, x: 0, y: 12)
-                )
+                .background(GlassSurface(radius: 22, strength: 1.25))
                 .padding(.trailing, 14)
             }
             Spacer()

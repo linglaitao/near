@@ -77,6 +77,9 @@ struct ChatView: View {
                 if showModePanel {
                     modePanel
                 }
+                if showWorkspacePicker {
+                    workspacePicker
+                }
                 if showWorkspacePop {
                     workspacePop
                 }
@@ -321,12 +324,6 @@ struct ChatView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity)
-        .confirmationDialog("工作区", isPresented: $showWorkspacePicker, titleVisibility: .visible) {
-            ForEach(store.workspaces) { ws in
-                Button(ws.name) { store.currentWorkspace = ws.name }
-            }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     private func pill(icon: String, text: String, action: @escaping () -> Void) -> some View {
@@ -543,6 +540,68 @@ struct ChatView: View {
         .padding(.bottom, composerBottom)
     }
 
+    // MARK: - 工作区选择
+
+    private var workspacePicker: some View {
+        ZStack {
+            Color.black.opacity(0.22)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                }
+
+            VStack(spacing: 0) {
+                Text("工作区")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Palette.dim)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
+
+                ForEach(store.workspaces) { ws in
+                    Button {
+                        store.currentWorkspace = ws.name
+                        withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(ws.name)
+                                .font(.system(size: 16))
+                                .foregroundColor(Palette.ink)
+                            Spacer()
+                            if ws.name == store.currentWorkspace {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(Palette.ink)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    openSettings("home")
+                    withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                } label: {
+                    Text("＋ 添加工作区")
+                        .font(.system(size: 15))
+                        .foregroundColor(Palette.inkSoft)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.bottom, 6)
+            .frame(width: 262)
+            .background(GlassSurface(radius: 26, strength: 1.25))
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - 加号面板
 
     private var plusSheet: some View {
@@ -727,10 +786,7 @@ struct ChatView: View {
                             .padding(.horizontal, 18)
                             .padding(.top, 18)
                             .padding(.bottom, 20)
-                            .background(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(Color.white)
-                            )
+                            .background(GlassSurface(radius: 20, strength: 0.85))
                             .overlay(alignment: .bottomTrailing) {
                                 if mode.name == store.currentMode.name {
                                     Image(systemName: "checkmark")
