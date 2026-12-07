@@ -45,6 +45,7 @@ workflows:
       - name: 编译（不签名）
         script: |
           cd ios
+          set -o pipefail
           xcodebuild -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
             -configuration Release \
@@ -53,17 +54,24 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build | tail -80
+            build 2>&1 | tail -120
+          echo "xcodebuild 退出码: $?"
 
       - name: 打包 ipa
         script: |
           cd ios
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          echo "app = $APP"
+          echo "app = [$APP]"
+          if [ -z "$APP" ] || [ ! -d "$APP" ]; then
+            echo "编译没有产出 .app，先看上面编译日志"
+            exit 1
+          fi
           rm -rf Payload Near-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
+          du -sh Payload
           zip -qry Near-unsigned.ipa Payload
+          unzip -l Near-unsigned.ipa | head -20
           ls -lh Near-unsigned.ipa
 
     artifacts:
