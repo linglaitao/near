@@ -1,16 +1,16 @@
 {
     "Version":  3,
     "FileReferences":  {
-                           "Moc":  "大肥鱼.moc3",
+                           "Moc":  "model.moc3",
                            "Textures":  [
-                                            "大肥鱼.2048/texture_00.png",
-                                            "大肥鱼.2048/texture_01.png",
-                                            "大肥鱼.2048/texture_02.png",
-                                            "大肥鱼.2048/texture_03.png",
-                                            "大肥鱼.2048/texture_04.png"
+                                            "textures/texture_00.png",
+                                            "textures/texture_01.png",
+                                            "textures/texture_02.png",
+                                            "textures/texture_03.png",
+                                            "textures/texture_04.png"
                                         ],
-                           "Physics":  "大肥鱼.physics3.json",
-                           "DisplayInfo":  "大肥鱼.cdi3.json",
+                           "Physics":  "model.physics3.json",
+                           "DisplayInfo":  "model.cdi3.json",
                            "Motions":  {
                                            "Idle":  [
                                                         {
@@ -22,37 +22,37 @@
                                            "TapBody":  [
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/举手切默认手.motion3.json",
+                                                               "File":  "Animation/m003.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/狗尾草切回默认手.motion3.json",
+                                                               "File":  "Animation/m002.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/狗尾草切换出来.motion3.json",
+                                                               "File":  "Animation/m001.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/竖手指切出来动画.motion3.json",
+                                                               "File":  "Animation/m005.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/竖手指切回默认.motion3.json",
+                                                               "File":  "Animation/m006.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/脱捕.motion3.json",
+                                                               "File":  "Animation/m007.motion3.json",
                                                                "FadeInTime":  0.3
                                                            },
                                                            {
                                                                "FadeOutTime":  0.3,
-                                                               "File":  "Animation/默认手切举手.motion3.json",
+                                                               "File":  "Animation/m004.motion3.json",
                                                                "FadeInTime":  0.3
                                                            }
                                                        ]
@@ -60,95 +60,95 @@
                            "Expressions":  [
                                                {
                                                    "Name":  "体型1",
-                                                   "File":  "Exp3/体型1.exp3.json"
+                                                   "File":  "Exp3/e017.exp3.json"
                                                },
                                                {
                                                    "Name":  "体型2",
-                                                   "File":  "Exp3/体型2.exp3.json"
+                                                   "File":  "Exp3/e018.exp3.json"
                                                },
                                                {
                                                    "Name":  "兔牙",
-                                                   "File":  "Exp3/兔牙.exp3.json"
+                                                   "File":  "Exp3/e019.exp3.json"
                                                },
                                                {
                                                    "Name":  "前倾",
-                                                   "File":  "Exp3/前倾.exp3.json"
+                                                   "File":  "Exp3/e012.exp3.json"
                                                },
                                                {
                                                    "Name":  "加载",
-                                                   "File":  "Exp3/加载.exp3.json"
+                                                   "File":  "Exp3/e007.exp3.json"
                                                },
                                                {
                                                    "Name":  "单片眼镜",
-                                                   "File":  "Exp3/单片眼镜.exp3.json"
+                                                   "File":  "Exp3/e003.exp3.json"
                                                },
                                                {
                                                    "Name":  "圈圈眼",
-                                                   "File":  "Exp3/圈圈眼.exp3.json"
+                                                   "File":  "Exp3/e013.exp3.json"
                                                },
                                                {
                                                    "Name":  "尾巴开关",
-                                                   "File":  "Exp3/尾巴开关.exp3.json"
+                                                   "File":  "Exp3/e021.exp3.json"
                                                },
                                                {
                                                    "Name":  "屑屑眼",
-                                                   "File":  "Exp3/屑屑眼.exp3.json"
+                                                   "File":  "Exp3/e022.exp3.json"
                                                },
                                                {
                                                    "Name":  "流冷汗",
-                                                   "File":  "Exp3/流冷汗.exp3.json"
+                                                   "File":  "Exp3/e010.exp3.json"
                                                },
                                                {
                                                    "Name":  "流泪",
-                                                   "File":  "Exp3/流泪.exp3.json"
+                                                   "File":  "Exp3/e009.exp3.json"
                                                },
                                                {
                                                    "Name":  "爱心眼",
-                                                   "File":  "Exp3/爱心眼.exp3.json"
+                                                   "File":  "Exp3/e002.exp3.json"
                                                },
                                                {
                                                    "Name":  "竖食指关",
-                                                   "File":  "Exp3/竖食指关.exp3.json"
+                                                   "File":  "Exp3/e015.exp3.json"
                                                },
                                                {
                                                    "Name":  "竖食指开",
-                                                   "File":  "Exp3/竖食指开.exp3.json"
+                                                   "File":  "Exp3/e016.exp3.json"
                                                },
                                                {
                                                    "Name":  "胸口衣服",
-                                                   "File":  "Exp3/胸口衣服.exp3.json"
+                                                   "File":  "Exp3/e023.exp3.json"
                                                },
                                                {
                                                    "Name":  "脱鞋",
-                                                   "File":  "Exp3/脱鞋.exp3.json"
+                                                   "File":  "Exp3/e020.exp3.json"
                                                },
                                                {
                                                    "Name":  "脸红",
-                                                   "File":  "Exp3/脸红.exp3.json"
+                                                   "File":  "Exp3/e008.exp3.json"
                                                },
                                                {
                                                    "Name":  "裙子切换",
-                                                   "File":  "Exp3/裙子切换.exp3.json"
+                                                   "File":  "Exp3/e014.exp3.json"
                                                },
                                                {
                                                    "Name":  "钢盆",
-                                                   "File":  "Exp3/钢盆.exp3.json"
+                                                   "File":  "Exp3/e004.exp3.json"
                                                },
                                                {
                                                    "Name":  "黑框眼镜",
-                                                   "File":  "Exp3/黑框眼镜.exp3.json"
+                                                   "File":  "Exp3/e005.exp3.json"
                                                },
                                                {
                                                    "Name":  "黑脸",
-                                                   "File":  "Exp3/黑脸.exp3.json"
+                                                   "File":  "Exp3/e006.exp3.json"
                                                },
                                                {
                                                    "Name":  "默认体型",
-                                                   "File":  "Exp3/默认体型.exp3.json"
+                                                   "File":  "Exp3/e011.exp3.json"
                                                },
                                                {
                                                    "Name":  "＞＜",
-                                                   "File":  "Exp3/＞＜.exp3.json"
+                                                   "File":  "Exp3/e001.exp3.json"
                                                }
                                            ]
                        },

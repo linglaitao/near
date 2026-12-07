@@ -81,7 +81,9 @@ workflows:
           cp -R "$APP" Payload/
           du -sh Payload
           zip -qry Near-unsigned.ipa Payload
-          unzip -l Near-unsigned.ipa | head -20
+          # 注意：别用 unzip -l | head，head 提前退出会让 zip 收到 SIGPIPE，pipefail 下变成 141
+          unzip -l Near-unsigned.ipa > ipa-list.txt 2>&1 || true
+          tail -25 ipa-list.txt
           ls -lh Near-unsigned.ipa
 
     artifacts:
