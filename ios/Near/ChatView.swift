@@ -94,21 +94,9 @@ struct ChatView: View {
             t.onMove = { p in
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
-            t.onTap = { p in
-                if store.faceMode {
-                    // 小形态：点那个圆切回全身
-                    let top = Screen.top + CGFloat(store.role.faceTop)
-                    let r = CGFloat(store.role.faceSize)
-                    let cx = Screen.width / 2
-                    if abs(p.x - cx) < r / 2 && p.y > top - 8 && p.y < top + r + 30 {
-                        store.toggleFaceMode()
-                    }
-                    return
-                }
-                guard p.y > Screen.top + 44, p.y < stageH else { return }
-                let head = p.y < stageH * 0.45
-                store.pump(.emotion(head ? "shy" : "happy"))
-            }
+            // 不挂点击：window 级的 tap 会把点按钮、点设置全都算成「摸她」，
+            // 结果一碰屏幕脸就红，还以为坏了。要试表情走输入框的「表情 脸红」。
+            t.onTap = nil
         }
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
