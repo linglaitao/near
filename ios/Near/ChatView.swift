@@ -136,7 +136,11 @@ struct ChatView: View {
                 bridge: bridge,
                 onReady: { _ in store.characterReady = true },
                 onTap: { _, _ in },
-                onError: { store.characterError = $0 }
+                onError: { store.characterError = $0 },
+                onMeta: { m, e in
+                    store.motions = m
+                    store.expressions = e
+                }
             )
             .frame(width: side, height: boxH)
             .background(

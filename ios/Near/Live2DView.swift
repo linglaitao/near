@@ -16,6 +16,8 @@ struct Live2DView: UIViewRepresentable {
     var onReady: (CharacterID) -> Void
     var onTap: (String, Int) -> Void
     var onError: (String) -> Void
+    /// 模型就绪时把可用的动作名和表情名带出来，调试指令要用
+    var onMeta: (([String], [String]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -140,6 +142,11 @@ struct Live2DView: UIViewRepresentable {
                 // 把攒着的指令放出去
                 let queue = pending
                 pending.removeAll()
+                let motions = (body["motions"] as? [String]) ?? []
+                let exprs = (body["expressions"] as? [String]) ?? []
+                if !motions.isEmpty || !exprs.isEmpty {
+                    DispatchQueue.main.async { self.parent.onMeta?(motions, exprs) }
+                }
                 if let web = web {
                     web.evaluateJavaScript(Live2DScript.face(parent.faceMode), completionHandler: nil)
                     if let s = lastSettings {

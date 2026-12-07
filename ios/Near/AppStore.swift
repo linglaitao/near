@@ -55,6 +55,9 @@ final class AppStore: ObservableObject {
     @Published var characterReady: Bool = false
     @Published var characterError: String? = nil
     @Published var command: CharacterCommand? = nil
+    /// 从模型里读出来的可用动作 / 表情，调试指令拿它做匹配
+    @Published var motions: [String] = []
+    @Published var expressions: [String] = []
 
     // MARK: 会话 / 设置
     @Published var sessions: [Session] = Session.samples
@@ -92,12 +95,84 @@ final class AppStore: ObservableObject {
         pump(.state("idle"))
     }
 
+    // MARK: - 调试指令
+
+    /// 测试用：输入「动作 自拍」「表情 脸红」「状态 思考」「情绪 shy」，她直接做，不花 token
+    private func handleDebugCommand(_ text: String) -> Bool {
+        let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            .map { String($0) }
+
+        func say(_ s: String) {
+            isEmptySession = false
+            items.append(.msg(ChatMessage(role: .her, text: s)))
+        }
+
+        guard let first = parts.first else { return false }
+
+        if parts.count == 1 {
+            if first == "动作列表" || first == "列出动作" || first == "motionlist" {
+                say(motions.isEmpty ? "还没读到动作，等她加载完再说" :
+                        "动作：\(motions.joined(separator: "、"))")
+                return true
+            }
+            if first == "表情列表" || first == "列出表情" || first == "exprlist" {
+                say(expressions.isEmpty ? "还没读到表情，等她加载完再说" :
+                        "表情：\(expressions.joined(separator: "、"))")
+                return true
+            }
+            if motions.contains(where: { $0.lowercased() == first.lowercased() }) {
+                pump(.motion(first))
+                say("做了：\(first)")
+                return true
+            }
+            if expressions.contains(first) {
+                pump(.expression(first))
+                say("表情：\(first)")
+                return true
+            }
+            return false
+        }
+
+        let key = parts[0].lowercased()
+        let value = parts[1].trimmingCharacters(in: .whitespaces)
+
+        switch key {
+        case "动作", "motion":
+            pump(.motion(value))
+            say("做了：\(value)")
+            return true
+        case "表情", "expression", "expr":
+            pump(.expression(value))
+            say("表情：\(value)")
+            return true
+        case "状态", "state":
+            pump(.state(value))
+            say("状态：\(value)")
+            return true
+        case "情绪", "emotion":
+            pump(.emotion(value))
+            say("情绪：\(value)")
+            return true
+        case "部件":
+            // 「部件 关」把鼻子藏起来，「部件 开」露出来
+            role.hideNose = (value == "关" || value == "关掉" || value == "hide")
+            say(role.hideNose ? "鼻子藏起来了" : "鼻子露出来了")
+            return true
+        default:
+            return false
+        }
+    }
+
     // MARK: - 发送
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
         input = ""
+
+        // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，直接喂给角色，不进 AI
+        if handleDebugCommand(text) { return }
+
         isEmptySession = false
         items.append(.msg(ChatMessage(role: .me, text: text)))
         history.append(["role": "user", "content": text])
