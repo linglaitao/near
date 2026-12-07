@@ -2,11 +2,15 @@ import SwiftUI
 import UIKit
 import Combine
 
-/// 屏幕尺寸与安全区（每次都问一下窗口，首帧拿不到就回落到常见值）
+/// 屏幕尺寸与安全区。灵动岛机型顶部是 59，刘海是 47，
+/// 拿到的值明显偏小（有些窗口的 safeAreaInsets 是半成品）就按 59 兜底，宁可往下一点也别被岛压住
 enum Screen {
     static var window: UIWindow? {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return nil }
-        return scene.windows.first
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for s in scenes {
+            if let w = s.windows.first(where: { $0.isKeyWindow }) { return w }
+        }
+        return scenes.first?.windows.first
     }
 
     static var bounds: CGRect {
@@ -14,16 +18,16 @@ enum Screen {
     }
 
     static var insets: UIEdgeInsets {
-        if let i = window?.safeAreaInsets, i.top > 0 {
+        if let i = window?.safeAreaInsets, i.top >= 44 {
             return i
         }
-        return UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        return UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
     }
 
     static var width: CGFloat { bounds.width }
     static var height: CGFloat { bounds.height }
-    static var top: CGFloat { max(insets.top, 20) }
-    static var bottom: CGFloat { max(insets.bottom, 0) }
+    static var top: CGFloat { insets.top }
+    static var bottom: CGFloat { max(insets.bottom, 20) }
 }
 
 struct ChatView: View {
@@ -52,13 +56,14 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             AppBackground()
 
-            characterLayer
-
+            // 消息在下，角色在上：字从她身后穿过去，她本人那块也才收得到触摸
             messageLayer
 
             if store.isEmptySession {
                 emptyHero
             }
+
+            characterLayer
 
             topBar
 
@@ -229,14 +234,21 @@ struct ChatView: View {
                                 endPoint: .bottomTrailing
                             )
                         } else {
-                            Palette.herBubble
+                            Palette.card
                         }
                     }
                 )
                 .clipShape(BubbleShape(mine: m.role == .me))
+                .overlay(
+                    BubbleShape(mine: m.role == .me)
+                        .stroke(m.role == .me ? Color.clear : Color(hex: 0xEDEFF2),
+                                lineWidth: 1)
+                )
                 .shadow(
-                    color: m.role == .me ? Color(hex: 0x58A8F0).opacity(0.22) : .clear,
-                    radius: 9, x: 0, y: 6
+                    color: m.role == .me
+                        ? Color(hex: 0x58A8F0).opacity(0.18)
+                        : Color(hex: 0x183050).opacity(0.05),
+                    radius: 9, x: 0, y: 5
                 )
 
             if m.role == .her { Spacer(minLength: 48) }
@@ -453,6 +465,10 @@ struct ChatView: View {
                 RoundedRectangle(cornerRadius: 30, style: .continuous)
                     .fill(Color.clear)
                     .background(GlassSurface(radius: 30, strength: 1.0))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .strokeBorder(Color(hex: 0xE6EAEF), lineWidth: 1)
             )
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)

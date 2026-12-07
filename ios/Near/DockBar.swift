@@ -26,6 +26,10 @@ struct DockBar: View {
         }
         .frame(height: Metrics.dockH)
         .background(GlassSurface(radius: 32, strength: 1.35))
+        .overlay(
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .strokeBorder(Color(hex: 0xE6EAEF), lineWidth: 1)
+        )
         .padding(.horizontal, Metrics.dockInset)
     }
 
@@ -33,19 +37,18 @@ struct DockBar: View {
         Button(action: action) {
             ZStack {
                 if on {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.96))
-                        .frame(width: 54, height: 44)
-                        .shadow(color: Palette.shadow.opacity(0.08), radius: 6, x: 0, y: 2)
+                    Circle()
+                        .fill(Color(hex: 0x111418))
+                        .frame(width: 44, height: 44)
                 }
                 Image(systemName: icon)
                     .font(.system(size: 17, weight: .regular))
-                    .foregroundColor(on ? Palette.inkSoft : Color(hex: 0x9AA1AB))
+                    .foregroundColor(on ? .white : Color(hex: 0x9AA1AB))
             }
             .frame(width: 54, height: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle())
         .frame(maxWidth: .infinity)
     }
 }

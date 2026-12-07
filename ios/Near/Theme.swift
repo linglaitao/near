@@ -36,50 +36,8 @@ enum Palette {
 // MARK: - 背景
 
 struct AppBackground: View {
-    @State private var drift = false
-
     var body: some View {
-        ZStack {
-            Color(hex: 0xEDF3FB)
-
-            RadialGradient(
-                colors: [Color(hex: 0xD3E7FF), Color.clear],
-                center: UnitPoint(x: 0.5, y: -0.06),
-                startRadius: 0,
-                endRadius: 640
-            )
-
-            RadialGradient(
-                colors: [Color(hex: 0xC7DFFA), Color.clear],
-                center: UnitPoint(x: 0.5, y: 1.08),
-                startRadius: 0,
-                endRadius: 540
-            )
-
-            // 三块慢慢漂的色团：玻璃得有东西可折才看得出是玻璃
-            Circle()
-                .fill(Color(hex: 0xBFC6FF).opacity(0.62))
-                .frame(width: 360, height: 360)
-                .blur(radius: 95)
-                .offset(x: drift ? -120 : -60, y: drift ? -250 : -190)
-                .animation(.easeInOut(duration: 12).repeatForever(autoreverses: true), value: drift)
-
-            Circle()
-                .fill(Color(hex: 0x9FE2F2).opacity(0.52))
-                .frame(width: 320, height: 320)
-                .blur(radius: 105)
-                .offset(x: drift ? 130 : 60, y: drift ? 280 : 330)
-                .animation(.easeInOut(duration: 15).repeatForever(autoreverses: true), value: drift)
-
-            Circle()
-                .fill(Color(hex: 0xBFD8FF).opacity(0.38))
-                .frame(width: 250, height: 250)
-                .blur(radius: 85)
-                .offset(x: drift ? 50 : -50, y: drift ? 30 : 100)
-                .animation(.easeInOut(duration: 9).repeatForever(autoreverses: true), value: drift)
-        }
-        .ignoresSafeArea()
-        .onAppear { drift = true }
+        Color.white.ignoresSafeArea()
     }
 }
 
