@@ -7,12 +7,20 @@ struct RootView: View {
     @StateObject private var store = AppStore()
     @State private var showSettings = false
     @State private var settingsEntry = "home"
+    @State private var settingsDepth = 1
     @State private var kbHeight: CGFloat = 0
 
     private var activeTab: AppTab {
         if showSettings { return .more }
         if store.showSessions { return .chat }
         return store.faceMode ? .her : .chat
+    }
+
+    /// 一级页面常亮；进了二级页面（设置里的子页）就收起来
+    private var dockVisible: Bool {
+        guard kbHeight == 0 else { return false }
+        if showSettings && settingsDepth > 1 { return false }
+        return true
     }
 
     var body: some View {
@@ -27,13 +35,14 @@ struct RootView: View {
             }
 
             if showSettings {
-                SettingsView(store: store, entry: settingsEntry, close: closeSettings)
+                SettingsView(store: store, entry: settingsEntry, close: closeSettings,
+                             onDepthChange: { settingsDepth = $0 })
                     .id(settingsEntry)
                     .transition(.move(edge: .trailing))
                     .zIndex(2)
             }
 
-            // 常亮的那条：哪个页面都在，点它就换页
+            // 常亮的那条：一级页面都在，点它就换页
             DockBar(
                 store: store,
                 active: activeTab,
@@ -42,8 +51,10 @@ struct RootView: View {
             )
             .frame(maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, 16 + Screen.bottom)
-            .opacity(kbHeight > 0 ? 0 : 1)
-            .allowsHitTesting(kbHeight == 0)
+            .opacity(dockVisible ? 1 : 0)
+            .offset(y: dockVisible ? 0 : 40)
+            .allowsHitTesting(dockVisible)
+            .animation(.easeInOut(duration: 0.24), value: dockVisible)
             .zIndex(10)
         }
         .animation(.easeInOut(duration: 0.26), value: showSettings)
@@ -66,6 +77,7 @@ struct RootView: View {
 
     private func openSettings(_ key: String) {
         settingsEntry = key
+        settingsDepth = 1
         withAnimation(.easeInOut(duration: 0.26)) {
             showSettings = true
             store.showSessions = false

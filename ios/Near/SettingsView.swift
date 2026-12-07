@@ -5,13 +5,17 @@ struct SettingsView: View {
     @ObservedObject var store: AppStore
     var entry: String
     var close: () -> Void
+    /// 层级变了通知外面：一级页面保留常亮底栏，进了二级页面就收起来
+    var onDepthChange: (Int) -> Void = { _ in }
 
     @State private var stack: [String]
 
-    init(store: AppStore, entry: String = "home", close: @escaping () -> Void) {
+    init(store: AppStore, entry: String = "home", close: @escaping () -> Void,
+         onDepthChange: @escaping (Int) -> Void = { _ in }) {
         self.store = store
         self.entry = entry
         self.close = close
+        self.onDepthChange = onDepthChange
         _stack = State(initialValue: [entry])
     }
     @State private var editingRow: SettingRow?
@@ -56,6 +60,8 @@ struct SettingsView: View {
                     .transition(.opacity)
             }
         }
+        .onAppear { onDepthChange(stack.count) }
+        .onChange(of: stack.count) { n in onDepthChange(n) }
     }
 
     // MARK: - 顶栏
