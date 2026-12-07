@@ -231,24 +231,32 @@ struct NearSegment: View {
     }
 }
 
-/// 圆脸玻璃上的名字胶囊
+/// 圆脸下面的胶囊：上面是名字，下面一行才是状态（照豆包那个来）
 struct NamePill: View {
-    let text: String
+    let title: String
+    let status: String
     let working: Bool
 
     var body: some View {
-        HStack(spacing: 7) {
-            if working {
-                Circle()
-                    .fill(Palette.blue)
-                    .frame(width: 5, height: 5)
+        VStack(spacing: 1.5) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(Color(hex: 0x2E343C))
+                .tracking(0.4)
+
+            HStack(spacing: 5) {
+                if working {
+                    Circle()
+                        .fill(Palette.blue)
+                        .frame(width: 4.5, height: 4.5)
+                }
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(hex: 0x8B939E))
+                    .lineLimit(1)
             }
-            Text(text)
-                .font(.system(size: 13.5))
-                .foregroundColor(Color(hex: 0x5F6873))
-                .tracking(0.6)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .background(GlassSurface(radius: 17, strength: 0.9))
     }

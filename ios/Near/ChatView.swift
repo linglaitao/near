@@ -150,7 +150,7 @@ struct ChatView: View {
                     )
                     .shadow(color: Palette.shadow.opacity(0.12), radius: 12, x: 0, y: 6)
 
-                    NamePill(text: store.stateText, working: store.busy)
+                    NamePill(title: "在呢", status: store.stateText, working: store.busy)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, Screen.top + 18)
