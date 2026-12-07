@@ -523,15 +523,18 @@ struct ChatView: View {
             HStack(spacing: 10) {
                 Button {
                     showWorkspacePop = false
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                    store.sheetOpen = true
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
                         showPlus = true
                     }
-                    store.sheetOpen = true
                 } label: {
                     ZStack {
-                        GlassSurface(radius: 15, strength: 0.8)
-                            .frame(width: 30, height: 30)
-                            .allowsHitTesting(false)
+                        if !showPlus {
+                            GlassSurface(radius: 15, strength: 0.8)
+                                .frame(width: 30, height: 30)
+                                .matchedGeometryEffect(id: "plusLiquid", in: plusNS)
+                                .allowsHitTesting(false)
+                        }
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundColor(Color(hex: 0x6E7885))
@@ -708,8 +711,12 @@ struct ChatView: View {
 
                 Spacer().frame(height: 28 + Screen.bottom)
             }
-            .background(GlassSurface(radius: 26, strength: 1.15))
-            .transition(.move(edge: .bottom))
+            .background(
+                // 这块玻璃从加号那个 30×30 的小圆摊开成整面板，像水摊在桌上
+                GlassSurface(radius: 34, strength: 1.25)
+                    .matchedGeometryEffect(id: "plusLiquid", in: plusNS)
+            )
+            .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
