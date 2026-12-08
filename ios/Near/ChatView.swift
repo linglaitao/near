@@ -509,7 +509,7 @@ struct ChatView: View {
                     .transition(.opacity)
             }
 
-            HStack(spacing: 10) {
+            HStack(alignment: .bottom, spacing: 10) {
                 Button {
                     showWorkspacePop = false
                     store.sheetOpen = true
@@ -528,16 +528,20 @@ struct ChatView: View {
                             .font(.system(size: 16, weight: .medium))
                             .foregroundColor(Color(hex: 0x6E7885))
                     }
+                    .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
 
-                TextField("和她说点什么", text: $store.input)
+                // 多行自适应：最多五行，再多就在里面滚
+                TextField("和她说点什么", text: $store.input, axis: .vertical)
                     .font(.system(size: 16))
                     .foregroundColor(Palette.ink)
+                    .lineLimit(1...5)
+                    .fixedSize(horizontal: false, vertical: true)
                     .focused($inputFocused)
                     .submitLabel(.send)
                     .onSubmit { store.send() }
-                    .frame(height: 34)
+                    .padding(.vertical, 7)
 
                 Button {
                     if store.busy {
@@ -564,7 +568,7 @@ struct ChatView: View {
             .padding(.leading, 20)
             .padding(.trailing, 10)
             .padding(.vertical, 8)
-            .frame(height: 50)
+            .frame(minHeight: 50)
             .background(
                 GlassSurface(radius: 25, thin: true, glow: inputFocused)
                     .allowsHitTesting(false)
