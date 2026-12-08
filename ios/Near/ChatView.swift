@@ -663,16 +663,24 @@ struct ChatView: View {
                     .padding(.top, 10)
 
                 HStack(spacing: 10) {
-                    sheetTile(icon: Icon.camera, name: "相机")
-                    sheetTile(icon: Icon.photo, name: "照片")
-                    sheetTile(icon: Icon.file, name: "文件")
+                    sheetTile(icon: Icon.camera, name: "相机") {
+                        tip("相机还没接上，接好了才能拍给你看。")
+                    }
+                    sheetTile(icon: Icon.photo, name: "照片") {
+                        tip("选照片的功能还没做。")
+                    }
+                    sheetTile(icon: Icon.file, name: "文件") {
+                        tip("文件也还没接。")
+                    }
                 }
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
-                    sheetRow(icon: Icon.quote, title: "引用文件或对话")
+                    sheetRow(icon: Icon.quote, title: "引用文件或对话",
+                             action: { tip("引用功能还没接。") })
                     Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
-                    sheetRow(icon: Icon.command, title: "指令")
+                    sheetRow(icon: Icon.command, title: "指令",
+                             action: { tip("指令还没接。") })
                     Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
                     sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
                              action: { openSettings("model") })
@@ -714,18 +722,30 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func sheetTile(icon: String, name: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 24, weight: .light))
-                .foregroundColor(Palette.inkSoft)
-            Text(name)
-                .font(.system(size: 12.5))
-                .foregroundColor(Palette.inkSoft)
+    private func sheetTile(icon: String, name: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundColor(Palette.inkSoft)
+                Text(name)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Palette.inkSoft)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 84)
+            .background(GlassSurface(radius: 18, strength: 0.7))
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 84)
-        .background(GlassSurface(radius: 18, strength: 0.7))
+        .buttonStyle(GlassPressStyle())
+    }
+
+    /// 点了还没接上的东西：关面板 + 说一句，别让人干瞪眼
+    private func tip(_ text: String) {
+        withAnimation(.easeOut(duration: 0.22)) { showPlus = false }
+        store.sheetOpen = false
+        store.isEmptySession = false
+        store.items.append(.msg(ChatMessage(role: .her, text: text)))
     }
 
     private func sheetRow(icon: String, title: String, value: String? = nil,
