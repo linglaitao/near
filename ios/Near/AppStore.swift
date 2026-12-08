@@ -102,27 +102,23 @@ final class AppStore: ObservableObject {
         stateText = "在呢"
     }
 
-    /// 重新生成：把最后一条我说的话再发一遍，她的回复先撤掉
-    func regenerate() {
-        guard !busy else { return }
-        guard let lastMine = items.last(where: {
-            if case .msg(let m) = $0 { return m.role == .me }
+    /// 从这里分叉：把这条之前的上下文整段留下，后面的砍掉，当成一个新会话接着聊
+    func fork(from id: UUID) {
+        guard let idx = items.firstIndex(where: {
+            if case .msg(let m) = $0 { return m.id == id }
             return false
-        }), case .msg(let mine) = lastMine else { return }
+        }) else { return }
 
-        // 砍掉那条之后的东西（她刚才的回答）
-        if let idx = items.firstIndex(where: {
-            if case .msg(let m) = $0 { return m.id == mine.id }
-            return false
-        }) {
-            items = Array(items.prefix(through: idx))
+        let keep = Array(items.prefix(through: idx))
+        items = keep
+        history = keep.compactMap { item in
+            guard case .msg(let m) = item else { return nil }
+            return ["role": m.role == .me ? "user" : "assistant", "content": m.text]
         }
-        if let last = history.last, last["role"] == "assistant" {
-            history.removeLast()
-        }
-
-        input = mine.text
-        send()
+        isEmptySession = keep.isEmpty
+        stateKey = "idle"
+        stateText = "在呢"
+        chromeHidden = false
     }
 
     func startNewSession() {

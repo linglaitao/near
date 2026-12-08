@@ -351,9 +351,19 @@ struct ChatView: View {
                     }
 
                     Button {
-                        store.regenerate()
+                        let head = String(m.text.prefix(40)).replacingOccurrences(of: "\n", with: " ")
+                        store.input = "「\(head)」\n"
+                        inputFocused = true
                     } label: {
-                        Label("重新生成", systemImage: "arrow.triangle.2.circlepath")
+                        Label("引用", systemImage: "quote.opening")
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            store.fork(from: m.id)
+                        }
+                    } label: {
+                        Label("从这里分叉", systemImage: "arrow.triangle.branch")
                     }
 
                     Button {
