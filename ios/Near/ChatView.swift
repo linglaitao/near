@@ -542,6 +542,11 @@ struct ChatView: View {
 
                 Spacer()
 
+                // 形态键放顶栏右上：底栏交给系统后胶囊是居中的，
+                // 右边塞不下这么一颗圆，硬放只会跟胶囊叠在一起
+                morphButton
+                    .padding(.trailing, 6)
+
                 Button {
                     openSettings("home")
                 } label: {
@@ -575,37 +580,32 @@ struct ChatView: View {
             .padding(.horizontal, 17)
             .padding(.top, 8)
             .padding(.bottom, composerBottom)
-            // 用 overlay 而不是 ZStack：ZStack 里那个 HStack 会撑满整行，
-            // 把下面的输入条整条盖住，加号和输入框于是都点不动了
-            .overlay(alignment: .bottomTrailing) {
-                morphButton
-                    .padding(.trailing, 17)
-                    .padding(.bottom, Screen.bottom + 3)
-            }
             .frame(maxHeight: .infinity, alignment: .bottom)
             .offset(y: store.chromeHidden ? 140 : 0)
             .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
             .opacity(store.chromeHidden ? 0 : 1)
     }
 
-    /// 单独那颗圆：切大形态 / 圆脸。跟底栏的胶囊同为 56 高
+    /// 顶栏那颗：切大形态 / 圆脸。做成跟旁边三个点一样大的小圆
     private var morphButton: some View {
         Button {
             store.toggleFaceMode()
         } label: {
             ZStack {
-                GlassSurface(radius: 28, thin: false, veil: 0, border: true)
+                GlassSurface(radius: 15, strength: 0.8)
+                    .frame(width: 30, height: 30)
                     .allowsHitTesting(false)
                 Image(systemName: store.faceMode
                         ? "arrow.down.right.and.arrow.up.left"
                         : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(store.faceMode ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
             }
-            .frame(width: 56, height: 56)
+            .frame(width: 30, height: 30)
             .contentShape(Circle())
         }
-        .buttonStyle(GlassPressStyle())
+        .buttonStyle(.plain)
+        .offset(y: 3)
     }
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
