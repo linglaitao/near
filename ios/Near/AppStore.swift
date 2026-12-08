@@ -428,7 +428,7 @@ final class AppStore: ObservableObject {
 
             var collected = ""
             var thinking = ""
-            var firstToken = true
+            var lastWordPing = Date.distantPast
             do {
                 let stream = ChatService.shared.stream(history: history)
                 for try await piece in stream {
@@ -439,8 +439,10 @@ final class AppStore: ObservableObject {
                         placeholder.thinking = thinking
                         replace(placeholder)
                     case .content(let c):
-                        if firstToken {
-                            firstToken = false
+                        // 每个 token 都喊一声太重（一秒几十次跨进程 JS 调用），
+                        // 只在第一个字喊一次又只张一下嘴。0.4 秒一次，嘴能一直动
+                        if Date().timeIntervalSince(lastWordPing) > 0.4 {
+                            lastWordPing = Date()
                             pump(CharacterCommand(js: "dshNear.word()"))
                         }
                         collected += c

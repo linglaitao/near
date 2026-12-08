@@ -39,6 +39,30 @@
   var ch = window.pickCharacter();
   var stageEl = document.getElementById("stage");
 
+  // 嘴型参数（从 LipSync 组读来的，名字各模型不同）。放在这一层是因为
+  // load() 里要写、每帧的 tickPose() 也要写 —— 塞进 startLoop 就成了另一个作用域
+  var lipIds = [];
+  var mouthOpen = 0;
+
+  // 标准参数：头、身体、眼、眉、嘴、呼吸、头发。这些由程序层每帧自己写，
+  // 动作结束时不能动它们，不然会把待机姿态一起打回原形
+  var STANDARD_PARAM = /^(Param)?(Angle|BodyAngle|Eye|Brow|Mouth|Breath|Hair|Arm|Hand)|^(Angle|Position|Lean|EyeBall|ParamEyeBall)/i;
+
+  /// 一次性动作播完，把上一个动作动过、新的不管的参数拉回默认值。
+  /// 引擎自己不干这事 —— 大鱼那对 TapBody 的手会一直留在外面
+  function restoreDefaults() {
+    try {
+      var n = core.getParameterCount();
+      for (var i = 0; i < n; i++) {
+        var id = String(core.getParameterId(i));
+        if (STANDARD_PARAM.test(id)) continue;
+        var def = core.getParameterDefaultValue(i);
+        var cur = core.getParameterValue(i);
+        if (Math.abs(def - cur) > 0.001) core.setParameterValueById(i, def);
+      }
+    } catch (e) {}
+  }
+
   /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
   var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true };
   var faceMode = false;
@@ -204,6 +228,35 @@
     idleGroup = motions.filter(function (m) { return String(m).toLowerCase() === "idle"; })[0] || motions[0] || "idle";
     try { if (mm.groups) mm.groups.idle = idleGroup; } catch (e) {}
 
+    // 嘴型参数不是固定的：官方示例叫 ParamMouthOpenY，别的模型可能叫 ParamA。
+    // 从 LipSync 组里读，读到什么用什么；一个都没有就不做口型
+    lipIds = [];
+    try {
+      var ls = mm.lipSyncIds;
+      if (ls && ls.length) lipIds = Array.prototype.slice.call(ls);
+    } catch (e) {}
+
+    // 官方 motion3 大多标着 Loop: true，被戳出来的动作会一直循环下去。
+    // 除了 idle 那组，其余全部改成播一次就停
+    try {
+      var mdefs = mm.definitions || {};
+      Object.keys(mdefs).forEach(function (g) {
+        if (String(g).toLowerCase() === String(idleGroup).toLowerCase()) return;
+        (mdefs[g] || []).forEach(function (m) {
+          if (m && typeof m === "object") { m.Loop = false; }
+        });
+      });
+    } catch (e) {}
+
+    // 一次性动作结束后，把上一个动作动过、新的不管的参数拉回默认。
+    // 引擎自己不会拉 —— 大鱼那个配对道具手就是这么一直留着的
+    try {
+      if (mm.on) mm.on("motionFinish", function () { restoreDefaults(); });
+    } catch (e) {}
+
+    // 参数名换句柄：每帧二十多次字符串查找太亏
+    cacheHandles();
+
     fit();
     var n = 0;
     var t = setInterval(function () { fit(); if (++n > 8) clearInterval(t); }, 220);
@@ -274,8 +327,44 @@
   }
 
   /* ---------- 参数 ---------- */
+  // 每帧要写二十多个参数，直接用字符串走 setId 的话，Cubism Core 每次都要
+  // 按名字查一遍表；60fps 下就是一千多次字符串查找，模型里没有的参数还走异常路径。
+  // 加载完一次性换成句柄，缺的置 null 后面直接跳过
+  var HANDLES = {};
+
+  function cacheHandles() {
+    // 名字表放在函数里，别放外面：这个函数在加载阶段就被调，
+    // 写在文件后面的 var 那时还是 undefined，.slice() 一抛就把加载整条断了
+    var names = [
+      "ParamAngleX", "ParamAngleY", "ParamAngleZ",
+      "ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ",
+      "HipAngleX", "HipAngleZ",
+      "ParamEyeBallX", "ParamEyeBallY", "ParamBreath",
+      "ParamEyeLOpen", "ParamEyeROpen",
+      "ribbonX1", "ribbonX2", "ribbonX3", "ribbonY1", "ribbonY2",
+      "LRibbonX1", "RRibbonX1", "ShortPonytailX1", "ShortPonytailX2", "ShortPonytailY"
+    ];
+    HANDLES = {};
+    // 嘴型参数名不固定（可能是 ParamMouthOpenY，也可能叫 ParamA），
+    // 从 LipSync 组里读，读到的也一起换句柄
+    (lipIds || []).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i];
+      var h = null;
+      try {
+        if (core && typeof core.getParameterIndex === "function") {
+          var idx = core.getParameterIndex(n);
+          h = (typeof idx === "number" && idx >= 0) ? idx : null;
+        }
+      } catch (e) { h = null; }
+      HANDLES[n] = h;
+    }
+  }
+
   function setP(id, v) {
-    try { core.setParameterValueById(id, v); } catch (e) {}
+    var h = HANDLES[id];
+    if (h === null || h === undefined) return;
+    try { core.setParameterValueById(h, v); } catch (e) {}
   }
 
   var pose = { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 };
@@ -452,8 +541,16 @@
       pose.eyeOpen += (poseTo.eyeOpen - pose.eyeOpen) * 0.12;
       pose.breath += (poseTo.breath - pose.breath) * 0.04;
 
-      // 说话时轻轻点头
+      // 说话：嘴开合 + 头跟着点。
+      // 以前只在第一个字来的时候喊一声 word()，之后嘴一动不动 ——
+      // 一张脸动、嘴不动，是最容易看出来「是假的」的地方
       var sinceWord = now - lastWordAt;
+      var talking = sinceWord < 1600;
+      var mouthTo = talking ? (0.28 + Math.abs(Math.sin(t * 8.5)) * 0.55) : 0;
+      mouthOpen += (mouthTo - mouthOpen) * (talking ? 0.4 : 0.18);
+      for (var li = 0; li < lipIds.length; li++) setP(lipIds[li], mouthOpen);
+
+      // 说话时轻轻点头
       var nod = sinceWord < 340 ? Math.sin((sinceWord / 340) * Math.PI) * 3.2 : 0;
 
       // 噪声漂移
