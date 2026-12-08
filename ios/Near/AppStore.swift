@@ -87,6 +87,21 @@ final class AppStore: ObservableObject {
 
     // MARK: - 新会话
 
+    func deleteMessage(_ id: UUID) {
+        items.removeAll { item in
+            if case .msg(let m) = item { return m.id == id }
+            return false
+        }
+    }
+
+    func clearMessages() {
+        items = []
+        history = []
+        isEmptySession = true
+        stateKey = "idle"
+        stateText = "在呢"
+    }
+
     func startNewSession() {
         items = []
         history = []
