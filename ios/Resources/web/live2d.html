@@ -13,6 +13,9 @@
   }
   #stage{position:fixed;inset:0;overflow:hidden;background:transparent}
   #stage canvas{display:block;touch-action:none;background:transparent}
+  /* 圆脸模式：连网页这一层也裁成圆的，别让画布边缘露出来 */
+  body.face #stage{border-radius:50%;overflow:hidden}
+  body.face #stage canvas{border-radius:50%}
   #err{
     position:fixed;left:8px;right:8px;bottom:8px;z-index:9;display:none;
     padding:8px 10px;border-radius:10px;background:rgba(90,20,30,.86);

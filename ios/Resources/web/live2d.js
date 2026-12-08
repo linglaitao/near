@@ -482,6 +482,7 @@
     },
     face: function (on) {
       faceMode = on === true;
+      try { document.body.classList.toggle("face", faceMode); } catch (e) {}
       fit();
       return true;
     },
