@@ -377,6 +377,8 @@
   }
 
   // ================= 球面点阵 =================
+  // 整片小圆点，纯装饰。开着的时候地球像蒙了一层网，字和大陆都不清楚
+  var SHOW_DOTS = false;
   var dots = [];
   (function buildDots() {
     for (var lat = -88; lat <= 88; lat += 3.2) {
@@ -752,10 +754,13 @@
     }
 
     if (!dragging) return;
-    // 横向回到原来的符号 —— 上一版把两个轴一起取反，结果左右变成反的，
-    // 说明原本错的只有纵向，横向一直是对的
-    rotY += (e.clientX - lastX) * 0.006;
-    rotX -= (e.clientY - lastY) * 0.004;
+    // 方向按投影公式推出来的，不是试出来的：
+    // rotate() 里 x1 = x*cos(rotY) - z*sin(rotY)，把正对我们的那个点 (0,0,1)
+    // 代进去 -> x1 = -sin(Δ)，rotY 变大这个点就往左跑。
+    // 所以手指往右推（dx>0）要让它往右，rotY 得减。
+    // 纵向反过来：y1 = y*cos(rotX) - z1*sin(rotX)，点会往屏幕下方走，所以 rotX 加。
+    rotY -= (e.clientX - lastX) * 0.006;
+    rotX += (e.clientY - lastY) * 0.004;
     rotX = Math.max(-1.2, Math.min(1.2, rotX));
     lastX = e.clientX; lastY = e.clientY;
   });
@@ -981,6 +986,9 @@
   }
 
   function drawDots() {
+    // 球面那层点阵去掉了：主人说没用，一片密密麻麻的小点挡着大陆轮廓，
+    // 还把地球糊成个毛球。要恢复的话把 SHOW_DOTS 打开
+    if (!SHOW_DOTS) return;
     // 只画正面。背面被球体挡着，透出来就是穿帮
     var arr = [];
     for (var i = 0; i < dots.length; i++) {

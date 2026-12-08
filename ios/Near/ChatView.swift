@@ -258,9 +258,6 @@ struct ChatView: View {
             topBar
                 .zIndex(10)
 
-            composer
-                .zIndex(10)
-
             Group {
                 if showPlus {
                     plusSheet
@@ -465,20 +462,14 @@ struct ChatView: View {
                     // LazyVStack 里光给 transition 不一定会动，得挂个值盯着
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
-                    // 键盘一起来，顶上那片给角色留的地方必须收掉。
-                    // 不收的话：顶部两百多 + 底部「键盘高 + 70」，加起来比屏幕还高，
-                    // 中间那点缝什么都塞不下 —— 就是打开键盘一片空白
-                    .padding(.top, kbHeight > 0
-                             ? 8
-                             : (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
-                    // 键盘弹起来时消息区得让位，留白只给「键盘高 + 输入条那一截」；
-                    // 平时是 240 + 安全区。之前两个直接相加，留白快 700，消息被顶到半空
-                    .padding(.bottom, kbHeight > 0 ? kbHeight + 62 : 240 + Screen.bottom)
-                    // 键盘高度这一下**不许有动画**。
-                    // 上面那两处 padding 是从 300 多摊到个位数、又从 240 拉到键盘高，
-                    // 上千 pt 的量一旦进了动画事务，LazyVStack 每帧都要重排所有可见行，
-                    // 打开关闭键盘就是一片地震。输入条自己继续跟键盘平滑走，消息区跳一次就好
-                    .animation(nil, value: kbHeight)
+                    // 顶部那片留白只在「空会话」时给角色让位；有消息了就不该再占半屏。
+                    // 这一条以前是跟着键盘高度突变的（300 多变 8），进了动画事务就成了地震
+                    .padding(.top, store.isEmptySession
+                             ? (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3)
+                             : Screen.top + 56)
+                    // 输入条挂进了 safeAreaInset，底部不用再替它让位 —— 以前这里写着
+                    // 「键盘高 + 62」，跟 composer 自己的 padding 叠着算，等于算了两遍
+                    .padding(.bottom, 12)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -521,6 +512,12 @@ struct ChatView: View {
             }
             .onTapGesture {
                 inputFocused = false
+            }
+            // 输入条交给系统管：safeAreaInset 会跟着键盘一起抬，动画曲线跟键盘同源，
+            // 不用我们自己量高度、自己算 padding、自己猜曲线。
+            // 之前那套手搓的（量 kbHeight → 两处 padding 插值）就是「地震」的来源
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                composer
             }
         }
         .frame(maxHeight: .infinity)
@@ -851,11 +848,12 @@ struct ChatView: View {
                 .padding(.horizontal, 17)
         }
         .padding(.top, 8)
-        .padding(.bottom, composerBottom)
-        .frame(maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, 8)
+        // 不再用 frame(maxHeight:.infinity, alignment:.bottom)：进了 safeAreaInset 之后
+        // 它就是底部那一条，系统会让它跟着键盘走
         .offset(y: store.chromeHidden ? 140 : 0)
-        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
         .opacity(store.chromeHidden ? 0 : 1)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
     }
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
