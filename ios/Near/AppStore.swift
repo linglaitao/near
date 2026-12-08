@@ -393,6 +393,12 @@ final class AppStore: ObservableObject {
         }
         // 记住上次：设置页的「默认形态」跟这里同步
         role.fullBody = !faceMode
+
+        // 捅一下角色大小：1% 肉眼看不出来，但会逼网页重跑一次取景。
+        // 圆脸切过去那一下之所以停在错的取景上，就是因为切完没人重新算过。
+        // 加减正好抵消；再夹一下范围，免得切几百次之后撞到 30 / 120 的边
+        let delta: Double = faceMode ? 1 : -1
+        role.scale = min(120, max(30, role.scale + delta))
     }
 
     /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致
