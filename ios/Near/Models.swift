@@ -57,6 +57,26 @@ struct CharacterSettings: Codable, Equatable {
     static let `default` = CharacterSettings()
 }
 
+// MARK: - 附件
+
+/// 挂在输入框上、还没发出去的东西。
+/// 文本文件直接读成 text 塞进消息；图片先存着，等引擎那边能识图再真处理
+struct Attachment: Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var text: String = ""
+    var imageData: Data? = nil
+
+    var isImage: Bool { imageData != nil }
+
+    /// 拼进 prompt 的那一段
+    var promptBlock: String {
+        if isImage { return "【图片：\(name)】" }
+        let body = String(text.prefix(8000))
+        return "【文件：\(name)】\n\(body)\n【文件结束】"
+    }
+}
+
 // MARK: - 聊天
 
 struct ChatMessage: Identifiable, Equatable {

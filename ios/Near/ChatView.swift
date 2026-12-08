@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import Combine
 import AVFoundation
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// 屏幕尺寸与安全区。灵动岛机型顶部是 59，刘海是 47，
 /// 拿到的值明显偏小（有些窗口的 safeAreaInsets 是半成品）就按 59 兜底，宁可往下一点也别被岛压住
@@ -55,6 +57,13 @@ struct ChatView: View {
     @State private var renameDraft = ""
     /// 一句轻提示，两秒自己消失
     @State private var toastText: String? = nil
+    /// 选文件 / 选照片
+    @State private var showFilePicker = false
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var photoItem: PhotosPickerItem? = nil
+    /// 已经挂上来、还没发出去的东西
+    @State private var attachments: [Attachment] = []
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -100,6 +109,27 @@ struct ChatView: View {
         .fullScreenCover(isPresented: $showMap) {
             CyberMapView()
                 .environmentObject(store)
+        }
+        .sheet(isPresented: $showTargetEditorPlaceholder) { EmptyView() }
+        .fileImporter(
+            isPresented: $showFilePicker,
+            allowedContentTypes: [.plainText, .json, .sourceCode, .pdf, .image, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileResult(result)
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { img in
+                if let data = img.jpegData(compressionQuality: 0.82) {
+                    attachments.append(Attachment(name: "拍照", imageData: data))
+                    toastText = "拍好了，挂上了"
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: photoItem) { _ in
+            loadPickedPhoto()
         }
         .alert("会话名", isPresented: $showRename) {
             TextField("新会话", text: $renameDraft)
@@ -733,14 +763,17 @@ struct ChatView: View {
     // MARK: - 输入条
 
     private var composer: some View {
-        inputBar
-            .padding(.horizontal, 17)
-            .padding(.top, 8)
-            .padding(.bottom, composerBottom)
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .offset(y: store.chromeHidden ? 140 : 0)
-            .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
-            .opacity(store.chromeHidden ? 0 : 1)
+        VStack(spacing: 0) {
+            attachmentStrip
+            inputBar
+                .padding(.horizontal, 17)
+        }
+        .padding(.top, 8)
+        .padding(.bottom, composerBottom)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .offset(y: store.chromeHidden ? 140 : 0)
+        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+        .opacity(store.chromeHidden ? 0 : 1)
     }
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
@@ -778,14 +811,14 @@ struct ChatView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .focused($inputFocused)
                 .submitLabel(.send)
-                .onSubmit { store.send() }
+                .onSubmit { sendWithAttachments() }
                 .padding(.vertical, 4)
 
             Button {
                 if store.busy {
                     store.cancel()
                 } else {
-                    store.send()
+                    sendWithAttachments()
                 }
             } label: {
                 ZStack {
@@ -879,6 +912,114 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - 附件
+
+    /// 发送前把挂上来的东西拼进消息。文本直接进 prompt，图片只留个标记
+    private func sendWithAttachments() {
+        if !attachments.isEmpty {
+            let blocks = attachments.map { $0.promptBlock }.joined(separator: "\n\n")
+            let base = store.input.trimmingCharacters(in: .whitespacesAndNewlines)
+            store.input = base.isEmpty ? blocks : base + "\n\n" + blocks
+            attachments = []
+        }
+        store.send()
+    }
+
+    private func handleFileResult(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        // 选进来的是沙盒外的文件，得先申请访问权限
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let name = url.lastPathComponent
+        guard let data = try? Data(contentsOf: url) else {
+            toastText = "这个文件读不出来"
+            return
+        }
+
+        // 图片和文本分开处理：图片先挂着，文本直接拼进 prompt
+        if let img = UIImage(data: data) {
+            attachments.append(Attachment(name: name,
+                                          imageData: img.jpegData(compressionQuality: 0.82) ?? data))
+            toastText = "挂了张图"
+            return
+        }
+
+        if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+            attachments.append(Attachment(name: name, text: text))
+            toastText = "读了 \(text.count) 个字"
+        } else if let text = String(data: data, encoding: .isoLatin1), !text.isEmpty {
+            attachments.append(Attachment(name: name, text: text))
+            toastText = "读了 \(text.count) 个字"
+        } else {
+            toastText = "这个格式读不了，试试文本或图片"
+        }
+    }
+
+    private func loadPickedPhoto() {
+        guard let item = photoItem else { return }
+        Task {
+            if let data = try? await item.loadTransferable(type: Data.self),
+               let img = UIImage(data: data) {
+                await MainActor.run {
+                    attachments.append(Attachment(name: "照片",
+                                                  imageData: img.jpegData(compressionQuality: 0.82) ?? data))
+                    photoItem = nil
+                    toastText = "挂了张图"
+                }
+            } else {
+                await MainActor.run {
+                    photoItem = nil
+                    toastText = "这张图读不出来"
+                }
+            }
+        }
+    }
+
+    /// 输入框上面那一排小卡片，显示挂上来的附件
+    @ViewBuilder
+    private var attachmentStrip: some View {
+        if !attachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(attachments) { a in
+                        HStack(spacing: 6) {
+                            if let d = a.imageData, let img = UIImage(data: d) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 30, height: 30)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            } else {
+                                Image(systemName: "doc.text")
+                                    .font(.system(.footnote))
+                                    .foregroundStyle(Palette.link)
+                            }
+                            Text(a.name)
+                                .font(.system(.caption2))
+                                .foregroundStyle(Palette.inkMuted)
+                                .lineLimit(1)
+                            Button {
+                                attachments.removeAll { $0.id == a.id }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(.caption2, weight: .bold))
+                                    .foregroundStyle(Palette.placeholder)
+                            }
+                            .buttonStyle(GlassPressStyle())
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Palette.cardSoft))
+                        .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 0.8))
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+            .padding(.bottom, 8)
+        }
+    }
+
     // MARK: - 加号面板
 
     private var plusSheet: some View {
@@ -898,42 +1039,34 @@ struct ChatView: View {
 
                 HStack(spacing: 10) {
                     sheetTile(icon: Icon.camera, name: "相机") {
-                        tip("相机还没接上，接好了才能拍给你看。")
+                        showPlus = false
+                        store.sheetOpen = false
+                        showCamera = true
                     }
                     sheetTile(icon: Icon.photo, name: "照片") {
-                        tip("选照片的功能还没做。")
+                        showPlus = false
+                        store.sheetOpen = false
+                        showPhotoPicker = true
                     }
                     sheetTile(icon: Icon.file, name: "文件") {
-                        tip("文件也还没接。")
+                        showPlus = false
+                        store.sheetOpen = false
+                        showFilePicker = true
                     }
                 }
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
-                    sheetRow(icon: Icon.quote, title: "引用文件或对话",
-                             action: { tip("引用功能还没接。") })
-                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
-                    sheetRow(icon: Icon.command, title: "指令",
-                             action: { tip("指令还没接。") })
-                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
                              action: { openSettings("model") })
                 }
                 .background(GlassSurface(radius: 18, strength: 0.7))
-                
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
-                    switchRow(icon: Icon.plan, title: "计划模式", key: "plan", on: false)
-                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     switchRow(icon: Icon.think, title: "思考", key: "think", on: true)
-                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
-                    switchRow(icon: Icon.team, title: "智能体团队协作",
-                              subtitle: "用共享任务板协调多个智能体的分工，复杂任务表现更好",
-                              key: "team", on: false)
                 }
                 .background(GlassSurface(radius: 18, strength: 0.7))
-                
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
@@ -941,7 +1074,6 @@ struct ChatView: View {
                              action: { openSettings("perm") })
                 }
                 .background(GlassSurface(radius: 18, strength: 0.7))
-                
                 .padding(.horizontal, 16)
 
                 Spacer().frame(height: 28 + Screen.bottom)
@@ -1211,6 +1343,41 @@ struct TextSelectable: ViewModifier {
             content.textSelection(.enabled)
         } else {
             content.textSelection(.disabled)
+        }
+    }
+}
+
+// MARK: - 相机
+
+/// 系统相机包一层。UIImagePickerController 还是最稳的，SwiftUI 到现在也没有原生相机
+struct CameraPicker: UIViewControllerRepresentable {
+    var onShot: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coord { Coord(self) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let p = UIImagePickerController()
+        // 模拟器没摄像头，退回相册，别直接白屏
+        p.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        p.delegate = context.coordinator
+        return p
+    }
+
+    func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
+
+    final class Coord: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraPicker
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.onShot(img) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
         }
     }
 }
