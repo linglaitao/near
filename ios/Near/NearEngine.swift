@@ -72,12 +72,34 @@ final class NearEngine: ObservableObject {
     }
 
     private var engineBase: URL { support.appendingPathComponent("runtime", isDirectory: true) }
-    private var dshHome: URL { support.appendingPathComponent("home", isDirectory: true) }
     private var agentsHome: URL { support.appendingPathComponent("agents", isDirectory: true) }
     private var cacheDir: URL { support.appendingPathComponent("cache", isDirectory: true) }
-    private var workspace: URL { support.appendingPathComponent("workspace", isDirectory: true) }
-    private var guestDir: URL { support.appendingPathComponent("guest", isDirectory: true) }
     private var linuxTools: URL { support.appendingPathComponent("linux-tools", isDirectory: true) }
+
+    /// guest 必须是 DshNodeHost 认的那套固定布局，它一进来就检查：
+    ///
+    ///   guest/root/            ← HOME 必须以 /root 结尾
+    ///   guest/root/.dsh/       ← DSH_HOME 必须正好等于 $HOME/.dsh
+    ///   guest/root/workspace/  ← 工作区必须以 /root/workspace 结尾
+    ///
+    /// 这三条写死在 runtime/ios/storage/relocate.mjs 的 migrateContainerPaths() 里：
+    ///   !userHome.endsWith('/root') ||
+    ///   home !== join(userHome, '.dsh') ||
+    ///   !directory.endsWith('/root/workspace')
+    /// 任何一条不满足就 refuse('untrusted native home layout')，
+    /// 由 DshNodeHost 翻成那句 "Relocation requires the fixed iOS guest layout"。
+    ///
+    /// 之前把 home / workspace 各自摊在 support 底下，等于三条全踩，
+    /// 所以真机上永远是这一句 —— 不是内存布局问题，是目录结构问题
+    private var guestDir: URL { support.appendingPathComponent("guest", isDirectory: true) }
+    private var guestRoot: URL { guestDir.appendingPathComponent("root", isDirectory: true) }
+    private var dshHome: URL { guestRoot.appendingPathComponent(".dsh", isDirectory: true) }
+    private var workspace: URL { guestRoot.appendingPathComponent("workspace", isDirectory: true) }
+
+    /// relocate.mjs 里有 `await fs.realpath(home) !== home` 这道检查，
+    /// iOS 沙盒的 /var 是个指向 /private/var 的符号链接，不解析过去就会被判
+    /// "untrusted native home layout"
+    private func real(_ u: URL) -> URL { u.resolvingSymlinksInPath() }
 
     /// 随包的那份 runtime.zip
     private var payloadURL: URL? {
@@ -136,7 +158,8 @@ final class NearEngine: ObservableObject {
     }
 
     private func prepareDirs() throws {
-        for d in [engineBase, dshHome, agentsHome, cacheDir, workspace, guestDir, linuxTools] {
+        for d in [engineBase, guestDir, guestRoot, dshHome, workspace,
+                  agentsHome, cacheDir, linuxTools] {
             try fm.createDirectory(at: d, withIntermediateDirectories: true)
         }
         var v = URLResourceValues()
@@ -209,19 +232,21 @@ final class NearEngine: ObservableObject {
                 }
 
                 var env: [String: String] = [:]
-                env["HOME"] = self.dshHome.path
-                env["TMPDIR"] = self.cacheDir.path
+                // HOME 必须是 guest/root（以 /root 结尾），DSH_HOME 必须是 HOME/.dsh。
+                // 这两条跟上面的目录布局是同一件事，改一边就得两边一起改
+                env["HOME"] = self.real(self.guestRoot).path
+                env["TMPDIR"] = self.real(self.cacheDir).path
                 env["TZ"] = TimeZone.current.identifier
-                env["DSH_HOME"] = self.dshHome.path
-                env["DSH_AGENTS_HOME"] = self.agentsHome.path
+                env["DSH_HOME"] = self.real(self.dshHome).path
+                env["DSH_AGENTS_HOME"] = self.real(self.agentsHome).path
 
                 try self.native?.begin(
-                    runtime: inst.root.path,
-                    guest: self.guestDir.path,
-                    home: self.dshHome.path,
-                    cache: self.cacheDir.path,
-                    linuxDirectory: self.linuxTools.path,
-                    workspace: self.workspace.path,
+                    runtime: self.real(inst.root).path,
+                    guest: self.real(self.guestDir).path,
+                    home: self.real(self.dshHome).path,
+                    cache: self.real(self.cacheDir).path,
+                    linuxDirectory: self.real(self.linuxTools).path,
+                    workspace: self.real(self.workspace).path,
                     env: env
                 )
 
