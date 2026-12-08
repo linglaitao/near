@@ -252,6 +252,17 @@ struct ChatView: View {
 
     // MARK: - 消息流
 
+    /// 两条消息之间留多大空：同一个人连着发的靠紧，换人才拉开
+    private func gap(at index: Int) -> CGFloat {
+        guard index > 0, index < store.items.count else { return 4 }
+        if case .msg(let prev) = store.items[index - 1],
+           case .msg(let cur) = store.items[index],
+           prev.role == cur.role {
+            return 5
+        }
+        return 16
+    }
+
     private var messageLayer: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
@@ -264,20 +275,35 @@ struct ChatView: View {
                     }
                     .frame(height: 0)
 
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         Color.clear.frame(height: 1).id("top")
 
-                        ForEach(store.items) { item in
-                            switch item {
-                            case .msg(let m):
-                                bubble(m)
-                            case .tool(let t):
-                                toolRow(t)
+                        ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
+                            // 同一个人连着发的挨近点，换人才拉开 —— 一律 14 会散成一盘沙
+                            Group {
+                                switch item {
+                                case .msg(let m):
+                                    bubble(m)
+                                case .tool(let t):
+                                    toolRow(t)
+                                }
                             }
+                            .padding(.top, gap(at: idx))
+                            .transition(
+                                .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .move(edge: .bottom))
+                                        .combined(with: .scale(scale: 0.96, anchor: .bottom)),
+                                    removal: .opacity
+                                )
+                            )
                         }
 
                         Color.clear.frame(height: 1).id("bottom")
+                            .padding(.top, 14)
                     }
+                    // LazyVStack 里光给 transition 不一定会动，得挂个值盯着
+                    .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
                     .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
                     .padding(.bottom, 240 + Screen.bottom)
@@ -540,33 +566,8 @@ struct ChatView: View {
 
     // MARK: - 输入条
 
-    private var statusLine: String? {
-        if store.busy {
-            return "\(store.stateText)，用时 \(store.elapsed / 60) 分 \(store.elapsed % 60) 秒"
-        }
-        if store.stateKey == "success" || store.stateKey == "fail" {
-            return store.stateText
-        }
-        return nil
-    }
-
     private var composer: some View {
         VStack(spacing: 7) {
-
-            if let line = statusLine {
-                // 悬浮的那颗小胶囊，跟底栏一样是玻璃，独立浮在内容上
-                Text(line)
-                    .font(.system(size: 12))
-                    .foregroundColor(Palette.inkSoft)
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7.5)
-                    .background(
-                        GlassSurface(radius: 17, thin: false, veil: 0, border: true)
-                            .allowsHitTesting(false)
-                    )
-                    .transition(.opacity)
-            }
 
             HStack(alignment: .bottom, spacing: 10) {
                 Button {
@@ -629,7 +630,8 @@ struct ChatView: View {
             .frame(minHeight: 44)
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)
-        .padding(.horizontal, 20)
+        // 跟底栏同一条边：那边整体（胶囊 + 形态圆）是 17
+        .padding(.horizontal, 17)
         .padding(.top, 8)
         // 椭圆胶囊，跟底栏一个厚度
         .background(

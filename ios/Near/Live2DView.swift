@@ -78,9 +78,10 @@ struct Live2DView: UIViewRepresentable {
         let nowSize = web.bounds.size
         if c.lastBounds != nowSize {
             c.lastBounds = nowSize
-            // 显式标类型：里面用了可选链，不然会被推成 () -> Void?，asyncAfter 不认
+            // 显式标类型 + 不用可选链：可选链会让闭包返回 Void?，asyncAfter 只认 () -> Void
             let refit: () -> Void = { [weak web] in
-                web?.evaluateJavaScript("window.__refit && window.__refit()", completionHandler: nil)
+                guard let web = web else { return }
+                web.evaluateJavaScript("window.__refit && window.__refit()", completionHandler: nil)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: refit)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: refit)

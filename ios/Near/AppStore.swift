@@ -140,7 +140,9 @@ final class AppStore: ObservableObject {
 
         func say(_ s: String) {
             isEmptySession = false
-            items.append(.msg(ChatMessage(role: .her, text: s)))
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                items.append(.msg(ChatMessage(role: .her, text: s)))
+            }
         }
 
         guard let first = parts.first else { return false }
@@ -231,7 +233,9 @@ final class AppStore: ObservableObject {
         if chromeHidden { chromeHidden = false }
 
         isEmptySession = false
-        items.append(.msg(ChatMessage(role: .me, text: text)))
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            items.append(.msg(ChatMessage(role: .me, text: text)))
+        }
         history.append(["role": "user", "content": text])
 
         busy = true
@@ -243,7 +247,9 @@ final class AppStore: ObservableObject {
         guard ChatService.shared.isConfigured else {
             // 没 key：老实说，不装成能聊
             let notice = ChatMessage(role: .her, text: "还没配 Key 呢，主人。把 Info.plist 里的 DSKey 填上我就能真说话了。")
-            items.append(.msg(notice))
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                items.append(.msg(notice))
+            }
             finish(busy: false, state: "fail")
             return
         }
@@ -255,7 +261,9 @@ final class AppStore: ObservableObject {
             pump(.state("thinking"))
 
             var placeholder = ChatMessage(role: .her, text: "")
-            items.append(.msg(placeholder))
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                items.append(.msg(placeholder))
+            }
             setState("writing")
             pump(.state("writing"))
 

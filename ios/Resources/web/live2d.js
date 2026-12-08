@@ -131,30 +131,30 @@
       app.renderer.resize(w, h);
     }
     model.scale.set(1);
-    var b = model.getLocalBounds();
-    if (!b.width || !b.height) return;
+
+    // 两种形态统一按模型自己的画布尺寸算。getLocalBounds 靠不住 ——
+    // 同一个模型在不同时机能返回不同的范围，之前一半的取景毛病都是它引起的。
+    var cw = (model.internalModel && model.internalModel.width) || model.width || w;
+    var chh = (model.internalModel && model.internalModel.height) || model.height || h;
+    if (!cw || !chh) return;
 
     var k = Math.max(0.2, cfg.scale / 65);
 
     if (faceMode) {
-      // 圆脸：按角色各自的 center/zoom 取景，眼睛落在圆心。
-      // 这里不吃「角色大小」那个倍率——两根滑杆各管一头，不然调小脸会连身子一起露出来
+      // 圆脸：zoom 表示「画面里装得下模型高度的几分之一」，4.6 大概就是一颗头。
+      // 不吃「角色大小」那个倍率——两根滑杆各管一头
       var base = ch.face || { center: 0.30, zoom: 3.2 };
       var f = {
         center: faceOverride.center != null ? faceOverride.center : base.center,
         zoom: faceOverride.zoom != null ? faceOverride.zoom : base.zoom
       };
-      var s = (h / b.height) * f.zoom;
+      var s = (h / chh) * f.zoom;
       var shift = ((cfg.offsetY - 40) / 100) * h * 0.6;
       model.scale.set(s);
-      model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
-      model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
+      model.pivot.set(cw / 2, chh / 2);
+      // center 是脸在模型高度上的位置（从头顶往下算的比例）
+      model.position.set(w / 2, h / 2 + chh * s * (0.5 - f.center) + shift);
     } else {
-      // 全身：按模型自己的画布尺寸算，不用 getLocalBounds。
-      // 那个 bounds 在某些模型上只返回第一个部件（头）的范围，按它缩放就会把身子整个推出画面，
-      // 只剩一颗脑袋 —— 之前一直以为是取景和抬头的问题，其实是这一行。
-      var cw = (model.internalModel && model.internalModel.width) || model.width || w;
-      var chh = (model.internalModel && model.internalModel.height) || model.height || h;
       var s2 = Math.min(w / cw, h / chh) * (ch.scale || 0.95) * k;
       model.scale.set(s2);
       model.pivot.set(cw / 2, chh / 2);
@@ -421,7 +421,7 @@
 
       lastZ = gazeX * -3 + Math.sin(t * fr.z + ph.z) * 1.0 + pose.headX * 0.2;
       setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 1.6 + nz * 1.2 + pose.headX);
-      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY - (ch.lookUp || 0));
+      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY + (ch.lookUp || 0));
       setP("ParamAngleZ", lastZ);
       setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 1.0 + pose.bodyX);
       setP("ParamBodyAngleY", -gazeY * 3.2);
