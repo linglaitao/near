@@ -24,6 +24,22 @@ targets:
       - path: Resources/web
         type: folder
         buildPhase: resources
+      - path: Resources/engine-runtime.zip
+        buildPhase: resources
+    dependencies:
+      # 本机引擎：四个都得嵌进去，运行时要靠 dlopen 从 Frameworks 里捞
+      - framework: Frameworks/NodeMobile.xcframework
+        embed: true
+        codeSign: false
+      - framework: Frameworks/DshNodeHost.framework
+        embed: true
+        codeSign: false
+      - framework: Frameworks/DshFlock.framework
+        embed: true
+        codeSign: false
+      - framework: Frameworks/DshRequireBuiltin.framework
+        embed: true
+        codeSign: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app

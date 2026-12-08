@@ -1,0 +1,374 @@
+import Foundation
+import Darwin
+
+/// near 里的本机引擎。
+///
+/// 跟 dsh-Go 那套比，这里是精简过的：不碰 Linux 环境（iOS 上也用不上）、
+/// 不做手机操控、不搞安全模式。就干三件事：
+///   1. 把随包的 runtime.zip 解到沙盒里
+///   2. dlopen DshNodeHost，调 dsh_host_start 把 Node 拉起来
+///   3. 轮询 dsh_host_state，等它报 running，把 baseUrl / token 拿出去
+///
+/// 引擎起来之后会自己开一个 HTTP 服务，对话、插件、工具全走那个口。
+final class NearEngine {
+
+    static let shared = NearEngine()
+
+    enum Phase: String {
+        case idle
+        case notInstalled
+        case installing
+        case installed
+        case starting
+        case running
+        case stopping
+        case error
+    }
+
+    // MARK: - 对外状态
+
+    private(set) var phase: Phase = .idle
+    private(set) var baseUrl: String?
+    private(set) var token: String?
+    private(set) var lastError: String?
+    private(set) var installedVersion: String?
+    private(set) var nodeVersion: String?
+    private(set) var installProgress: Double = 0
+    private(set) var installNote: String = ""
+
+    var onChange: (() -> Void)?
+
+    // MARK: - 内部
+
+    private let queue = DispatchQueue(label: "near.engine")
+    private var native: NativeEngine?
+    private var installer: RuntimeInstaller?
+    private var archive: RuntimeArchive?
+    private var pollTimer: Timer?
+    private var requestedStop = false
+
+    private let fm = FileManager.default
+
+    // MARK: - 路径
+
+    private var support: URL {
+        let u = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("near-engine", isDirectory: true)
+        try? fm.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    private var engineBase: URL { support.appendingPathComponent("runtime", isDirectory: true) }
+    private var dshHome: URL { support.appendingPathComponent("home", isDirectory: true) }
+    private var agentsHome: URL { support.appendingPathComponent("agents", isDirectory: true) }
+    private var cacheDir: URL { support.appendingPathComponent("cache", isDirectory: true) }
+    private var workspace: URL { support.appendingPathComponent("workspace", isDirectory: true) }
+    private var guestDir: URL { support.appendingPathComponent("guest", isDirectory: true) }
+    private var linuxTools: URL { support.appendingPathComponent("linux-tools", isDirectory: true) }
+
+    /// 随包的那份 runtime.zip
+    private var payloadURL: URL? {
+        if let u = Bundle.main.url(forResource: "engine-runtime", withExtension: "zip") { return u }
+        // 有的 build 阶段会把它留在 Frameworks 里
+        if let fw = Bundle.main.privateFrameworksPath {
+            let u = URL(fileURLWithPath: fw).appendingPathComponent("runtime.zip")
+            if fm.fileExists(atPath: u.path) { return u }
+        }
+        return nil
+    }
+
+    private init() {}
+
+    // MARK: - 安装
+
+    private func loadArchive() throws -> RuntimeArchive {
+        if let a = archive { return a }
+        guard let url = payloadURL else {
+            throw EngineFailure("ios_payload_missing", "App 里没有运行时载荷（engine-runtime.zip）。")
+        }
+        let a = try RuntimeArchive(url: url)
+        archive = a
+        return a
+    }
+
+    /// 装到沙盒。已经装过同版本的会直接跳过（RuntimeInstaller 自己会比对 sha256）
+    func install(completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.prepareDirs()
+                let arc = try self.loadArchive()
+                self.setPhase(.installing)
+                let inst = RuntimeInstaller(base: self.engineBase)
+                self.installer = inst
+                try inst.install(arc) { step, done, total in
+                    let p = total == 0 ? 1 : Double(done) / Double(total)
+                    self.installProgress = p
+                    self.installNote = step
+                    self.notify()
+                }
+                self.installedVersion = arc.manifest.runtimeVersion
+                self.nodeVersion = arc.manifest.nodeVersion
+                self.setPhase(.installed)
+                DispatchQueue.main.async { completion(.success(())) }
+            } catch {
+                self.fail(error)
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    private func prepareDirs() throws {
+        for d in [engineBase, dshHome, agentsHome, cacheDir, workspace, guestDir, linuxTools] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        var base = engineBase
+        try? base.setResourceValues(v)
+    }
+
+    // MARK: - 启动
+
+    func start(completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.prepareDirs()
+                // 没装过就先装
+                let inst = RuntimeInstaller(base: self.engineBase)
+                self.installer = inst
+                if (try? inst.installed()) == nil || inst.interrupted {
+                    let arc = try self.loadArchive()
+                    self.setPhase(.installing)
+                    try inst.install(arc) { step, done, total in
+                        self.installProgress = total == 0 ? 1 : Double(done) / Double(total)
+                        self.installNote = step
+                        self.notify()
+                    }
+                    self.installedVersion = arc.manifest.runtimeVersion
+                    self.nodeVersion = arc.manifest.nodeVersion
+                }
+
+                guard let installed = try inst.installed() else {
+                    throw EngineFailure("ios_install_required", "运行时没装全，请重试。")
+                }
+                self.installedVersion = installed.runtimeVersion
+                self.nodeVersion = installed.nodeVersion
+
+                self.setPhase(.starting)
+                self.requestedStop = false
+                if self.native == nil {
+                    self.native = try NativeEngine()
+                }
+
+                var env: [String: String] = [:]
+                env["HOME"] = self.dshHome.path
+                env["TMPDIR"] = self.cacheDir.path
+                env["TZ"] = TimeZone.current.identifier
+                env["DSH_HOME"] = self.dshHome.path
+                env["DSH_AGENTS_HOME"] = self.agentsHome.path
+
+                try self.native?.begin(
+                    runtime: inst.root.path,
+                    guest: self.guestDir.path,
+                    home: self.dshHome.path,
+                    cache: self.cacheDir.path,
+                    linuxDirectory: self.linuxTools.path,
+                    workspace: self.workspace.path,
+                    env: env
+                )
+
+                self.beginPolling()
+                DispatchQueue.main.async { completion(.success(())) }
+            } catch {
+                self.fail(error)
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.requestedStop = true
+            self.setPhase(.stopping)
+            self.native?.stop()
+            self.stopPolling()
+            self.baseUrl = nil
+            self.token = nil
+            self.setPhase(.installed)
+        }
+    }
+
+    // MARK: - 轮询 state
+
+    private func beginPolling() {
+        DispatchQueue.main.async { [weak self] in
+            self?.stopPolling()
+            let t = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+                self?.tick()
+            }
+            self?.pollTimer = t
+        }
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func tick() {
+        queue.async { [weak self] in
+            guard let self = self, let native = self.native else { return }
+            let st = native.currentState()
+            let raw = st["phase"] as? String ?? "idle"
+            let url = st["baseUrl"] as? String
+            let tk = st["token"] as? String
+            let err = st["errorMessage"] as? String
+
+            self.baseUrl = (url?.isEmpty == false) ? url : nil
+            self.token = (tk?.isEmpty == false) ? tk : nil
+            if let e = err, !e.isEmpty { self.lastError = e }
+
+            switch raw {
+            case "running":
+                self.setPhase(.running)
+                self.stopPolling()
+            case "error", "exited":
+                self.lastError = (err?.isEmpty == false ? err : nil) ?? "引擎退出了"
+                self.setPhase(.error)
+                self.stopPolling()
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - 状态变更
+
+    private func setPhase(_ p: Phase) {
+        phase = p
+        notify()
+    }
+
+    private func fail(_ e: Error) {
+        lastError = (e as? EngineFailure)?.message ?? e.localizedDescription
+        setPhase(.error)
+    }
+
+    private func notify() {
+        DispatchQueue.main.async { [weak self] in
+            self?.onChange?()
+        }
+    }
+
+    /// 引擎给的 HTTP 头，比如 ["Authorization": "Bearer xxx"]
+    var authHeaders: [String: String] {
+        guard let t = token else { return [:] }
+        return ["Authorization": "Bearer \(t)"]
+    }
+}
+
+// MARK: - 原生入口
+
+/// dsh_host_* 那几个 C 符号。名字和签名跟 DshNodeHost.framework 导出的一致。
+private final class NativeEngine {
+
+    private typealias Start = @convention(c) (
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32,
+        UnsafePointer<UnsafePointer<CChar>?>?, UnsafePointer<UnsafePointer<CChar>?>?,
+        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+    ) -> Int32
+
+    private typealias Stop = @convention(c) () -> Void
+    private typealias ObserveLifecycle = @convention(c) (Int32, Int32) -> Void
+    private typealias Text = @convention(c) () -> UnsafeMutablePointer<CChar>?
+    private typealias Free = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+
+    let frameworks: String
+    private let library: UnsafeMutableRawPointer
+    private let start: Start
+    private let stopEngine: Stop
+    private let observeLifecycle: ObserveLifecycle
+    private let state: Text
+    private let free: Free
+
+    init() throws {
+        guard let fw = Bundle.main.privateFrameworksPath else {
+            throw EngineFailure("ios_native_unavailable", "App 里没有 Frameworks 目录。")
+        }
+        frameworks = fw
+
+        // NodeMobile 得先全局进去：DshNodeHost 靠它解析 node:: 那堆符号
+        let nodePath = fw + "/NodeMobile.framework/NodeMobile"
+        if dlopen(nodePath, RTLD_NOW | RTLD_GLOBAL) == nil {
+            let d = dlerror().map { String(cString: $0) } ?? ""
+            throw EngineFailure("ios_native_unavailable", "NodeMobile 加载失败：\(d)")
+        }
+
+        let hostPath = fw + "/DshNodeHost.framework/DshNodeHost"
+        guard let lib = dlopen(hostPath, RTLD_NOW | RTLD_GLOBAL) else {
+            let d = dlerror().map { String(cString: $0) } ?? ""
+            throw EngineFailure("ios_native_unavailable", "DshNodeHost 加载失败：\(d)")
+        }
+        library = lib
+
+        func sym<T>(_ name: String, _ type: T.Type) throws -> T {
+            guard let p = dlsym(lib, name) else {
+                throw EngineFailure("ios_native_unavailable", "引擎缺少符号 \(name)。")
+            }
+            return unsafeBitCast(p, to: type)
+        }
+
+        start = try sym("dsh_host_start", Start.self)
+        stopEngine = try sym("dsh_host_stop", Stop.self)
+        observeLifecycle = try sym("dsh_host_set_lifecycle", ObserveLifecycle.self)
+        state = try sym("dsh_host_state", Text.self)
+        free = try sym("dsh_host_free", Free.self)
+    }
+
+    func begin(runtime: String, guest: String, home: String, cache: String,
+               linuxDirectory: String, workspace: String, env: [String: String]) throws {
+        let keys = env.keys.map { strdup($0) }
+        let values = env.keys.map { strdup(env[$0] ?? "") }
+        defer {
+            keys.forEach { Foundation.free($0) }
+            values.forEach { Foundation.free($0) }
+        }
+
+        var code: UnsafeMutablePointer<CChar>?
+        var message: UnsafeMutablePointer<CChar>?
+        let keyPtr = keys.map { UnsafePointer<CChar>($0) }
+        let valPtr = values.map { UnsafePointer<CChar>($0) }
+
+        let rc = keyPtr.withUnsafeBufferPointer { kb in
+            valPtr.withUnsafeBufferPointer { vb in
+                start(runtime, guest, home, cache, frameworks, linuxDirectory, workspace,
+                      Int32(env.count), kb.baseAddress, vb.baseAddress, &code, &message)
+            }
+        }
+
+        if rc != 0 {
+            let msg = message.map { String(cString: $0) } ?? "引擎启动失败"
+            let c = code.map { String(cString: $0) } ?? "ios_native_start"
+            free(code)
+            free(message)
+            throw EngineFailure(c, msg)
+        }
+        // 生命周期先报「前台」，不然后台策略会把刚起来的引擎当成挂起
+        observeLifecycle(1, 0)
+    }
+
+    func stop() { stopEngine() }
+
+    func currentState() -> [String: Any] {
+        guard let p = state() else { return [:] }
+        defer { free(p) }
+        let s = String(cString: p)
+        guard let d = s.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+        return o
+    }
+}
