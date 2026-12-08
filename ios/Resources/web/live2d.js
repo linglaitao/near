@@ -384,12 +384,14 @@
     var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
     var lastZ = 0;
 
-    function tick() {
+    // 参数这一层必须写在物理之前。
+    // 引擎一帧的顺序是：动作 → 存参数 → 表情 → 眨眼 → 物理 → Pose → beforeModelUpdate
+    // 写在 beforeModelUpdate 里的值进不了物理，头发、裙子、身体都不跟着动——
+    // 看着就是「只有头在晃」。所以要包住 physics.evaluate，在它里面先叠完再算物理
+    function tickPose() {
       if (!model || !core) return;
       var now = performance.now();
       var t = now / 1000;
-
-      if (hiddenParts.length) applyHiddenParts();
 
       if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
 
@@ -469,6 +471,14 @@
       setP("ShortPonytailX1", swayV * 0.85);
       setP("ShortPonytailX2", swayV * 1.1);
       setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4);
+    }
+
+    // 位置、隐藏部件、随机小动作——不碰参数，放物理之后没关系
+    function tick() {
+      if (!model || !core) return;
+      var now = performance.now();
+
+      if (hiddenParts.length) applyHiddenParts();
 
       // 跟手的重心偏移只作用在模型位置，别整只扭
       // 模型每帧会重算部件透明度，隐藏得隔一会儿重新压一次，否则一会儿又冒出来
@@ -492,12 +502,31 @@
       }
     }
 
-    // beforeModelUpdate 是唯一赶得上本帧渲染的钩子
-    var hooked = false;
-    try { model.internalModel.on("beforeModelUpdate", tick); hooked = true; } catch (e) {}
-    if (!hooked) app.ticker.add(tick);
+    // 钩子：物理之前叠参数，物理之后收位置
+    var wired = false;
+    try {
+      var im = model.internalModel;
+      if (im.physics && typeof im.physics.evaluate === "function") {
+        var origEval = im.physics.evaluate.bind(im.physics);
+        im.physics.evaluate = function (m, dt) {
+          try { tickPose(); } catch (e) {}
+          return origEval(m, dt);
+        };
+        im.on("beforeModelUpdate", tick);
+        wired = true;
+      }
+    } catch (e) {}
 
-    window.__tick = tick;
+    // 兜底：拿不到 physics 就退回原来那一条路，参数和位置一起在帧尾补
+    if (!wired) {
+      var legacy = function () { try { tickPose(); } catch (e) {} tick(); };
+      var hooked = false;
+      try { model.internalModel.on("beforeModelUpdate", legacy); hooked = true; } catch (e) {}
+      if (!hooked) app.ticker.add(legacy);
+    }
+
+    // 外面要手动推一帧的时候，两层都得走
+    window.__tick = function () { try { tickPose(); } catch (e) {} tick(); };
     window.__notifyWord = function () { lastWordAt = performance.now(); };
   }
 
