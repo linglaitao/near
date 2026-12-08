@@ -25,7 +25,9 @@ struct CharacterSettingsPage: View {
                                      style: isFacePreview ? .circular : .continuous)
                         .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: previewW + 2, height: previewH + 2)
+                        // 尺寸要和圆角对得上：圆脸时边长 148、半径 74 才是正圆。
+                        // 之前这里多加了 2，圆角撑不满，四个角就会漏出来一点，看着像个方块
+                        .frame(width: previewW, height: previewH)
 
                     Live2DView(
                         character: store.role.character,
@@ -88,17 +90,20 @@ struct CharacterSettingsPage: View {
             // 外观调整
             group("外观调整") {
                 VStack(spacing: 0) {
-                    sliderRow("角色大小", value: $store.role.scale, range: 20...200, unit: "%")
+                    sliderRow("角色大小", value: $store.role.scale, range: 10...300, unit: "%")
                     divider
-                    sliderRow("垂直位置", value: $store.role.offsetY, range: -100...200, unit: "%")
+                    sliderRow("垂直位置", value: $store.role.offsetY, range: -200...450, unit: "%")
                     divider
                     sliderRow("透明度", value: $store.role.opacity, range: 20...100, unit: "%")
                     divider
                     switchLine("待机动画", desc: "角色在空闲时播放待机动作",
                                on: $store.role.idleAnim)
                     divider
-                    switchLine("隐藏鼻子部件", desc: "大鱼模型里那两块会被画成黑矩形，关掉就会露出来",
-                               on: $store.role.hideNose)
+                    // 只对大鱼有意义：这两个部件在小鱼身上是脸蛋，开了就把脸藏没了
+                    if store.role.character == .big {
+                        switchLine("隐藏鼻子部件", desc: "大鱼模型里那两块会被画成黑矩形，关掉就会露出来",
+                                   on: $store.role.hideNose)
+                    }
                 }
             }
 

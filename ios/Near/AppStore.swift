@@ -398,7 +398,7 @@ final class AppStore: ObservableObject {
         // 圆脸切过去那一下之所以停在错的取景上，就是因为切完没人重新算过。
         // 加减正好抵消；再夹一下范围，免得切几百次之后撞到 30 / 120 的边
         let delta: Double = faceMode ? 1 : -1
-        role.scale = min(120, max(30, role.scale + delta))
+        role.scale = min(300, max(10, role.scale + delta))
     }
 
     /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致
@@ -416,6 +416,15 @@ final class AppStore: ObservableObject {
             return
         }
         role = decoded
+
+        // 老版本把这个开关默认打开，小鱼的脸（Part46 就是脸蛋）被它整块藏掉了。
+        // 这里一次性关掉，只跑一次；之后主人自己在设置里改成什么就是什么
+        let migrated = "near.hideNose.off.v1"
+        if !UserDefaults.standard.bool(forKey: migrated) {
+            UserDefaults.standard.set(true, forKey: migrated)
+            role.hideNose = false
+            persistRole()
+        }
     }
 
     private func persistRole() {

@@ -23,7 +23,7 @@ struct CharacterSettings: Codable, Equatable {
     var followMood: Bool = true
     var quickSwitch: Bool = true
     var fullBody: Bool = true       // true 全身 / false 圆圈
-    var hideNose: Bool = true       // 大鱼那两块黑矩形鼻子（Part10 / Part46）
+    var hideNose: Bool = false      // 大鱼那两块黑矩形鼻子（Part10 / Part46），默认不藏
 
     // 圆脸取景：center 是「脸落在模型高度的哪个位置」，zoom 是放大倍数。
     // 两个角色差得远，各存一份，不然换人就得重调

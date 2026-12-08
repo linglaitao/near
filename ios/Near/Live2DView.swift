@@ -71,7 +71,12 @@ struct Live2DView: UIViewRepresentable {
             web.clipsToBounds = true
         }
         applyCorner()
-        DispatchQueue.main.async(execute: applyCorner)
+        // SwiftUI 的 clipShape 只裁绘制结果，管不到 WKWebView 自己那一层。
+        // 刚进 updateUIView 时 bounds 往往还是 0，那时设 cornerRadius 等于没设，
+        // 圆形底下就会露出一块方角。布局落定前后各补几次
+        for d in [0.03, 0.12, 0.35, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyCorner)
+        }
 
         // 尺寸变了就喊网页重新取景。连点形态键时动画一帧一个尺寸，
         // 网页那边读到的可能是还没落定的高度，所以落在两个时间点上各喊一次。
@@ -211,7 +216,9 @@ enum Live2DScript {
     }
 
     static func config(_ s: CharacterSettings) -> String {
-        let parts = s.hideNose ? "['Part10','Part46']" : "[]"
+        // 这两个部件在大鱼身上是黑鼻子，在小鱼身上是「脸蛋」和别的东西 ——
+        // 之前不判角色一律藏，小鱼的脸就整个没了。只对大鱼生效
+        let parts = (s.character == .big && s.hideNose) ? "['Part10','Part46']" : "[]"
         let js = """
         (function(){
           if (!window.dshNear) return false;

@@ -139,7 +139,7 @@
     var cw = (model.internalModel && model.internalModel.width) || model.width || w;
     var chh = (model.internalModel && model.internalModel.height) || model.height || h;
 
-    var k = Math.max(0.2, cfg.scale / 65);
+    var k = Math.max(0.05, cfg.scale / 65);
 
     if (faceMode) {
       if (!b.width || !b.height) return;
@@ -149,7 +149,8 @@
         center: faceOverride.center != null ? faceOverride.center : base.center,
         zoom: faceOverride.zoom != null ? faceOverride.zoom : base.zoom
       };
-      var s = (h / b.height) * f.zoom;
+      // 圆脸也得吃「角色大小」那个倍率，之前没乘，圆圈模式下这根滑杆推了等于没推
+      var s = (h / b.height) * f.zoom * k;
       var shift = ((cfg.offsetY - 40) / 100) * h * 0.6;
       model.scale.set(s);
       model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
