@@ -562,7 +562,7 @@ struct ChatView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7.5)
                     .background(
-                        GlassSurface(radius: 17, thin: false, veil: 0.22, border: true)
+                        GlassSurface(radius: 17, thin: false, veil: 0, border: true)
                             .allowsHitTesting(false)
                     )
                     .transition(.opacity)
@@ -634,7 +634,7 @@ struct ChatView: View {
         // 椭圆胶囊，跟底栏一个厚度
         .background(
             GlassSurface(radius: 25, thin: false, glow: inputFocused,
-                         veil: 0.22, border: true)
+                         veil: 0, border: true)
                 .allowsHitTesting(false)
         )
         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -775,7 +775,7 @@ struct ChatView: View {
             }
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
-                GlassSurface(radius: 34, thin: false, veil: 0.2, border: true,
+                GlassSurface(radius: 34, thin: false, veil: 0, border: true,
                              glassID: "plusMorph", glassNS: plusNS)
             )
             .glassMorph()

@@ -37,7 +37,9 @@ enum Palette {
 
 struct AppBackground: View {
     var body: some View {
-        Color.white.ignoresSafeArea()
+        // 纯白底上摆白玻璃，就是这么糊成一片 —— 玻璃采样到什么就是什么颜色，
+        // 底下全白它就全白。给一层几乎看不出的冷灰（肉眼看仍是白），层次才出得来。
+        Color(hex: 0xF6F7F9).ignoresSafeArea()
     }
 }
 
@@ -91,25 +93,31 @@ struct GlassSurface: View {
 
     /// iOS 26 的本体：系统玻璃 + 我们自己压的那层薄白和高光边
     /// 抽成独立属性后脱离了调用处的 #available 作用域，自己得再标一次
+    ///
+    /// 每块玻璃各自包一个 spacing: 0 的容器。官方文档写得很清楚：
+    /// 默认值 0 只做批处理、不产生融合；spacing 越大，相邻形状越早开始糊成一坨。
+    /// 之前把 spacing 调成 20 反而是在主动催它们黏在一起，拆掉容器以后系统默认也还会糊。
     @available(iOS 26.0, *)
     private var glassBase: some View {
-        Color.clear
-            .glassEffect(.regular.interactive(),
-                         in: .rect(cornerRadius: radius))
-            // 圆角形状单独拿出来给 overlay 用，别重复算
-            .overlay {
-                if veil > 0 {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(Color(hex: 0xF4F8FD).opacity(veil))
+        GlassEffectContainer(spacing: 0) {
+            Color.clear
+                .glassEffect(.regular.interactive(),
+                             in: .rect(cornerRadius: radius))
+                // 圆角形状单独拿出来给 overlay 用，别重复算
+                .overlay {
+                    if veil > 0 {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(Color(hex: 0xF4F8FD).opacity(veil))
+                    }
                 }
-            }
-            .overlay {
-                if border {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(glow ? 0.95 : 0.62),
-                                      lineWidth: glow ? 1.6 : 1)
+                .overlay {
+                    if border {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(Color.black.opacity(glow ? 0.10 : 0.07),
+                                          lineWidth: glow ? 1.4 : 1)
+                    }
                 }
-            }
+        }
     }
 
     @ViewBuilder
@@ -188,7 +196,7 @@ enum Metrics {
     static let screenH: CGFloat = 844
     static let navH: CGFloat = 46
     static let faceSize: CGFloat = 132
-    static let dockH: CGFloat = 70
+    static let dockH: CGFloat = 56
     static let dockInset: CGFloat = 44
     static let composeH: CGFloat = 50
     static let tabH: CGFloat = 44

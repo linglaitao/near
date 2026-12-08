@@ -123,6 +123,9 @@
     if (!model || !app) return;
     var w = Math.max(1, window.innerWidth);
     var h = Math.max(1, window.innerHeight);
+    // 连点形态键的时候，SwiftUI 还在弹簧动画里挪尺寸，中间会读到高度接近 0 的一帧。
+    // 那种帧算出来的比例几乎是零，模型就缩成一个点了 —— 直接躲开，等尺寸定下来再算。
+    if (w < 40 || h < 40) return;
     var res = app.renderer.resolution;
     if (app.renderer.width !== Math.round(w * res) || app.renderer.height !== Math.round(h * res)) {
       app.renderer.resize(w, h);
@@ -187,6 +190,8 @@
     var n = 0;
     var t = setInterval(function () { fit(); if (++n > 8) clearInterval(t); }, 220);
     window.addEventListener("resize", fit);
+  // 原生在尺寸动画结束后喊一声，省得我们自己猜什么时候算
+  window.__refit = fit;
     // WKWebView 里 window.resize 不一定触发（尤其 SwiftUI 改尺寸走弹簧动画那阵），
     // 之前就出过角色缩成指甲盖那么大的情况：fit 在高度还是 0 的时候算了一次，之后再没重算。
     // 用 ResizeObserver 直接盯画布容器，尺寸一变就重新取景。

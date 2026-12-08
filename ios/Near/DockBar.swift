@@ -58,7 +58,7 @@ struct DockBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: Metrics.dockH)
             .background(
-                GlassSurface(radius: Metrics.dockH / 2, thin: false, veil: 0.14, border: true)
+                GlassSurface(radius: Metrics.dockH / 2, thin: false, veil: 0, border: true)
                     .allowsHitTesting(false)
             )
             // 手指在胶囊上滑：滑到哪个图标就切到哪个，选中滑块跟着走
@@ -87,7 +87,7 @@ struct DockBar: View {
                 onChat()
             } label: {
                 ZStack {
-                    GlassSurface(radius: Metrics.dockH / 2, thin: false, veil: 0.14, border: true)
+                    GlassSurface(radius: Metrics.dockH / 2, thin: false, veil: 0, border: true)
                         .allowsHitTesting(false)
                     Image(systemName: store.faceMode
                             ? "arrow.down.right.and.arrow.up.left"
@@ -118,23 +118,29 @@ struct DockBar: View {
             if bringBackIfHidden() { return }
             select(slot)
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: slot.icon)
-                    .font(.system(size: 19, weight: activeSlot == slot ? .semibold : .regular))
+                    .font(.system(size: 18, weight: activeSlot == slot ? .semibold : .regular))
                 Text(slot.title)
                     .font(.system(size: 10, weight: activeSlot == slot ? .semibold : .regular))
             }
-            .foregroundColor(activeSlot == slot ? Color(hex: 0x111418) : Color(hex: 0x8E96A1))
+            .foregroundColor(activeSlot == slot ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
             .frame(maxWidth: .infinity)
             .frame(height: Metrics.dockH)
             .background {
                 if activeSlot == slot {
+                    // 白色压在白色上根本分不出，得给它自己的边和阴影，才看得出是「凸起的那颗」
                     Capsule()
-                        .fill(Color.white.opacity(0.9))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 4)
-                        .shadow(color: Color.white.opacity(0.75), radius: 8)
-                        .shadow(color: Color(hex: 0x16263F).opacity(0.10), radius: 4, x: 0, y: 2)
+                        .fill(Color.white)
+                        .overlay {
+                            // 边贴在胶囊自己的轮廓上，别再缩一圈
+                            Capsule().strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
+                        }
+                        .shadow(color: Color(hex: 0x16263F).opacity(0.18), radius: 6, x: 0, y: 3)
+                        .shadow(color: Color(hex: 0x16263F).opacity(0.06), radius: 1, x: 0, y: 1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        // 放在最后：匹配的是内缩之后真正画出来的那颗
                         .matchedGeometryEffect(id: "selectionPill", in: pillNS)
                 }
             }

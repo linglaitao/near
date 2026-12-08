@@ -73,6 +73,19 @@ struct Live2DView: UIViewRepresentable {
         applyCorner()
         DispatchQueue.main.async(execute: applyCorner)
 
+        // 尺寸变了就喊网页重新取景。连点形态键时动画一帧一个尺寸，
+        // 网页那边读到的可能是还没落定的高度，所以落在两个时间点上各喊一次。
+        let nowSize = web.bounds.size
+        if c.lastBounds != nowSize {
+            c.lastBounds = nowSize
+            let refit = { [weak web] in
+                web?.evaluateJavaScript("window.__refit && window.__refit()", completionHandler: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: refit)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: refit)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: refit)
+        }
+
         if c.loadedCharacter != character {
             c.load(character: character, in: web)
             return
@@ -111,6 +124,7 @@ struct Live2DView: UIViewRepresentable {
         var lastCommandID: UUID?
         var lastSettings: CharacterSettings?
         var lastFaceMode: Bool?
+        var lastBounds: CGSize = .zero
         var isReady = false
         var pending: [String] = []
 
