@@ -76,9 +76,21 @@ struct GlassSurface: View {
 
         Group {
             if #available(iOS 26.0, *) {
-                // SwiftUI 自己的入口，比 UIKit 那个 UIGlassEffect 更贴这套设计语言
-                Color.clear
-                    .glassEffect(.regular, in: shape)
+                // 材质交给系统；轮廓得自己补——纯白底上光有材质等于什么都没有
+                ZStack {
+                    Color.clear.glassEffect(.regular, in: shape)
+                    if veil > 0 {
+                        Color(hex: 0xF2F6FC).opacity(veil)
+                    }
+                }
+                .clipShape(shape)
+                .overlay {
+                    if border {
+                        shape.strokeBorder(Color.white.opacity(glow ? 0.95 : 0.70),
+                                            lineWidth: glow ? 1.6 : 1)
+                    }
+                }
+                .shadow(color: Color(hex: 0x16263F).opacity(0.12), radius: 16, x: 0, y: 7)
             } else {
                 fallback(shape: shape)
             }
