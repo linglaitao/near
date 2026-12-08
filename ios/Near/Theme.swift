@@ -74,11 +74,21 @@ struct GlassSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
+        Group {
+            if #available(iOS 26.0, *) {
+                // SwiftUI 自己的入口，比 UIKit 那个 UIGlassEffect 更贴这套设计语言
+                Color.clear
+                    .glassEffect(.regular, in: shape)
+            } else {
+                fallback(shape: shape)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fallback(shape: RoundedRectangle) -> some View {
         ZStack {
-            NativeGlassLayer(
-                thin: thin,
-                fallbackStyle: thin ? .systemUltraThinMaterial : .systemThinMaterialLight
-            )
+            UIBlurEffectView(style: thin ? .systemUltraThinMaterial : .systemThinMaterialLight)
             if veil > 0 {
                 Color(hex: 0xF4F8FD).opacity(veil)
             }
@@ -90,6 +100,20 @@ struct GlassSurface: View {
                                     lineWidth: glow ? 1.6 : 1)
             }
         }
+    }
+}
+
+/// 老系统的模糊底
+struct UIBlurEffectView: UIViewRepresentable {
+    var style: UIBlurEffect.Style
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let v = UIVisualEffectView(effect: UIBlurEffect(style: style))
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        uiView.effect = UIBlurEffect(style: style)
     }
 }
 
