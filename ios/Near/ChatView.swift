@@ -639,10 +639,10 @@ struct ChatView: View {
         .animation(.easeOut(duration: 0.2), value: store.busy)
         .padding(.horizontal, 16)
         .padding(.top, 12)
-        // 通栏：铺到左右屏幕边，跟底下那条玻璃接成一块
+        .frame(maxWidth: .infinity)
+        // 通栏：内容留边，玻璃铺满整条，跟底下那块接成一片
         .background(
             GlassSurface(radius: 22, thin: false, glow: inputFocused)
-                .ignoresSafeArea(edges: .horizontal)
                 .allowsHitTesting(false)
         )
         .frame(maxHeight: .infinity, alignment: .bottom)
