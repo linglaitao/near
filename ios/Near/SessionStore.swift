@@ -31,8 +31,9 @@ final class SessionStore {
     /// 对话有变化就落一次盘。异步写，不卡界面
     func save(_ session: StoredSession) {
         let target = url(for: session.id)
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        // 别用 weak self：这个闭包里压根没用 self，捕获它只是为了自己先死就跳过写入，
+        // 而 SessionStore 是单例，那层保护没意义，编译器还会念
+        queue.async {
             let enc = JSONEncoder()
             enc.outputFormatting = [.withoutEscapingSlashes]
             enc.dateEncodingStrategy = .iso8601

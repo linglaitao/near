@@ -42,18 +42,18 @@ struct SettingsView: View {
             Button("好") {
                 let v = editText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if editingRow?.label == "更换 Key" {
-                    Keychain.shared.set(v, forKey: "near.apikey")
+                    Keychain.shared.set(v, for: "near.apikey")
                     showToast(v.isEmpty ? "Key 清空了" : "Key 存进钥匙串了，下一条就生效")
                     return
                 }
                 if editingRow?.label == "接口地址" {
                     // 留空就回到默认的官方地址
-                    Keychain.shared.set(v, forKey: "near.baseurl")
+                    Keychain.shared.set(v, for: "near.baseurl")
                     showToast(v.isEmpty ? "回官方地址了" : "地址存好了，下一条就生效")
                     return
                 }
                 if editingRow?.label == "模型名" {
-                    Keychain.shared.set(v, forKey: "near.model")
+                    Keychain.shared.set(v, for: "near.model")
                     showToast(v.isEmpty ? "回默认模型了" : "模型名存好了，下一条就生效")
                     return
                 }

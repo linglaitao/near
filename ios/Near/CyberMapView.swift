@@ -291,7 +291,10 @@ struct CyberMapView: View {
             HStack(spacing: 6) {
                 TextField("", text: $input,
                           prompt: Text("说点什么…")
-                              .foregroundStyle(MapPalette.hint))
+                              // 这里是 Text 上的 foregroundStyle，那是 iOS 17 才有的
+                              // 修饰符（View 上的 foregroundStyle 才是 15+）。
+                              // target 是 16，只能退回 foregroundColor
+                              .foregroundColor(MapPalette.hint))
                     .font(.system(size: 14))
                     .foregroundStyle(MapPalette.body)
                     .focused($inputFocused)

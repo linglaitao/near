@@ -278,7 +278,6 @@ struct ChatView: View {
         let faceTopInset = CGFloat(store.role.faceTop)
         let side: CGFloat = isFace ? faceSide : Screen.width
         let boxH: CGFloat = isFace ? faceSide : stageH
-        let radius: CGFloat = isFace ? faceSide / 2 : 0
 
         // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
         let shape: AnyShape = isFace
