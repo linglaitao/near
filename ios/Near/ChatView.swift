@@ -278,6 +278,8 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
+            // 不开全局文本选择：开了之后长按会被系统抢去做"复制/查询"，
+            // 我们自己的菜单就弹不出来了。要选字就用菜单里的"复制"。
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
