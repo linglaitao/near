@@ -59,6 +59,49 @@ struct ChatView: View {
     }
 
     var body: some View {
+        // 玻璃容器统一放在 RootView 那一层：底栏在它外面，这里包了也白包
+        pageContent
+            .ignoresSafeArea()
+        .onAppear {
+            let t = GazeTracker.shared
+            t.install()
+            t.onMove = { p in
+                bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
+            }
+            t.onTap = { p in
+                if store.faceMode {
+                    let top = Screen.top + CGFloat(store.role.faceTop)
+                    let side = CGFloat(store.role.faceSize)
+                    let cx = Screen.width / 2
+                    guard abs(p.x - cx) < side / 2,
+                          p.y > top, p.y < top + side else { return }
+                    bridge.send("window.dshNear && dshNear.pat('head')")
+                    return
+                }
+                guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
+                let head = p.y < stageH * 0.42
+                bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
+            }
+        }
+        .onChange(of: showModePanel) { v in
+            store.sheetOpen = v || showPlus || showWorkspacePicker
+        }
+        .onChange(of: showWorkspacePicker) { v in
+            store.sheetOpen = v || showPlus || showModePanel
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let h = max(0, Screen.height - frame.origin.y)
+            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
+            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
+            withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
+                kbHeight = h > 40 ? h : 0
+            }
+        }
+    }
+
+    private var pageContent: some View {
         ZStack(alignment: .top) {
             AppBackground()
 
@@ -88,46 +131,6 @@ struct ChatView: View {
                 if showWorkspacePop {
                     workspacePop
                 }
-            }
-        }
-        .ignoresSafeArea()
-        .onAppear {
-            let t = GazeTracker.shared
-            t.install()
-            t.onMove = { p in
-                bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
-            }
-            // 摸她：只认角色身上那一块，点顶栏、点气泡都不算
-            t.onTap = { p in
-                if store.faceMode {
-                    let top = Screen.top + CGFloat(store.role.faceTop)
-                    let side = CGFloat(store.role.faceSize)
-                    let cx = Screen.width / 2
-                    guard abs(p.x - cx) < side / 2,
-                          p.y > top, p.y < top + side else { return }
-                    bridge.send("window.dshNear && dshNear.pat('head')")
-                    return
-                }
-                guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
-                let head = p.y < stageH * 0.42
-                bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
-            }
-        }
-        .onChange(of: showModePanel) { v in
-            store.sheetOpen = v || showPlus || showWorkspacePicker
-        }
-        .onChange(of: showWorkspacePicker) { v in
-            store.sheetOpen = v || showPlus || showModePanel
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let h = max(0, Screen.height - frame.origin.y)
-            // 跟着系统的动画曲线走，玻璃才不会在键盘弹起时被拉扯
-            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
-            let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
-            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
-            withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
-                kbHeight = h > 40 ? h : 0
             }
         }
     }
@@ -174,10 +177,7 @@ struct ChatView: View {
                 }
             )
             .frame(width: side, height: boxH)
-            .background(
-                shape.fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
-            )
-            // 用 mask 而不是 clipShape：mask 连底层 UIView 一起裁，不会漏出方块
+            // 圆脸上那层浅蓝灰底色先撤掉：方块很可能就是它没被裁住漏出来的
             .mask(shape)
             .overlay(
                 shape.stroke(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
@@ -535,45 +535,6 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 7) {
-            if store.isEmptySession {
-                HStack(spacing: 10) {
-                    Button {
-                        openSettings("model")
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundColor(.white)
-                            Text("导入 DeepSeek 会话")
-                                .font(.system(size: 14))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(Capsule().fill(Color(hex: 0x111418)))
-                        .shadow(color: Color(hex: 0x0A1423).opacity(0.20), radius: 10, x: 0, y: 6)
-                    }
-                    .buttonStyle(GlassPressStyle())
-
-                    Button {
-                        store.input = "看看我今天有什么安排"
-                        inputFocused = true
-                    } label: {
-                        Text("看看我今天有什么安排")
-                            .font(.system(size: 14))
-                            .foregroundColor(Palette.inkSoft)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(GlassSurface(radius: 22, strength: 0.9))
-                    }
-                    .buttonStyle(GlassPressStyle())
-                }
-                .padding(.bottom, 2)
-            }
 
             if let line = statusLine {
                 // 悬浮的那颗小胶囊，跟底栏一样是玻璃，独立浮在内容上
@@ -599,13 +560,12 @@ struct ChatView: View {
                     }
                 } label: {
                     ZStack {
-                        if !showPlus {
-                            GlassSurface(radius: 15, strength: 0.8)
-                                .frame(width: 30, height: 30)
-                                .matchedGeometryEffect(id: "plusLiquid", in: plusNS)
-                                .allowsHitTesting(false)
-                        }
-                        Image(systemName: "plus")
+                        // 这块玻璃一直在，面板出现时由系统把它长成整块
+                        GlassSurface(radius: 15, thin: false,
+                                     glassID: "plusMorph", glassNS: plusNS)
+                            .frame(width: 30, height: 30)
+                            .allowsHitTesting(false)
+                        Image(systemName: showPlus ? "xmark" : "plus")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundColor(Color(hex: 0x6E7885))
                     }
@@ -646,14 +606,14 @@ struct ChatView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.leading, 20)
-            .padding(.trailing, 10)
-            .padding(.vertical, 8)
-            .frame(minHeight: 50)
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
+            .padding(.vertical, 5)
+            .frame(minHeight: 44)
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)
         .padding(.horizontal, 20)
-        .padding(.top, 10)
+        .padding(.top, 8)
         // 椭圆胶囊，跟底栏一个厚度
         .background(
             GlassSurface(radius: 25, thin: false, glow: inputFocused,
@@ -797,10 +757,11 @@ struct ChatView: View {
                 Spacer().frame(height: 28 + Screen.bottom)
             }
             .background(
-                // 这块玻璃从加号那个 30×30 的小圆摊开成整面板，像水摊在桌上
-                GlassSurface(radius: 34, strength: 1.25)
-                    .matchedGeometryEffect(id: "plusLiquid", in: plusNS)
+                // 同一块玻璃：从加号那个小圆长成整面板
+                GlassSurface(radius: 34, thin: false, veil: 0.2, border: true,
+                             glassID: "plusMorph", glassNS: plusNS)
             )
+            .glassEffectTransition(.matchedGeometry)
             .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

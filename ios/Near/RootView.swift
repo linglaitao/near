@@ -25,6 +25,35 @@ struct RootView: View {
     }
 
     var body: some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                // 顶层一个容器罩住全部：聊天页的输入条、底栏、状态胶囊才共享同一片采样区
+                GlassEffectContainer(spacing: 20) {
+                    rootContent
+                }
+            } else {
+                rootContent
+            }
+        }
+        .animation(.easeInOut(duration: 0.26), value: showSettings)
+        .animation(.easeInOut(duration: 0.26), value: store.showSessions)
+        .preferredColorScheme(.light)
+        .ignoresSafeArea()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let h = max(0, Screen.height - frame.origin.y)
+            withAnimation(.easeOut(duration: 0.22)) {
+                kbHeight = h > 40 ? h : 0
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.22)) {
+                kbHeight = 0
+            }
+        }
+    }
+
+    private var rootContent: some View {
         ZStack {
             ChatView(store: store, openSettings: openSettings)
                 .zIndex(0)
@@ -60,22 +89,6 @@ struct RootView: View {
             .allowsHitTesting(dockVisible)
             .animation(.easeInOut(duration: 0.24), value: dockVisible)
             .zIndex(10)
-        }
-        .animation(.easeInOut(duration: 0.26), value: showSettings)
-        .animation(.easeInOut(duration: 0.26), value: store.showSessions)
-        .preferredColorScheme(.light)
-        .ignoresSafeArea()
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let h = max(0, Screen.height - frame.origin.y)
-            withAnimation(.easeOut(duration: 0.22)) {
-                kbHeight = h > 40 ? h : 0
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
-                kbHeight = 0
-            }
         }
     }
 

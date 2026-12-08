@@ -62,6 +62,17 @@ struct Live2DView: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
 
+        // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
+        // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失
+        let applyCorner = { [weak web] in
+            guard let web = web else { return }
+            let side = min(web.bounds.width, web.bounds.height)
+            web.layer.cornerRadius = faceMode && side > 1 ? side / 2 : 0
+            web.clipsToBounds = true
+        }
+        applyCorner()
+        DispatchQueue.main.async(execute: applyCorner)
+
         if c.loadedCharacter != character {
             c.load(character: character, in: web)
             return

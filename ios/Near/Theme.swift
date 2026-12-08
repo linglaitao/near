@@ -70,14 +70,23 @@ struct GlassSurface: View {
     var veil: Double = 0
     /// 1px 高光边
     var border: Bool = false
+    /// 玻璃形变：给同一个 id 的两块玻璃，会在 GlassEffectContainer 里互相长过去
+    var glassID: String? = nil
+    var glassNS: Namespace.ID? = nil
 
     var body: some View {
         Group {
             if #available(iOS 26.0, *) {
-                // 官方用法：.glassEffect(样式, in: 形状)，.interactive() 让它对触摸有反应
-                Color.clear
-                    .glassEffect(.regular.interactive(),
-                                 in: .rect(cornerRadius: radius))
+                if let gid = glassID, let ns = glassNS {
+                    Color.clear
+                        .glassEffect(.regular.interactive(),
+                                     in: .rect(cornerRadius: radius))
+                        .glassEffectID(gid, in: ns)
+                } else {
+                    Color.clear
+                        .glassEffect(.regular.interactive(),
+                                     in: .rect(cornerRadius: radius))
+                }
             } else {
                 fallback(shape: RoundedRectangle(cornerRadius: radius, style: .continuous))
             }
