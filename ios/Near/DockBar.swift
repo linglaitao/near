@@ -42,14 +42,9 @@ struct DockBar: View {
     }
 
     var body: some View {
-        if #available(iOS 26.0, *) {
-            // 底栏自己这几块玻璃互相要靠得上，缩在一个小容器里
-            GlassEffectContainer(spacing: 10) {
-                content
-            }
-        } else {
-            content
-        }
+        // 别用 GlassEffectContainer：相邻玻璃会自动融成一坨（metaball 那种黏连），
+        // 底栏、形态圆、输入条挨得近就全粘一起了。各块独立，边界才干净。
+        content
     }
 
     private var content: some View {
@@ -111,7 +106,8 @@ struct DockBar: View {
             }
             .buttonStyle(GlassPressStyle())
         }
-        .padding(.horizontal, 20)
+        // 和输入条左右对齐：那边是 20，这边整体含右侧形态圆，往外放一点才是同一条边
+        .padding(.horizontal, 17)
         .padding(.bottom, 6 + Screen.bottom * 0.3)
         .animation(.spring(response: 0.38, dampingFraction: 0.72), value: activeSlot)
         .animation(.spring(response: 0.34, dampingFraction: 0.8), value: store.faceMode)

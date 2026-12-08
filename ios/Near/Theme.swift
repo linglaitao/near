@@ -90,6 +90,8 @@ struct GlassSurface: View {
     }
 
     /// iOS 26 的本体：系统玻璃 + 我们自己压的那层薄白和高光边
+    /// 抽成独立属性后脱离了调用处的 #available 作用域，自己得再标一次
+    @available(iOS 26.0, *)
     private var glassBase: some View {
         Color.clear
             .glassEffect(.regular.interactive(),

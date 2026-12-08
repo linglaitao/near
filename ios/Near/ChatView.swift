@@ -533,7 +533,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 18)
         }
-        .padding(.top, Screen.top + 6)
+        .padding(.top, Screen.top + 20)
         .frame(height: 46, alignment: .center)
         .frame(maxHeight: .infinity, alignment: .top)
     }
