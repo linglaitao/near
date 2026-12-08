@@ -15,40 +15,43 @@ extension Color {
 enum Palette {
     static let bg = Color(hex: 0xF7F8FA)
     static let card = Color.white
-    static let ink = Palette.ink
+    static let ink = Color(hex: 0x14181D)
     static let inkSoft = Color(hex: 0x3B424B)
     static let inkNav = Color(hex: 0x15181D)
     static let dim = Color(hex: 0x8A9099)
     static let dimSoft = Color(hex: 0x99A0AA)
     static let dimFaint = Color(hex: 0xA7AEB8)
-    static let faint = Palette.faint
-    static let line = Palette.line
+    static let faint = Color(hex: 0xB6BCC5)
+    static let line = Color(hex: 0xEDEFF2)
     static let fail = Color(hex: 0xD9534F)
     static let failSoft = Color(hex: 0xC08E86)
-    static let blue = Palette.blue
+    static let blue = Color(hex: 0x2F7CF6)
     static let meTop = Color(hex: 0x8FCCFF)
     static let meBottom = Color(hex: 0x63B4F7)
     static let herBubble = Color(hex: 0xF0F2F5, alpha: 0.86)
     static let green = Color(hex: 0x34C759)
-    static let shadow = Palette.shadow
+    static let shadow = Color(hex: 0x183050)
 
     // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
-    // 想统一调一次改不动。语义一样就并成一个名字
-    static let hairline = Palette.hairline     // 分隔线
-    static let chevron = Palette.chevron      // 右箭头
-    static let iconDeep = Palette.iconDeep     // 深色图标
-    static let iconGray = Palette.iconGray     // 次要图标
-    static let inkMuted = Palette.inkMuted     // 弱化正文
-    static let placeholder = Palette.placeholder  // 占位字
-    static let tagText = Palette.tagText      // 标签字
-    static let dotGray = Palette.dotGray      // 小圆点
-    static let knob = Palette.knob         // 开关滑钮
-    static let knobOff = Palette.knobOff      // 开关关态
-    static let cardSoft = Palette.cardSoft     // 浅卡片
-    static let veil = Palette.veil         // 玻璃上那层薄白
-    static let orbTop = Palette.orbTop       // 球面渐变上
-    static let orbBottom = Palette.orbBottom    // 球面渐变下
-    static let link = Palette.link         // 链接 / 强调
+    // 想统一调一次改不动。语义一样就并成一个名字。
+    // 注意：这里必须写真实色值。上一版批量脚本把调用点换成名字时，
+    // 连定义行自己也被换了，变成 `static let hairline = Palette.hairline`
+    // 这种自己引用自己，编译直接挂
+    static let hairline = Color(hex: 0x8C9BAF)     // 分隔线
+    static let chevron = Color(hex: 0xC9CFD8)      // 右箭头
+    static let iconDeep = Color(hex: 0x111418)     // 深色图标
+    static let iconGray = Color(hex: 0x6E7885)     // 次要图标
+    static let inkMuted = Color(hex: 0x5F6873)     // 弱化正文
+    static let placeholder = Color(hex: 0x8B939E)  // 占位字
+    static let tagText = Color(hex: 0x98A2AE)      // 标签字
+    static let dotGray = Color(hex: 0x9AA3AE)      // 小圆点
+    static let knob = Color(hex: 0x141E2D)         // 开关滑钮
+    static let knobOff = Color(hex: 0xCDD3DB)      // 开关关态
+    static let cardSoft = Color(hex: 0xF8FAFD)     // 浅卡片
+    static let veil = Color(hex: 0xF4F8FD)         // 玻璃上那层薄白
+    static let orbTop = Color(hex: 0xE9F2FD)       // 球面渐变上
+    static let orbBottom = Color(hex: 0xF8FBFF)    // 球面渐变下
+    static let link = Color(hex: 0x4FA8D8)         // 链接 / 强调
 }
 
 /// 攻击地图那一页是深色独立界面，配色跟主界面不是一套，单独放
