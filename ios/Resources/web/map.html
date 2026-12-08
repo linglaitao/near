@@ -752,8 +752,9 @@
     }
 
     if (!dragging) return;
-    // 取负号：手指往右推，球要跟着往右滚（之前是反的，推右边球往左跑）
-    rotY -= (e.clientX - lastX) * 0.006;
+    // 横向回到原来的符号 —— 上一版把两个轴一起取反，结果左右变成反的，
+    // 说明原本错的只有纵向，横向一直是对的
+    rotY += (e.clientX - lastX) * 0.006;
     rotX -= (e.clientY - lastY) * 0.004;
     rotX = Math.max(-1.2, Math.min(1.2, rotX));
     lastX = e.clientX; lastY = e.clientY;
