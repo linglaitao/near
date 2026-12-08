@@ -44,6 +44,8 @@ struct ChatView: View {
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
+    /// 点了「选择文本」才临时打开，平时关着，不然长按会被系统抢走
+    @State private var textSelectable = false
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -282,8 +284,16 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
-            // 不开全局文本选择：开了之后长按会被系统抢去做"复制/查询"，
-            // 我们自己的菜单就弹不出来了。要选字就用菜单里的"复制"。
+            // 平时关着：开了之后长按会被系统抢去做「复制／查询」，我们自己的菜单就弹不出来。
+            // 长按菜单里点「选择文本」才临时打开，点一下空白处收回去。
+            .textSelection(textSelectable ? .enabled : .disabled)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if textSelectable {
+                        withAnimation(.easeOut(duration: 0.2)) { textSelectable = false }
+                    }
+                }
+            )
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
@@ -354,6 +364,13 @@ struct ChatView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
                         Label("复制", systemImage: "doc.on.doc")
+                    }
+
+                    Button {
+                        // 打开之后长按文字就能拖选、能调出系统的拷贝气泡
+                        withAnimation(.easeOut(duration: 0.2)) { textSelectable = true }
+                    } label: {
+                        Label("选择文本", systemImage: "text.cursor")
                     }
 
                     Button {
