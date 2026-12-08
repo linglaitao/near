@@ -187,9 +187,19 @@
 
     var mm = model.internalModel.motionManager;
     var em = mm.expressionManager;
-    exprs = ((em && em.definitions) || [])
+    var expDefs = (em && em.definitions) || [];
+    exprs = expDefs
       .map(function (d) { return String(d.Name || d.name || "").replace(/\.exp3$/, ""); })
       .filter(Boolean);
+    // exp3 里没写 FadeInTime 的时候引擎默认淡入 1 秒 —— 点一下要等一整秒才看见表情，
+    // 用起来像「她卡了」。只补没写的，文件里写了的照文件
+    try {
+      for (var di = 0; di < expDefs.length; di++) {
+        var dd = expDefs[di];
+        if (dd.FadeInTime == null) dd.FadeInTime = 0.12;
+        if (dd.FadeOutTime == null) dd.FadeOutTime = 0.18;
+      }
+    } catch (e) {}
     motions = (ch.motions || []).slice();
     idleGroup = motions.filter(function (m) { return String(m).toLowerCase() === "idle"; })[0] || motions[0] || "idle";
     try { if (mm.groups) mm.groups.idle = idleGroup; } catch (e) {}
@@ -323,11 +333,35 @@
     }
     if (part === "head") setEmotion("shy");
     else setEmotion("happy");
+
+    // 有配对动作的角色（大鱼那个 TapBody）必须 enter → hold → exit 成对播。
+    // characters.js 里写着「只播一半会多出一只手」，但这段逻辑一直没接上，
+    // 所以戳几次真会多手。优先级给 FORCE，别被待机动作顶掉
+    var pair = ch.tapMotion;
+    if (pair && pair.group) {
+      try { model.motion(pair.group, pair.enter, 3); } catch (e) {}
+      clearTimeout(react._exit);
+      react._exit = setTimeout(function () {
+        try {
+          if (currentState === "idle") model.motion(pair.group, pair.exit, 3);
+        } catch (e) {}
+      }, pair.hold || 4000);
+      post({ type: "tap", part: part, count: n });
+      clearTimeout(react._t);
+      react._t = setTimeout(function () { setEmotion("neutral"); }, 2600);
+      return;
+    }
+
     if (Math.random() < 0.35) {
       var pool = motions.filter(function (m) { return String(m).toLowerCase() !== "idle"; });
       if (pool.length) {
         var g = pool[Math.floor(Math.random() * pool.length)];
-        try { model.motion(g); } catch (e) {}
+        // 优先级 FORCE：被戳出来的动作不能被随机待机动作打断。
+        // 以前一律走 NORMAL，戳一下的动作经常被 idle 顶掉，看着像没反应
+        try {
+          if (typeof model.startRandomMotion === "function") model.startRandomMotion(g, 3);
+          else model.motion(g);
+        } catch (e) {}
       }
     }
     post({ type: "tap", part: part, count: n });
@@ -492,12 +526,17 @@
       var dip = now - touchedAt;
       model.position.y = baseY - (dip < 200 ? (1 - dip / 200) * 3 : 0);
 
-      // 隔一阵随机播个自带动作，光靠参数微动不够看
+      // 隔一阵随机播个自带动作，光靠参数微动不够看。
+      // 优先级压到 IDLE：随机小动作不许把用户戳出来的动作打断
       if (cfg.idleAnim && now > nextIdleMotion && currentState === "idle") {
         nextIdleMotion = now + rnd(15000, 30000);
         var pool = motions.filter(function (m) { return String(m).toLowerCase() !== "idle"; });
         if (pool.length) {
-          try { model.motion(pool[Math.floor(Math.random() * pool.length)]); } catch (e) {}
+          var gp = pool[Math.floor(Math.random() * pool.length)];
+          try {
+            if (typeof model.startRandomMotion === "function") model.startRandomMotion(gp, 1);
+            else model.motion(gp);
+          } catch (e) {}
         }
       }
     }
