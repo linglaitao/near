@@ -24,7 +24,9 @@ struct DockBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: Metrics.dockH)
             .background(
-                GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
+                // 白底上系统玻璃太淡，压一层极薄冷白 + 一道高光边才立得住
+                GlassSurface(radius: Metrics.dockH / 2, thin: false,
+                             veil: 0.16, border: true)
                     .allowsHitTesting(false)
             )
 
@@ -34,7 +36,7 @@ struct DockBar: View {
                 onChat()
             } label: {
                 ZStack {
-                    GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
+                    GlassSurface(radius: Metrics.dockH / 2, thin: false, veil: 0.16, border: true)
                         .allowsHitTesting(false)
                     Image(systemName: store.faceMode
                             ? "arrow.down.right.and.arrow.up.left"
