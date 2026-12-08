@@ -403,22 +403,8 @@ struct ChatView: View {
 
     private var topBar: some View {
         ZStack {
-            if !store.faceMode {
-                VStack(spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(store.modelTitle)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(Palette.inkNav)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(Color(hex: 0x8B939E))
-                    }
-                    Text("High")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(Color(hex: 0x8B939E))
-                        .tracking(0.4)
-                }
-            }
+            // 中间那条模型名去掉了：跟灵动岛抢地方，而且它也不重要。
+            // 空出来的地方留给她的头。
 
             HStack {
                 Button {
