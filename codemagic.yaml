@@ -150,9 +150,21 @@ workflows:
           bash tooling/ios/build-engine-native.sh iphoneos /tmp/engine-out
           echo "---- framework ----"
           ls -R /tmp/engine-out
-          # runtime.zip 和三个 framework 一起收进来
-          cp app/ios/Engine/runtime.zip /tmp/engine-out/ 2>/dev/null || true
-          cd /tmp/engine-out && zip -qry engine-frameworks.zip .
+          # 三个 framework 只是壳，真正能跑还得靠下面这几样：
+          #   NodeMobile.xcframework —— Node 本体（源码包里自带，不在 build 产出里）
+          #   include/               —— node.h / v8.h 等头文件，Swift 侧 dlopen 要按它取符号
+          #   addons/                —— 原生插件
+          #   runtime.zip            —— node 侧运行时代码
+          ENG=app/ios/Engine
+          cp -R "$ENG/NodeMobile.xcframework" /tmp/engine-out/ 2>/dev/null || true
+          cp -R "$ENG/include"               /tmp/engine-out/ 2>/dev/null || true
+          cp -R "$ENG/addons"                /tmp/engine-out/ 2>/dev/null || true
+          cp    "$ENG/runtime.zip"           /tmp/engine-out/ 2>/dev/null || true
+          echo "---- 收口检查（这四样缺一个都嵌不进去）----"
+          for x in NodeMobile.xcframework include addons runtime.zip; do
+            if [ -e "/tmp/engine-out/$x" ]; then echo "OK   $x"; else echo "MISS $x"; fi
+          done
+          cd /tmp/engine-out && rm -f engine-frameworks.zip && zip -qry engine-frameworks.zip .
           ls -lh /tmp/engine-out/engine-frameworks.zip
 
     artifacts:
