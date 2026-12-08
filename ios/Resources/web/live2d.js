@@ -150,9 +150,14 @@
       model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
       model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
     } else {
-      var s2 = Math.min(w / b.width, h / b.height) * (ch.scale || 0.95) * k;
+      // 全身：按模型自己的画布尺寸算，不用 getLocalBounds。
+      // 那个 bounds 在某些模型上只返回第一个部件（头）的范围，按它缩放就会把身子整个推出画面，
+      // 只剩一颗脑袋 —— 之前一直以为是取景和抬头的问题，其实是这一行。
+      var cw = (model.internalModel && model.internalModel.width) || model.width || w;
+      var chh = (model.internalModel && model.internalModel.height) || model.height || h;
+      var s2 = Math.min(w / cw, h / chh) * (ch.scale || 0.95) * k;
       model.scale.set(s2);
-      model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
+      model.pivot.set(cw / 2, chh / 2);
       model.position.set(w / 2, h * 0.5 + ((cfg.offsetY - 40) / 100) * h * 0.35);
     }
 
