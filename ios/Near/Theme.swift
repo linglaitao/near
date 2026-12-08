@@ -57,8 +57,8 @@ struct BlurLayer: UIViewRepresentable {
     }
 }
 
-/// 就一块系统材质，裁个形状。到此为止，一个像素都不再补。
-/// 描边、泛光、渐变、阴影全撤——系统玻璃自己带边缘光，我补的全是假的。
+/// 一块玻璃：系统材质打底（带真实模糊），可选再压一层极淡冷白、加一道 1px 高光边。
+/// 输入框这种要压住背后文字的地方才需要 veil / border，普通卡片不用。
 struct GlassSurface: View {
     var radius: CGFloat = 26
     var strength: Double = 1.0          // 兼容老调用，不参与计算
@@ -66,13 +66,30 @@ struct GlassSurface: View {
     var tint: Color = .clear
     var thin: Bool = false
     var glow: Bool = false
+    /// 叠在模糊之上的一层冷白，0 表示不压
+    var veil: Double = 0
+    /// 1px 高光边
+    var border: Bool = false
 
     var body: some View {
-        NativeGlassLayer(
-            thin: thin,
-            fallbackStyle: thin ? .systemUltraThinMaterial : .systemThinMaterialLight
-        )
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
+        ZStack {
+            NativeGlassLayer(
+                thin: thin,
+                fallbackStyle: thin ? .systemUltraThinMaterial : .systemThinMaterialLight
+            )
+            if veil > 0 {
+                Color(hex: 0xF4F8FD).opacity(veil)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            if border {
+                shape.strokeBorder(Color.white.opacity(glow ? 0.95 : 0.62),
+                                    lineWidth: glow ? 1.6 : 1)
+            }
+        }
     }
 }
 

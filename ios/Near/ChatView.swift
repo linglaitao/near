@@ -570,7 +570,9 @@ struct ChatView: View {
             .padding(.vertical, 8)
             .frame(minHeight: 50)
             .background(
-                GlassSurface(radius: 25, thin: true, glow: inputFocused)
+                // 有真实模糊打底，再压一层极淡冷白把背后的字隔开，外加 1px 高光边
+                GlassSurface(radius: 25, thin: false, glow: inputFocused,
+                             veil: 0.20, border: true)
                     .allowsHitTesting(false)
             )
         }
