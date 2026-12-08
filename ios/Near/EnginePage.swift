@@ -9,6 +9,7 @@ struct EnginePage: View {
     var toast: (String) -> Void
 
     @State private var busy = false
+    @State private var showEngineUI = false
 
     var body: some View {
         VStack(spacing: 18) {
@@ -24,6 +25,9 @@ struct EnginePage: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
+        .fullScreenCover(isPresented: $showEngineUI) {
+            EngineWebPage(engine: engine, close: { showEngineUI = false })
+        }
     }
 
     // MARK: 状态
@@ -170,6 +174,12 @@ struct EnginePage: View {
                     case .failure(let e): toast((e as? EngineFailure)?.message ?? e.localizedDescription)
                     }
                 }
+            }
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            // 引擎一起来就有自己的界面了 —— 这个按钮是当下唯一能真的用上它的入口
+            row("打开引擎界面", cta: "打开",
+                enabled: engine.phase == .running && engine.baseUrl != nil) {
+                showEngineUI = true
             }
         }
         .background(

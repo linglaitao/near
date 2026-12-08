@@ -39,6 +39,14 @@ struct ChatView: View {
     @ObservedObject var store: AppStore
     var openSettings: (String) -> Void
 
+    /// 引擎状态得盯着，起来了顶栏才长那颗入口
+    @ObservedObject private var engine = NearEngine.shared
+    @State private var showEngineUI = false
+
+    private var engineReady: Bool {
+        engine.phase == .running && engine.baseUrl != nil
+    }
+
     @State private var showPlus = false
     @State private var showModePanel = false
     @State private var showWorkspacePicker = false
@@ -113,6 +121,9 @@ struct ChatView: View {
         .fullScreenCover(isPresented: $showMap) {
             CyberMapView()
                 .environmentObject(store)
+        }
+        .fullScreenCover(isPresented: $showEngineUI) {
+            EngineWebPage(engine: engine, close: { showEngineUI = false })
         }
         .fileImporter(
             isPresented: $showFilePicker,
@@ -774,6 +785,23 @@ struct ChatView: View {
                     }
 
                 Spacer()
+
+                // 引擎起来了就在这里给个入口。以前引擎只能在「设置 → 引擎」里看状态，
+                // 起了也没处用 —— 那不就是空转
+                if engineReady {
+                    Button {
+                        Haptics.select()
+                        showEngineUI = true
+                    } label: {
+                        Image(systemName: "bolt.horizontal.circle.fill")
+                            .font(.system(.callout, weight: .semibold))
+                            .foregroundStyle(Palette.green)
+                            .glassCircle(30)
+                    }
+                    .buttonStyle(GlassPressStyle())
+                    .offset(y: 3)
+                    .accessibilityLabel("打开引擎界面")
+                }
 
                 // 攻击可视化：只开页面，不自动打。要打什么得在里面自己填目标
                 Button {
