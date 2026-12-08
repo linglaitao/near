@@ -112,22 +112,31 @@ workflows:
       - name: 拉 dsh-Go 源码
         script: |
           set -euo pipefail
-          rm -rf /tmp/dshgo /tmp/dshgo.tar.gz
-          curl -fL --retry 3 --retry-delay 3 -o /tmp/dshgo.tar.gz \
+          # 放构建目录，别放 /tmp —— macOS 上 /tmp 是符号链接，后面的脚本按真实路径
+          # 比对 argv[1] 会踩坑
+          SRC="$CM_BUILD_DIR/.dshgo-src"
+          rm -rf "$SRC" "$SRC.tar.gz"
+          curl -fL --retry 3 --retry-delay 3 -o "$SRC.tar.gz" \
             https://codeload.github.com/ccch1mneyyy/dsh-Go/tar.gz/refs/heads/main
-          ls -lh /tmp/dshgo.tar.gz
-          mkdir -p /tmp/dshgo
-          tar xzf /tmp/dshgo.tar.gz -C /tmp/dshgo
+          ls -lh "$SRC.tar.gz"
+          mkdir -p "$SRC"
+          tar xzf "$SRC.tar.gz" -C "$SRC"
           echo "---- 源码根 ----"
-          ls /tmp/dshgo
-          test -f /tmp/dshgo/dsh-Go-main/tooling/ios/prepare-engine.sh
+          ls "$SRC"
+          test -f "$SRC/dsh-Go-main/tooling/ios/prepare-engine.sh"
           echo "prepare-engine.sh 在"
 
       - name: 准备引擎（下 Node、组 runtime.zip）
         script: |
           set -euo pipefail
           export PATH="$(brew --prefix)/opt/python@3.12/bin:$PATH"
-          cd /tmp/dshgo/dsh-Go-main
+          # 中间目录必须落在真实路径上：/tmp 在 macOS 是符号链接，$HOME/Library/Caches
+          # 在云端也可能被改写。audit-imports.mjs 会用 resolve(argv[1]) 和
+          # fileURLToPath(import.meta.url) 比对，路径一被解析成真实路径就对不上，
+          # 它会静默返回 0、什么都不写，外面再读那个文件就是 Errno 2
+          export DSH_IOS_ENGINE_WORK="$CM_BUILD_DIR/.engine-work"
+          mkdir -p "$DSH_IOS_ENGINE_WORK"
+          cd "$CM_BUILD_DIR/.dshgo-src/dsh-Go-main"
           bash tooling/ios/prepare-engine.sh
           echo "---- Engine 产出 ----"
           ls -la app/ios/Engine
@@ -136,7 +145,7 @@ workflows:
       - name: 编三个 framework
         script: |
           set -euo pipefail
-          cd /tmp/dshgo/dsh-Go-main
+          cd "$CM_BUILD_DIR/.dshgo-src/dsh-Go-main"
           rm -rf /tmp/engine-out && mkdir -p /tmp/engine-out
           bash tooling/ios/build-engine-native.sh iphoneos /tmp/engine-out
           echo "---- framework ----"
