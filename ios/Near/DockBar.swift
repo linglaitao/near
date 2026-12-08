@@ -42,8 +42,14 @@ struct DockBar: View {
     }
 
     var body: some View {
-        // 容器统一在 RootView 那一层，这里不再套一层，免得嵌套容器把采样区切碎
-        content
+        if #available(iOS 26.0, *) {
+            // 底栏自己这几块玻璃互相要靠得上，缩在一个小容器里
+            GlassEffectContainer(spacing: 10) {
+                content
+            }
+        } else {
+            content
+        }
     }
 
     private var content: some View {

@@ -78,19 +78,36 @@ struct GlassSurface: View {
         Group {
             if #available(iOS 26.0, *) {
                 if let gid = glassID, let ns = glassNS {
-                    Color.clear
-                        .glassEffect(.regular.interactive(),
-                                     in: .rect(cornerRadius: radius))
+                    glassBase
                         .glassEffectID(gid, in: ns)
                 } else {
-                    Color.clear
-                        .glassEffect(.regular.interactive(),
-                                     in: .rect(cornerRadius: radius))
+                    glassBase
                 }
             } else {
                 fallback(shape: RoundedRectangle(cornerRadius: radius, style: .continuous))
             }
         }
+    }
+
+    /// iOS 26 的本体：系统玻璃 + 我们自己压的那层薄白和高光边
+    private var glassBase: some View {
+        Color.clear
+            .glassEffect(.regular.interactive(),
+                         in: .rect(cornerRadius: radius))
+            // 圆角形状单独拿出来给 overlay 用，别重复算
+            .overlay {
+                if veil > 0 {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Color(hex: 0xF4F8FD).opacity(veil))
+                }
+            }
+            .overlay {
+                if border {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(glow ? 0.95 : 0.62),
+                                      lineWidth: glow ? 1.6 : 1)
+                }
+            }
     }
 
     @ViewBuilder

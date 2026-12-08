@@ -25,16 +25,9 @@ struct RootView: View {
     }
 
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                // 顶层一个容器罩住全部：聊天页的输入条、底栏、状态胶囊才共享同一片采样区
-                GlassEffectContainer(spacing: 20) {
-                    rootContent
-                }
-            } else {
-                rootContent
-            }
-        }
+        // 别拿 GlassEffectContainer 罩整棵树：容器会把里面所有玻璃融成一层独立渲染，
+        // 采不到后面的内容，整页就白成一张纸了。各块玻璃各自独立，反而有层次。
+        rootContent
         .animation(.easeInOut(duration: 0.26), value: showSettings)
         .animation(.easeInOut(duration: 0.26), value: store.showSessions)
         .preferredColorScheme(.light)
