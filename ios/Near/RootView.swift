@@ -9,6 +9,7 @@ struct RootView: View {
 
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack {
@@ -29,7 +30,61 @@ struct RootView: View {
             store.toggleFaceMode()
             tab = .chat
         }
+        // 前后台要记着：只有真在后台才发通知，人在看着屏幕就别吵
+        .onChange(of: phase) { p in
+            AppVisibility.isForeground = (p == .active)
+        }
+        .onAppear { AppVisibility.isForeground = (phase == .active) }
+        // 深链与快捷指令都落在这儿：near://settings/model、near://new、near://engine
+        .onOpenURL { url in
+            handle(url)
+        }
+        // 从快捷指令进来时 App 可能刚起，信箱里的东西得接一下
+        .task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            drainBus()
+        }
         // 这里不能再 ignoresSafeArea：要让 TabView 自己算安全区，底栏位置才对
+    }
+
+    /// near://new              开新会话
+    /// near://engine           进引擎界面
+    /// near://settings/model   落到设置里某一页
+    private func handle(_ url: URL) {
+        guard url.scheme == "near" else { return }
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "new":
+            store.startNewSession()
+            tab = .chat
+        case "engine":
+            AppBus.shared.pendingOpenEngine = true
+            drainBus()
+        case "settings":
+            let key = url.pathComponents.dropFirst().first ?? "home"
+            store.settingsEntry[.more] = key
+            store.settingsNonce[.more, default: 0] += 1
+            tab = .more
+            store.showSessions = false
+        default:
+            tab = .chat
+        }
+    }
+
+    private func drainBus() {
+        let bus = AppBus.shared.drain()
+        if bus.newSession { store.startNewSession(); tab = .chat }
+        if let ask = bus.ask, !ask.isEmpty {
+            store.input = ask
+            store.send()
+            tab = .chat
+        }
+        if bus.openEngine { AppBus.shared.pendingOpenEngine = false; tab = .chat }
+        if let s = bus.settings {
+            store.settingsEntry[.more] = s
+            store.settingsNonce[.more, default: 0] += 1
+            tab = .more
+        }
     }
 
     private var tabs: some View {

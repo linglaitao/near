@@ -514,6 +514,18 @@ final class AppStore: ObservableObject {
         pump(.state(state))
         // 一轮说完就落盘。iOS 说杀就杀，等到退出再存等于没存
         persistSession()
+
+        // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
+        switch state {
+        case "success":
+            if let last = items.last, case .msg(let m) = last, m.role == .her {
+                Notifier.shared.reply(session: sessionName, preview: m.text)
+            }
+        case "fail":
+            Notifier.shared.failed("这轮没答完，进来看看")
+        default:
+            break
+        }
     }
 
     private func startTimer() {

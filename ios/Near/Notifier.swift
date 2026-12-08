@@ -1,0 +1,69 @@
+import Foundation
+import UserNotifications
+
+/// 本地通知。系统层九项里的第一项，之前完全是白的。
+///
+/// 用途就三个：她说完了、她没弄成、引擎起来了。
+/// 都只在 App 不在前台的时候发 —— 人在看着屏幕，弹通知是打扰。
+final class Notifier {
+
+    static let shared = Notifier()
+
+    private let center = UNUserNotificationCenter.current()
+    private var authorized = false
+    private init() {}
+
+    /// 启动时问一次。问过就不再问（系统一辈子只弹一次）
+    func requestAuthorization() {
+        center.getNotificationSettings { [weak self] s in
+            guard let self = self else { return }
+            if s.authorizationStatus == .notDetermined {
+                self.center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
+                    self.authorized = ok
+                }
+            } else {
+                self.authorized = (s.authorizationStatus == .authorized
+                                   || s.authorizationStatus == .provisional)
+            }
+        }
+    }
+
+    /// 走一遍：没权限就拉倒，别在这儿弹窗求人
+    func post(title: String, body: String, id: String = UUID().uuidString) {
+        guard authorized else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: id,
+                                        content: content,
+                                        trigger: nil)   // nil = 立刻
+        center.add(req, withCompletionHandler: nil)
+    }
+
+    /// 她说完了。只有在后台才推，前台有界面看
+    func reply(session: String, preview: String) {
+        guard !AppVisibility.isForeground else { return }
+        let t = preview.replacingOccurrences(of: "\n", with: " ")
+        post(title: session.isEmpty ? "在呢" : session,
+             body: String(t.prefix(80)),
+             id: "near.reply.\(session)")
+    }
+
+    func failed(_ why: String) {
+        guard !AppVisibility.isForeground else { return }
+        post(title: "这轮没弄成", body: String(why.prefix(120)), id: "near.fail")
+    }
+
+    /// 引擎起来了。这个只在值得说的时候说 —— 自动启的那次不吵人
+    func engineReady(version: String) {
+        guard !AppVisibility.isForeground else { return }
+        post(title: "引擎起来了", body: "版本 \(version)，点进去就能用。", id: "near.engine")
+    }
+}
+
+/// 记一下 App 在不在前台。scenePhase 是 SwiftUI 的，这里是给单例用的
+enum AppVisibility {
+    /// 默认当后台：只有 RootView 明确报告 active 才改
+    static var isForeground = true
+}

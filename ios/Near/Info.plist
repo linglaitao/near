@@ -6,6 +6,17 @@
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
 	<string>在呢</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.near.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>near</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
