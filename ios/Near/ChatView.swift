@@ -177,7 +177,8 @@ struct ChatView: View {
             .background(
                 shape.fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
             )
-            .clipShape(shape)
+            // 用 mask 而不是 clipShape：mask 连底层 UIView 一起裁，不会漏出方块
+            .mask(shape)
             .overlay(
                 shape.stroke(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
                              lineWidth: isFace ? 2.5 : 0)

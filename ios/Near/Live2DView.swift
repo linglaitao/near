@@ -34,6 +34,7 @@ struct Live2DView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.isOpaque = false
         web.backgroundColor = .clear
+        web.layer.backgroundColor = UIColor.clear.cgColor
         web.scrollView.backgroundColor = .clear
         if #available(iOS 15.0, *) {
             // 这层默认是白的，圆脸裁剪时会在边上露出一个方块
