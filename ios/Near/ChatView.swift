@@ -100,7 +100,8 @@ struct ChatView: View {
             let h = shown ? max(0, frame.height) : 0
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
-            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
+            // 键盘那条曲线是私有的（curveRaw = 7），AnimationCurve 认不出来。以前落到 easeInOut，收放总比键盘慢半拍，用 easeOut 最接近
+            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeOut
             withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
                 kbHeight = h > 40 ? h : 0
             }
