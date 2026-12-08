@@ -576,10 +576,17 @@ struct ChatView: View {
             }
 
             if let line = statusLine {
+                // 悬浮的那颗小胶囊，跟底栏一样是玻璃，独立浮在内容上
                 Text(line)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(Palette.dimFaint)
+                    .font(.system(size: 12))
+                    .foregroundColor(Palette.inkSoft)
                     .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7.5)
+                    .background(
+                        GlassSurface(radius: 17, thin: false, veil: 0.22, border: true)
+                            .allowsHitTesting(false)
+                    )
                     .transition(.opacity)
             }
 
