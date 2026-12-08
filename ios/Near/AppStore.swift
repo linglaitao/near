@@ -111,13 +111,26 @@ final class AppStore: ObservableObject {
 
         guard let first = parts.first else { return false }
 
+        // 口语化的词，直接给指令用
+        let moodAlias: [String: String] = [
+            "害羞": "shy", "脸红": "shy", "害臊": "shy",
+            "开心": "happy", "高兴": "happy", "笑": "happy",
+            "生气": "annoyed", "烦": "annoyed", "凶": "annoyed",
+            "难过": "sad", "伤心": "sad", "哭": "sad",
+            "困": "sleepy", "睡": "sleepy", "睡着": "sleepy",
+            "惊讶": "surprised", "吃惊": "surprised",
+            "想": "thinking", "思考": "thinking",
+            "喜欢": "love", "爱": "love",
+            "正常": "neutral", "默认": "neutral"
+        ]
+
         if parts.count == 1 {
-            if first == "动作列表" || first == "列出动作" || first == "motionlist" {
+            if first == "动作" || first == "动作列表" || first == "列出动作" || first == "motionlist" {
                 say(motions.isEmpty ? "还没读到动作，等她加载完再说" :
                         "动作：\(motions.joined(separator: "、"))")
                 return true
             }
-            if first == "表情列表" || first == "列出表情" || first == "exprlist" {
+            if first == "表情" || first == "表情列表" || first == "列出表情" || first == "exprlist" {
                 say(expressions.isEmpty ? "还没读到表情，等她加载完再说" :
                         "表情：\(expressions.joined(separator: "、"))")
                 return true
@@ -127,9 +140,14 @@ final class AppStore: ObservableObject {
                 say("做了：\(first)")
                 return true
             }
-            if expressions.contains(first) {
-                pump(.expression(first))
-                say("表情：\(first)")
+            if let hit = expressions.first(where: { $0 == first || $0.contains(first) }) {
+                pump(.expression(hit))
+                say("表情：\(hit)")
+                return true
+            }
+            if let tag = moodAlias[first] {
+                pump(.emotion(tag))
+                say("\(first) → \(tag)")
                 return true
             }
             return false

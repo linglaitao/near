@@ -260,7 +260,7 @@ struct ChatView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
-                    .padding(.bottom, 216 + Screen.bottom)
+                    .padding(.bottom, 240 + Screen.bottom)
                 }
             }
             .coordinateSpace(name: "msgScroll")
