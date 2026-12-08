@@ -187,6 +187,19 @@
     var n = 0;
     var t = setInterval(function () { fit(); if (++n > 8) clearInterval(t); }, 220);
     window.addEventListener("resize", fit);
+    // WKWebView 里 window.resize 不一定触发（尤其 SwiftUI 改尺寸走弹簧动画那阵），
+    // 之前就出过角色缩成指甲盖那么大的情况：fit 在高度还是 0 的时候算了一次，之后再没重算。
+    // 用 ResizeObserver 直接盯画布容器，尺寸一变就重新取景。
+    if (window.ResizeObserver) {
+      var pending = 0;
+      new ResizeObserver(function () {
+        if (pending) return;
+        pending = requestAnimationFrame(function () {
+          pending = 0;
+          fit();
+        });
+      }).observe(stageEl);
+    }
 
     startLoop();
     setState("idle");
