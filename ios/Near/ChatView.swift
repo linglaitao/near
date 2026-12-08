@@ -200,15 +200,24 @@ struct ChatView: View {
     private var pageContent: some View {
         ZStack(alignment: .top) {
             AppBackground()
+                .zIndex(0)
 
-            // 消息在下，角色在上：字从她身后穿过去，她本人那块也才收得到触摸
+            // 她的层序跟着形态走：
+            //   全身形态 —— 她是铺满整屏的背景板，字必须压在她前面，
+            //               不然整段整段被她的头发和裙子吃掉（截图里就是这样）
+            //   圆脸形态 —— 她是右上那颗小圆，本来就该浮在内容上面
+            //
+            // 用 zIndex 而不是把视图挪进挪出：换分支 SwiftUI 会把 Live2DView
+            // 销毁重建，WebView 一重载模型就白闪一下
+            characterLayer
+                .zIndex(store.faceMode ? 2 : 0)
+
             messageLayer
+                .zIndex(1)
 
             if store.isEmptySession {
-                emptyHero
+                emptyHero.zIndex(1)
             }
-
-            characterLayer
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
             // 用户只会以为「就是这样设计的」。characterError 这个字段一直没人读
@@ -240,11 +249,14 @@ struct ChatView: View {
                 .padding(.horizontal, 44)
                 .padding(.top, Screen.top + 150)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .zIndex(3)
             }
 
             topBar
+                .zIndex(10)
 
             composer
+                .zIndex(10)
 
             Group {
                 if showPlus {
@@ -257,6 +269,7 @@ struct ChatView: View {
                     workspacePicker
                 }
             }
+            .zIndex(20)
         }
     }
 

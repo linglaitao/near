@@ -417,6 +417,8 @@
     var glanceTX = 0, glanceTY = 0, glanceUntil = 0, nextGlance = performance.now() + 3000;
     var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
     var lastZ = 0;
+    /// 物理跑完之后要补写的那批参数（物理把它们当输出覆盖了）
+    var physEcho = null;
 
     // 参数这一层必须写在物理之前。
     // 引擎一帧的顺序是：动作 → 存参数 → 表情 → 眨眼 → 物理 → Pose → beforeModelUpdate
@@ -461,14 +463,30 @@
       lastZ = gazeX * -3 + Math.sin(t * fr.z + ph.z) * 1.0 + pose.headX * 0.2;
       // 待机微动的幅度以前只有 1~2 度，肉眼等于没动，看着就死板。
       // 放到 5~7 度，配上物理演算的头发裙摆，人才活过来
-      setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 6 + nz * 3 + pose.headX);
-      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 5 + nz * 3.5 + nod + pose.headY + (ch.lookUp || 0));
-      setP("ParamAngleZ", lastZ * 1.8);
-      setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 4 + pose.bodyX);
-      setP("ParamBodyAngleY", -gazeY * 3.2 + Math.sin(t * fr.body * 0.6) * 2 + (ch.bodyLean || 0));
-      setP("ParamBodyAngleZ", Math.sin(t * fr.body * 0.7 + ph.z) * 2.4);
-      setP("HipAngleX", gazeX * 4.0);
-      setP("HipAngleZ", -gazeX * 1.8);
+      var ax = gazeX * 26 + Math.sin(t * fr.x + ph.x) * 6 + nz * 3 + pose.headX;
+      var ay = -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 5 + nz * 3.5 + nod + pose.headY + (ch.lookUp || 0);
+      var az = lastZ * 1.8;
+      var bx = gazeX * 9 + Math.sin(t * fr.body + ph.body) * 4 + pose.bodyX;
+      var by = -gazeY * 3.2 + Math.sin(t * fr.body * 0.6) * 2 + (ch.bodyLean || 0);
+      var bz = Math.sin(t * fr.body * 0.7 + ph.z) * 2.4;
+      var hx = gazeX * 4.0;
+      var hz = -gazeX * 1.8;
+
+      setP("ParamAngleX", ax);
+      setP("ParamAngleY", ay);
+      setP("ParamAngleZ", az);
+      setP("ParamBodyAngleX", bx);
+      setP("ParamBodyAngleY", by);
+      setP("ParamBodyAngleZ", bz);
+      setP("HipAngleX", hx);
+      setP("HipAngleZ", hz);
+
+      // 大鱼的 physics3.json 里，ParamAngleX/Y/Z 和 HipAngleX 既在 Input 也在 Output：
+      // 物理会把它们当输出重新写一遍，我在这儿设的值等于白设 —— 结果就是
+      // 头一点不动、只有眼球跟手（眼球不在物理输出里）。
+      // 所以把这一批记下来，物理跑完在 beforeModelUpdate 里再写一次：
+      // 头发用的是物理刚算出的值，模型算的是我写的值，两边都齐
+      physEcho = { ax: ax, ay: ay, az: az, bx: bx, by: by, bz: bz, hx: hx, hz: hz };
       setP("ParamEyeBallX", gazeX * 0.95);
       setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
       setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath * 1.25);
@@ -511,6 +529,19 @@
     function tick() {
       if (!model || !core) return;
       var now = performance.now();
+
+      // 物理刚才把 ParamAngle* / HipAngle* 覆盖掉了（这两个模型把它们声明成输出），
+      // 在这里补回去，模型这一帧才算真的转头
+      if (physEcho) {
+        setP("ParamAngleX", physEcho.ax);
+        setP("ParamAngleY", physEcho.ay);
+        setP("ParamAngleZ", physEcho.az);
+        setP("ParamBodyAngleX", physEcho.bx);
+        setP("ParamBodyAngleY", physEcho.by);
+        setP("ParamBodyAngleZ", physEcho.bz);
+        setP("HipAngleX", physEcho.hx);
+        setP("HipAngleZ", physEcho.hz);
+      }
 
       if (hiddenParts.length) applyHiddenParts();
 

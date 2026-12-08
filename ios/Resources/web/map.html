@@ -8,7 +8,7 @@
   html,body{margin:0;height:100%;background:#04060c;overflow:hidden;
     font-family:-apple-system,"PingFang SC",system-ui,sans-serif;
     -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;}
-  canvas{display:block;cursor:grab}
+  canvas{display:block;cursor:grab;touch-action:none}
   canvas:active{cursor:grabbing}
 
   .hud{position:fixed;pointer-events:none;color:#7ee7ff;
@@ -713,22 +713,68 @@
     if (se) se.textContent = String(total);
   }
 
+  // 手势：单指拖动转球、双指捏合缩放。
+  // 以前只有 pointermove + wheel —— 手机上根本没有 wheel 事件，
+  // 所以「放大」这个功能在 iPhone 上从来就是死的；拖动方向也跟手反着来
+  var pointers = new Map();
+  var pinchStart = 0, zoomAtPinch = 1;
+
+  function pinchDist() {
+    var p = Array.from(pointers.values());
+    if (p.length < 2) return 0;
+    var dx = p[0].x - p[1].x, dy = p[0].y - p[1].y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
   cv.addEventListener('pointerdown', function (e) {
-    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+    if (pointers.size === 1) {
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    } else if (pointers.size === 2) {
+      dragging = false;
+      pinchStart = pinchDist();
+      zoomAtPinch = zoom;
+    }
   });
+
   cv.addEventListener('pointermove', function (e) {
+    if (pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pointers.size >= 2) {
+      var d = pinchDist();
+      if (pinchStart > 0 && d > 0) {
+        zoom = Math.max(0.55, Math.min(2.6, zoomAtPinch * (d / pinchStart)));
+      }
+      return;
+    }
+
     if (!dragging) return;
-    rotY += (e.clientX - lastX) * 0.006;
-    rotX += (e.clientY - lastY) * 0.004;
+    // 取负号：手指往右推，球要跟着往右滚（之前是反的，推右边球往左跑）
+    rotY -= (e.clientX - lastX) * 0.006;
+    rotX -= (e.clientY - lastY) * 0.004;
     rotX = Math.max(-1.2, Math.min(1.2, rotX));
     lastX = e.clientX; lastY = e.clientY;
   });
-  cv.addEventListener('pointerup', function () { dragging = false; });
-  cv.addEventListener('pointercancel', function () { dragging = false; });
+
+  function endPointer(e) {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchStart = 0;
+    dragging = (pointers.size === 1);
+    if (dragging) {
+      var p = Array.from(pointers.values())[0];
+      lastX = p.x; lastY = p.y;
+    }
+  }
+  cv.addEventListener('pointerup', endPointer);
+  cv.addEventListener('pointercancel', endPointer);
+
+  // 桌面浏览器那条路照旧留着
   cv.addEventListener('wheel', function (e) {
     e.preventDefault();
-    zoom = Math.max(0.55, Math.min(2.1, zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+    zoom = Math.max(0.55, Math.min(2.6, zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
   }, { passive: false });
 
   // ================= 设置面板（手机上没键盘，切换全靠点） =================
