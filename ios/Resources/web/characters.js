@@ -40,8 +40,7 @@ window.CHARACTERS = {
     // 圆脸取景：小鱼这一点特别要紧，她的模型里画板/桌子占了大半高度，
     // 人是低着头的，取景偏下就只剩头顶和桌角，压根看不见脸
     face: { center: 0.13, zoom: 4.6 },
-    // 她本来低着头画画，抬起来一点才看得见脸
-    lookUp: 16,
+    lookUp: 0,
     hideParts: [],
     ready: true
   }
