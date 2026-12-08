@@ -129,6 +129,12 @@ struct SettingsView: View {
             if current == "character" {
                 // 这一页自己管滚动：预览钉在顶上不跟着走
                 CharacterSettingsPage(store: store, push: push, toast: showToast)
+            } else if current == "engine" {
+                // 引擎这页要实时状态，走不了 SettingsData 那套静态行
+                ScrollView(.vertical, showsIndicators: false) {
+                    EnginePage(push: push, toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))
@@ -184,7 +190,7 @@ struct SettingsView: View {
                         .foregroundColor(Palette.dim)
                     HStack(spacing: 6) {
                         Circle().fill(Palette.green).frame(width: 6, height: 6)
-                        Text(ov.engine)
+                        Text(ov.go == "engine" ? engineSummary : ov.engine)
                             .font(.system(size: 12.5))
                             .foregroundColor(Color(hex: 0x4E9A72))
                     }
@@ -201,6 +207,14 @@ struct SettingsView: View {
             .background(GlassSurface(radius: 24, strength: 1.0))
         }
         .buttonStyle(.plain)
+    }
+
+    /// 首页那张卡上的引擎一行：以前写死「本机 · 运行中」，现在照实说
+    private var engineSummary: String {
+        let e = NearEngine.shared
+        var s = "本机 · " + e.phase.label
+        if let v = e.installedVersion, !v.isEmpty { s += " · " + v }
+        return s
     }
 
     private func heroCard(_ hero: HeroCard) -> some View {

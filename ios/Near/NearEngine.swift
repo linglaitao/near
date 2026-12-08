@@ -10,7 +10,7 @@ import Darwin
 ///   3. 轮询 dsh_host_state，等它报 running，把 baseUrl / token 拿出去
 ///
 /// 引擎起来之后会自己开一个 HTTP 服务，对话、插件、工具全走那个口。
-final class NearEngine {
+final class NearEngine: ObservableObject {
 
     static let shared = NearEngine()
 
@@ -23,18 +23,31 @@ final class NearEngine {
         case running
         case stopping
         case error
+
+        var label: String {
+            switch self {
+            case .idle: return "没动"
+            case .notInstalled: return "没装"
+            case .installing: return "正在解压"
+            case .installed: return "装好了"
+            case .starting: return "正在启动"
+            case .running: return "跑着"
+            case .stopping: return "正在停"
+            case .error: return "出错了"
+            }
+        }
     }
 
-    // MARK: - 对外状态
+    // MARK: - 对外状态（全部 @Published，界面直接吃）
 
-    private(set) var phase: Phase = .idle
-    private(set) var baseUrl: String?
-    private(set) var token: String?
-    private(set) var lastError: String?
-    private(set) var installedVersion: String?
-    private(set) var nodeVersion: String?
-    private(set) var installProgress: Double = 0
-    private(set) var installNote: String = ""
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var baseUrl: String?
+    @Published private(set) var token: String?
+    @Published private(set) var lastError: String?
+    @Published private(set) var installedVersion: String?
+    @Published private(set) var nodeVersion: String?
+    @Published private(set) var installProgress: Double = 0
+    @Published private(set) var installNote: String = ""
 
     var onChange: (() -> Void)?
 
@@ -101,14 +114,18 @@ final class NearEngine {
                 self.setPhase(.installing)
                 let inst = RuntimeInstaller(base: self.engineBase)
                 self.installer = inst
+                self.onMain { self.installProgress = 0; self.installNote = "读清单" }
                 try inst.install(arc) { step, done, total in
                     let p = total == 0 ? 1 : Double(done) / Double(total)
-                    self.installProgress = p
-                    self.installNote = step
-                    self.notify()
+                    self.onMain {
+                        self.installProgress = p
+                        self.installNote = step
+                    }
                 }
-                self.installedVersion = arc.manifest.runtimeVersion
-                self.nodeVersion = arc.manifest.nodeVersion
+                self.onMain {
+                    self.installedVersion = arc.manifest.runtimeVersion
+                    self.nodeVersion = arc.manifest.nodeVersion
+                }
                 self.setPhase(.installed)
                 DispatchQueue.main.async { completion(.success(())) }
             } catch {
@@ -142,19 +159,25 @@ final class NearEngine {
                     let arc = try self.loadArchive()
                     self.setPhase(.installing)
                     try inst.install(arc) { step, done, total in
-                        self.installProgress = total == 0 ? 1 : Double(done) / Double(total)
-                        self.installNote = step
-                        self.notify()
+                        let p = total == 0 ? 1 : Double(done) / Double(total)
+                        self.onMain {
+                            self.installProgress = p
+                            self.installNote = step
+                        }
                     }
-                    self.installedVersion = arc.manifest.runtimeVersion
-                    self.nodeVersion = arc.manifest.nodeVersion
+                    self.onMain {
+                        self.installedVersion = arc.manifest.runtimeVersion
+                        self.nodeVersion = arc.manifest.nodeVersion
+                    }
                 }
 
                 guard let installed = try inst.installed() else {
                     throw EngineFailure("ios_install_required", "运行时没装全，请重试。")
                 }
-                self.installedVersion = installed.runtimeVersion
-                self.nodeVersion = installed.nodeVersion
+                self.onMain {
+                    self.installedVersion = installed.runtimeVersion
+                    self.nodeVersion = installed.nodeVersion
+                }
 
                 self.setPhase(.starting)
                 self.requestedStop = false
@@ -195,8 +218,10 @@ final class NearEngine {
             self.setPhase(.stopping)
             self.native?.stop()
             self.stopPolling()
-            self.baseUrl = nil
-            self.token = nil
+            self.onMain {
+                self.baseUrl = nil
+                self.token = nil
+            }
             self.setPhase(.installed)
         }
     }
@@ -227,40 +252,58 @@ final class NearEngine {
             let tk = st["token"] as? String
             let err = st["errorMessage"] as? String
 
-            self.baseUrl = (url?.isEmpty == false) ? url : nil
-            self.token = (tk?.isEmpty == false) ? tk : nil
-            if let e = err, !e.isEmpty { self.lastError = e }
+            let u = (url?.isEmpty == false) ? url : nil
+            let t = (tk?.isEmpty == false) ? tk : nil
+            let e = (err?.isEmpty == false) ? err : nil
 
             switch raw {
             case "running":
+                self.onMain {
+                    self.baseUrl = u
+                    self.token = t
+                    if let e = e { self.lastError = e }
+                }
                 self.setPhase(.running)
                 self.stopPolling()
             case "error", "exited":
-                self.lastError = (err?.isEmpty == false ? err : nil) ?? "引擎退出了"
+                self.onMain {
+                    self.lastError = e ?? "引擎退出了"
+                    self.baseUrl = nil
+                    self.token = nil
+                }
                 self.setPhase(.error)
                 self.stopPolling()
             default:
-                break
+                if u != nil || t != nil {
+                    self.onMain { self.baseUrl = u; self.token = t }
+                }
             }
         }
     }
 
     // MARK: - 状态变更
 
+    /// @Published 只能在主线程赋值，后台一改就崩
+    private func onMain(_ block: @escaping () -> Void) {
+        if Thread.isMainThread { block() }
+        else { DispatchQueue.main.async(execute: block) }
+    }
+
     private func setPhase(_ p: Phase) {
-        phase = p
-        notify()
+        onMain {
+            self.phase = p
+            self.onChange?()
+        }
     }
 
     private func fail(_ e: Error) {
-        lastError = (e as? EngineFailure)?.message ?? e.localizedDescription
+        let msg = (e as? EngineFailure)?.message ?? e.localizedDescription
+        onMain { self.lastError = msg }
         setPhase(.error)
     }
 
     private func notify() {
-        DispatchQueue.main.async { [weak self] in
-            self?.onChange?()
-        }
+        onMain { self.onChange?() }
     }
 
     /// 引擎给的 HTTP 头，比如 ["Authorization": "Bearer xxx"]
