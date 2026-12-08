@@ -542,45 +542,24 @@ struct ChatView: View {
 
                 Spacer()
 
-                HStack(spacing: 8) {
-                    // 形态键挪到这儿了：底栏交给系统以后，那边加不进单独的圆
-                    Button {
-                        store.toggleFaceMode()
-                    } label: {
-                        ZStack {
-                            GlassSurface(radius: 15, strength: 0.8)
-                                .frame(width: 30, height: 30)
-                                .allowsHitTesting(false)
-                            Image(systemName: store.faceMode
-                                    ? "arrow.down.right.and.arrow.up.left"
-                                    : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundColor(store.faceMode ? Color(hex: 0x111418)
-                                                                : Color(hex: 0x6E7885))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .offset(y: 3)
-
-                    Button {
-                        openSettings("home")
-                    } label: {
-                        ZStack {
-                            GlassSurface(radius: 15, strength: 0.8)
-                                .frame(width: 30, height: 30)
-                                .allowsHitTesting(false)
-                            HStack(spacing: 2.5) {
-                                ForEach(0..<3, id: \.self) { _ in
-                                    Circle()
-                                        .fill(Color(hex: 0x9AA3AE))
-                                        .frame(width: 3, height: 3)
-                                }
+                Button {
+                    openSettings("home")
+                } label: {
+                    ZStack {
+                        GlassSurface(radius: 15, strength: 0.8)
+                            .frame(width: 30, height: 30)
+                            .allowsHitTesting(false)
+                        HStack(spacing: 2.5) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Circle()
+                                    .fill(Color(hex: 0x9AA3AE))
+                                    .frame(width: 3, height: 3)
                             }
                         }
                     }
-                    .buttonStyle(.plain)
-                    .offset(y: 3)
                 }
+                .buttonStyle(.plain)
+                .offset(y: 3)
             }
             .padding(.horizontal, 18)
         }

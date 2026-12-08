@@ -52,16 +52,6 @@ struct RootView: View {
                     Tab("设置", systemImage: "gearshape", value: AppTab.more) {
                         SettingsView(store: store, entry: "home", close: { tab = .chat })
                     }
-                    Tab(value: AppTab.her, role: .search) {
-                        // 它不是一个页面，点一下就切形态然后立刻退回会话
-                        Color.clear
-                            .onAppear {
-                                store.toggleFaceMode()
-                                tab = .chat
-                            }
-                    } label: {
-                        Label("形态", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
                 }
             } else {
                 TabView(selection: $tab) {
