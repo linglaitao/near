@@ -51,7 +51,8 @@ struct RootView: View {
                 openSettings: openSettings
             )
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, 8 + Screen.bottom)
+            // 贴着底下走，只留一点点让 home indicator 不打架
+            .padding(.bottom, 6 + Screen.bottom * 0.3)
             .opacity(dockVisible ? (store.chromeHidden ? 0 : 1) : 0)
             .offset(y: dockVisible ? (store.chromeHidden ? 110 : 0) : 40)
             .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)

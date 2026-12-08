@@ -55,7 +55,7 @@ struct ChatView: View {
     private var composerBottom: CGFloat {
         kbHeight > 0
             ? kbHeight + 10
-            : 8 + Metrics.dockH + 14 + Screen.bottom
+            : 6 + Metrics.dockH + 14 + Screen.bottom * 0.3
     }
 
     var body: some View {
