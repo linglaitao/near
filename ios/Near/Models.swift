@@ -141,6 +141,8 @@ struct Session: Identifiable, Equatable {
     var sid: String = ""
     var name: String
     var time: String
+    /// 排序要真时间，只有格式化的字符串排不出来
+    var updatedAt: Date = .distantPast
     var pinned: Bool = false
     var preview: String = ""
 

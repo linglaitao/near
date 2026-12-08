@@ -8,13 +8,42 @@ struct SessionsView: View {
 
     @State private var showMenu = false
     @State private var showNew = false
-    @State private var sortBy = 1
+    /// 0 = 按时间，1 = 按名称
+    @State private var sortBy = 0
+    @State private var search = ""
     @State private var pickedWS = "默认工作区"
     @State private var pickedMode = "无限制模式"
     @State private var newModel = "flash"
     @State private var wsExpanded = false
     @State private var modeExpanded = false
+    /// 列表先只露前几条，剩下的靠这个开关展开
     @State private var showAll = false
+
+    private static let collapsedCount = 8
+
+    /// 搜过的、排过序的列表。以前 sortBy 只在菜单里改，列表压根没动过
+    private var visibleSessions: [Session] {
+        var out = store.sessions
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            out = out.filter {
+                $0.name.lowercased().contains(q) || $0.preview.lowercased().contains(q)
+            }
+        }
+        out.sort { a, b in
+            // 置顶永远压在最上面，跟排序方式无关
+            if a.pinned != b.pinned { return a.pinned }
+            if sortBy == 1 { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
+            return a.updatedAt > b.updatedAt
+        }
+        return out
+    }
+
+    private var shownSessions: [Session] {
+        let all = visibleSessions
+        if showAll || all.count <= Self.collapsedCount { return all }
+        return Array(all.prefix(Self.collapsedCount))
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -49,7 +78,7 @@ struct SessionsView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(.callout, weight: .medium))
                         .foregroundStyle(Palette.dotGray)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle())
@@ -64,7 +93,7 @@ struct SessionsView: View {
                         Image(systemName: Icon.filter)
                             .font(.system(.callout, weight: .medium))
                             .foregroundStyle(Palette.inkSoft)
-                            .frame(width: 38, height: 34)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPressStyle())
@@ -75,7 +104,7 @@ struct SessionsView: View {
                         Image(systemName: Icon.newChat)
                             .font(.system(.callout, weight: .medium))
                             .foregroundStyle(Palette.inkSoft)
-                            .frame(width: 38, height: 34)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPressStyle())
@@ -96,26 +125,25 @@ struct SessionsView: View {
                     Image(systemName: "folder")
                         .font(.system(.callout))
                         .foregroundStyle(Palette.iconGray)
-                    Text("默认工作区")
+                    Text(store.currentWorkspace)
                         .font(.system(.callout))
                         .foregroundStyle(Palette.inkSoft)
-                    Image(systemName: "chevron.down")
-                        .font(.system(.caption2, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xC2C8D1))
                     Spacer()
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-                if store.sessions.isEmpty {
-                    Text("还没有会话，点右上角那个笔新建一个")
+                searchBar
+
+                if visibleSessions.isEmpty {
+                    Text(search.isEmpty ? "还没有会话，点右上角那个笔新建一个" : "没有匹配的会话")
                         .font(.system(.subheadline))
                         .foregroundStyle(Palette.faint)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
                 } else {
-                    ForEach(store.sessions) { s in
+                    ForEach(shownSessions) { s in
                         Button {
                             store.selectSession(s)
                             store.showSessions = false
@@ -137,7 +165,7 @@ struct SessionsView: View {
                                 if s.pinned {
                                     Image(systemName: Icon.pin)
                                         .font(.system(.caption2))
-                                        .foregroundStyle(Palette.faint)
+                                        .foregroundStyle(Palette.blue.opacity(0.7))
                                 }
                                 Text(s.time)
                                     .font(.system(.footnote))
@@ -146,10 +174,17 @@ struct SessionsView: View {
                             }
                             .padding(.horizontal, 22)
                             .padding(.vertical, 13)
+                            .frame(minHeight: 56)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPressStyle())
                         .contextMenu {
+                            Button {
+                                store.togglePin(s)
+                            } label: {
+                                Label(s.pinned ? "取消置顶" : "置顶",
+                                      systemImage: s.pinned ? "pin.slash" : "pin")
+                            }
                             Button(role: .destructive) {
                                 store.deleteSession(s)
                             } label: {
@@ -158,20 +193,66 @@ struct SessionsView: View {
                         }
                     }
 
-                    Button {
-                        showAll = true
-                    } label: {
-                        Text(showAll ? "已经到底了" : "展开其余会话")
-                            .font(.system(.callout))
-                            .foregroundStyle(Palette.dim)
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 16)
+                    if visibleSessions.count > Self.collapsedCount {
+                        Button {
+                            Haptics.select()
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                showAll.toggle()
+                            }
+                        } label: {
+                            Text(showAll ? "收起" : "展开其余 \(visibleSessions.count - Self.collapsedCount) 个")
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.dim)
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 16)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowPressStyle())
                     }
-                    .buttonStyle(RowPressStyle())
                 }
             }
             .padding(.bottom, 190 + Screen.bottom)
         }
+    }
+
+    /// 会话多了光靠翻找不着，给个搜索框。搜名字和预览都算
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(.footnote, weight: .medium))
+                .foregroundStyle(Palette.placeholder)
+
+            TextField("搜会话", text: $search)
+                .font(.system(.callout))
+                .foregroundStyle(Palette.ink)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+
+            if !search.isEmpty {
+                Button {
+                    Haptics.select()
+                    search = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(.footnote))
+                        .foregroundStyle(Palette.faint)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle())
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, search.isEmpty ? 12 : 4)
+        .frame(height: 38)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Palette.cardSoft.opacity(0.9))
+        )
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
     }
 
     private var menu: some View {
@@ -181,7 +262,7 @@ struct SessionsView: View {
                 Spacer()
                 VStack(spacing: 0) {
                     menuItem(icon: "clock", title: "按时间", checked: sortBy == 0) { sortBy = 0 }
-                    menuItem(icon: "folder", title: "按工作区", checked: sortBy == 1) { sortBy = 1 }
+                    menuItem(icon: "textformat", title: "按名称", checked: sortBy == 1) { sortBy = 1 }
 
                     Rectangle()
                         .fill(Palette.hairline.opacity(0.18))
@@ -352,8 +433,10 @@ struct SessionsView: View {
         }
     }
 
+    /// 面板里的卡片属于内容层，按规矩不上玻璃（玻璃只贴浮在内容上的控件）
     private var cardBG: some View {
-        GlassSurface(radius: 18, strength: 0.7)
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(.regularMaterial)
     }
 
     private func modelRow(_ title: String, sub: String, id: String) -> some View {
@@ -419,7 +502,7 @@ struct SessionsView: View {
                         .foregroundStyle(Palette.blue)
                 }
                 Text(name)
-                    .font(.system(size: 15, weight: on ? .medium : .regular))
+                    .font(.system(.subheadline, weight: on ? .medium : .regular))
                     .foregroundStyle(on ? Palette.blue : Palette.inkSoft)
                 Spacer()
             }

@@ -63,13 +63,15 @@ enum SettingsData {
 
     static let homePage = SettingPage(
         title: "设置",
-        overview: OverviewCard(name: "在呢", balance: "¥6.18",
-                               engine: "本机 · 运行中 · v0.1.0", go: "engine"),
+        // 名字和余额以前写的是「在呢 / ¥6.18」，两个都是编的。
+        // 卡上的引擎那一行由 SettingsView 实时覆盖，这里只留兜底
+        overview: OverviewCard(name: "near", balance: "本机引擎 · 不记账",
+                               engine: "本机 · 未启动", go: "engine"),
         groups: [
             SettingGroup(title: "AI", rows: [
-                SettingRow(label: "模型", kind: .sub(go: "model"), value: "DeepSeek V4 · 高"),
-                SettingRow(label: "权限", kind: .sub(go: "perm"), value: "完全访问"),
-                SettingRow(label: "记忆", kind: .sub(go: "memory"), value: "已开 · 23 条")
+                SettingRow(label: "模型", kind: .sub(go: "model"), value: "未接入"),
+                SettingRow(label: "权限", kind: .sub(go: "perm"), value: "未接入"),
+                SettingRow(label: "记忆", kind: .sub(go: "memory"), value: "未接入")
             ]),
             SettingGroup(title: "能力", rows: [
                 SettingRow(label: "插件", kind: .sub(go: "plugins"), value: "0 个"),
@@ -111,8 +113,8 @@ enum SettingsData {
                                                           pick: 3), value: "高")
         ]),
         SettingGroup(title: "账号", rows: [
-            SettingRow(label: "余额", kind: .readonly(value: "¥6.18"), value: "¥6.18"),
-            SettingRow(label: "用量明细", kind: .sub(go: "usage"), value: "近 7 天"),
+            SettingRow(label: "余额", kind: .readonly(value: "本机引擎不记账"), value: "本机引擎不记账"),
+            SettingRow(label: "用量明细", kind: .sub(go: "usage"), value: "未接入"),
             SettingRow(label: "接口地址", kind: .action(cta: "设置", go: nil), value: ""),
             SettingRow(label: "更换 Key", kind: .action(cta: "更换", go: nil), value: "")
         ])
@@ -120,16 +122,16 @@ enum SettingsData {
 
     static let channelsPage = SettingPage(title: "渠道", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "DeepSeek 官方", kind: .sub(go: "channelDetail"), value: "4 个模型")
+            SettingRow(label: "DeepSeek 官方", kind: .sub(go: "channelDetail"), value: "未接入")
         ])
     ])
 
     static let channelDetailPage = SettingPage(title: "DeepSeek 官方", groups: [
         SettingGroup(rows: [
             SettingRow(label: "协议", kind: .readonly(value: "openai"), value: "openai"),
-            SettingRow(label: "Base URL", kind: .readonly(value: "https://api.deepseek.com"),
-                       value: "https://api.deepseek.com"),
-            SettingRow(label: "API Key", kind: .readonly(value: "sk-f9df…3742"), value: "sk-f9df…3742"),
+            // Base URL / API Key 这两行由 SettingsView 实时读，不写死
+            SettingRow(label: "Base URL", kind: .readonly(value: ""), value: ""),
+            SettingRow(label: "API Key", kind: .readonly(value: ""), value: ""),
             SettingRow(label: "测试连接", kind: .action(cta: "测试", go: nil), value: "")
         ]),
         SettingGroup(rows: [
@@ -151,10 +153,8 @@ enum SettingsData {
 
     static let usagePage = SettingPage(title: "用量明细", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "今天", kind: .readonly(value: "¥0.12 · 18 次"), value: "¥0.12 · 18 次"),
-            SettingRow(label: "昨天", kind: .readonly(value: "¥0.34 · 41 次"), value: "¥0.34 · 41 次"),
-            SettingRow(label: "12-06", kind: .readonly(value: "¥0.21 · 27 次"), value: "¥0.21 · 27 次"),
-            SettingRow(label: "12-05", kind: .readonly(value: "¥0.08 · 9 次"), value: "¥0.08 · 9 次")
+            SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"), value: "—"),
+            SettingRow(label: "还没有记录", kind: .readonly(value: " "), value: " ")
         ])
     ])
 
@@ -183,8 +183,8 @@ enum SettingsData {
     static let memoryPage = SettingPage(title: "记忆", groups: [
         SettingGroup(rows: [
             SettingRow(label: "记忆开关", kind: .toggle(key: "memoryOn", on: true), value: "开"),
-            SettingRow(label: "手帐条目", kind: .readonly(value: "23 条"), value: "23 条"),
-            SettingRow(label: "查看手帐", kind: .sub(go: "memoryList"), value: "时间倒序")
+            SettingRow(label: "手帐条目", kind: .readonly(value: "未接入"), value: "未接入"),
+            SettingRow(label: "查看手帐", kind: .sub(go: "memoryList"), value: "未接入")
         ]),
         SettingGroup(rows: [
             SettingRow(label: "清空全部", kind: .danger, value: "")
@@ -193,10 +193,8 @@ enum SettingsData {
 
     static let memoryListPage = SettingPage(title: "手帐", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "喜欢被叫主人", kind: .sub(go: nil), value: "3 天前"),
-            SettingRow(label: "不要催睡觉", kind: .sub(go: nil), value: "5 天前"),
-            SettingRow(label: "写细一点", kind: .sub(go: nil), value: "8 天前"),
-            SettingRow(label: "先搜再答", kind: .sub(go: nil), value: "12 天前")
+            SettingRow(label: "还没接上记忆层", kind: .readonly(value: " "), value: " "),
+            SettingRow(label: "接上之后这里按时间倒序", kind: .readonly(value: " "), value: " ")
         ])
     ])
 

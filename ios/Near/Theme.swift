@@ -52,6 +52,19 @@ enum Palette {
     static let orbTop = Color(hex: 0xE9F2FD)       // 球面渐变上
     static let orbBottom = Color(hex: 0xF8FBFF)    // 球面渐变下
     static let link = Color(hex: 0x4FA8D8)         // 链接 / 强调
+
+    // 收尾这一轮把最后散落的十几个也收进来，省得下次又满地找
+    static let wash = Color(hex: 0xF4F6F9)         // 浅背景洗色
+    static let borderCool = Color(hex: 0xE1EAF5)   // 冷色描边
+    static let borderSoft = Color(hex: 0xE6EBF1)   // 进度条底 / 软描边
+    static let glowBlue = Color(hex: 0x58A8F0)     // 蓝光晕
+    static let inkDeep = Color(hex: 0x0A1423)      // 近黑（重阴影 / 深字）
+    static let hintGray = Color(hex: 0xA0AAB5)     // 提示灰
+    static let warn = Color(hex: 0xE0A22F)         // 进行中
+    static let failDeep = Color(hex: 0xC0503A)     // 错误强调
+    static let failMuted = Color(hex: 0x8A5A50)    // 错误说明字
+    static let failWash = Color(hex: 0xFDF2EF)     // 错误卡底
+    static let okText = Color(hex: 0x4E9A72)       // 正常状态字
 }
 
 /// 攻击地图那一页是深色独立界面，配色跟主界面不是一套，单独放
@@ -70,6 +83,7 @@ enum MapPalette {
     static let body = Color(hex: 0xDFF6FF)
     static let hint = Color(hex: 0x6E8FA8)
     static let danger = Color(hex: 0xE0603F)
+    static let footnote = Color(hex: 0xC8DCE8)
 }
 
 // MARK: - 背景
@@ -362,8 +376,14 @@ struct NearSwitch: View {
         }
         .frame(width: 46, height: 28)
         .animation(.spring(response: 0.2, dampingFraction: 0.86), value: on)
+        // 视觉是 46×28，但这块要能点。往里塞 8pt 纵向内边距，
+        // 命中区才够 44 —— 不然手指老是点空
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
-        .onTapGesture { on.toggle() }
+        .onTapGesture {
+            Haptics.select()
+            on.toggle()
+        }
     }
 }
 

@@ -145,6 +145,29 @@ final class NearEngine: ObservableObject {
         try? base.setResourceValues(v)
     }
 
+    /// 重置运行环境：停引擎 → 把 runtime 目录整个删掉 → 重新解包 → 重新起。
+    /// 设置里那个红色「重置运行环境」走这里，以前它点了没反应
+    func resetRuntime() {
+        stop()
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            try? self.fm.removeItem(at: self.engineBase)
+            self.onMain {
+                self.installedVersion = nil
+                self.nodeVersion = nil
+                self.installProgress = 0
+                self.installNote = ""
+            }
+            self.setPhase(.idle)
+            DispatchQueue.main.async {
+                self.install { result in
+                    guard case .success = result else { return }
+                    self.start { _ in }
+                }
+            }
+        }
+    }
+
     // MARK: - 启动
 
     func start(completion: @escaping (Result<Void, Error>) -> Void) {

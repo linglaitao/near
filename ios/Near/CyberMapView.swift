@@ -205,6 +205,9 @@ struct CyberMapView: View {
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color.black.opacity(0.42)))
                     .overlay(Circle().stroke(MapPalette.line.opacity(0.32), lineWidth: 0.6))
+                    // 视觉保持 34，命中区补到 44
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
 
             Spacer()
@@ -268,6 +271,8 @@ struct CyberMapView: View {
                     )
                     .overlay(Circle().stroke(MapPalette.line.opacity(paused ? 0 : 0.34),
                                              lineWidth: 0.6))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
 
             // 消息输入
@@ -291,9 +296,11 @@ struct CyberMapView: View {
                         .background(Circle().fill(canSend
                             ? MapPalette.accent
                             : Color.white.opacity(0.06)))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .disabled(!canSend)
-                .padding(.trailing, 5)
+                .padding(.trailing, 3)
             }
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -479,7 +486,7 @@ private struct ConsentOverlay: View {
             // 用 LocalizedStringKey 才能吃到 **粗体**，直接给 String 会当纯文本
             Text(LocalizedStringKey(text))
                 .font(.system(size: 12.5))
-                .foregroundStyle(Color(hex: 0xC8DCE8))
+                .foregroundStyle(MapPalette.footnote)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

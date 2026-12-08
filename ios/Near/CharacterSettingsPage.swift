@@ -260,7 +260,7 @@ struct CharacterSettingsPage: View {
             VStack(spacing: 6) {
                 ZStack {
                     Circle()
-                        .fill(Color(hex: 0xEFF3F8))
+                        .fill(Palette.wash)
                         .frame(width: 64, height: 64)
                     Image(systemName: "plus")
                         .font(.system(.title2, weight: .light))
@@ -384,7 +384,7 @@ struct CharacterSettingsPage: View {
                 .padding(.horizontal, 6)
 
             content()
-                .background(GlassSurface(radius: 20, strength: 0.72))
+                .contentCard(radius: 20)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }

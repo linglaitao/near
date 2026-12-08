@@ -262,7 +262,7 @@ struct ChatView: View {
             // 圆脸上那层浅蓝灰底色先撤掉：方块很可能就是它没被裁住漏出来的
             .mask(shape)
             .overlay(
-                shape.stroke(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
+                shape.stroke(isFace ? Palette.borderCool : Color.clear,
                              lineWidth: isFace ? 2.5 : 0)
             )
             .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
@@ -499,7 +499,7 @@ struct ChatView: View {
                 )
                 .shadow(
                     color: m.role == .me
-                        ? Color(hex: 0x58A8F0).opacity(0.18)
+                        ? Palette.glowBlue.opacity(0.18)
                         : Palette.shadow.opacity(0.05),
                     radius: 9, x: 0, y: 5
                 )
@@ -609,7 +609,7 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(hex: 0xF4F6F9))
+                    .background(Palette.wash)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -643,7 +643,7 @@ struct ChatView: View {
             Color.clear.frame(height: H * 0.34)
 
             Text("探索未至之境")
-                .font(.system(size: 31, weight: .bold))
+                .font(.system(.largeTitle, weight: .bold))
                 .foregroundStyle(Palette.iconDeep)
                 .tracking(0.6)
 
@@ -787,17 +787,17 @@ struct ChatView: View {
                 }
             } label: {
                 ZStack {
-                    GlassSurface(radius: 17, thin: false,
+                    // 以前这层玻璃挂了 allowsHitTesting(false)，触摸永远到不了玻璃上，
+                    // .interactive() 就收不到按压 —— 看着像死的。现在让它吃触摸，
+                    // 顺便把命中区补到 44（视觉还是个小圆）
+                    GlassSurface(radius: 22, thin: false,
                                  glassID: "plusMorph", glassNS: plusNS)
-                        .frame(width: 34, height: 34)
-                        .allowsHitTesting(false)
+                        .frame(width: 44, height: 44)
                     Image(systemName: showPlus ? "xmark" : "plus")
                         .font(.system(.callout, weight: .medium))
                         .foregroundStyle(Palette.iconGray)
                 }
-                .frame(width: 34, height: 34)
-                // 玻璃那层是 Color.clear，不吃触摸；不铺满，只有中间那个小 + 能点，
-                // 四周一整圈全是死的 —— 之前就是这个毛病
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
@@ -826,14 +826,15 @@ struct ChatView: View {
                         .fill(store.busy ? Palette.fail : Palette.iconDeep)
                         .frame(width: 34, height: 34)
                         .shadow(
-                            color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
+                            color: (store.busy ? Palette.fail : Palette.inkDeep).opacity(0.25),
                             radius: 6, x: 0, y: 4
                         )
                     Image(systemName: store.busy ? Icon.stop : Icon.send)
-                        .font(.system(size: store.busy ? 11 : 12, weight: .bold))
+                        .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(.white)
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
         }
@@ -1005,6 +1006,8 @@ struct ChatView: View {
                                 Image(systemName: "xmark")
                                     .font(.system(.caption2, weight: .bold))
                                     .foregroundStyle(Palette.placeholder)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(GlassPressStyle())
                         }
@@ -1060,20 +1063,23 @@ struct ChatView: View {
                     sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
                              action: { openSettings("model") })
                 }
-                .background(GlassSurface(radius: 18, strength: 0.7))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Palette.card.opacity(0.62)))
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
                     switchRow(icon: Icon.think, title: "思考", key: "think", on: true)
                 }
-                .background(GlassSurface(radius: 18, strength: 0.7))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Palette.card.opacity(0.62)))
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
                     sheetRow(icon: Icon.shield, title: "访问模式", value: "完全权限",
                              action: { openSettings("perm") })
                 }
-                .background(GlassSurface(radius: 18, strength: 0.7))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Palette.card.opacity(0.62)))
                 .padding(.horizontal, 16)
 
                 Spacer().frame(height: 28 + Screen.bottom)
@@ -1102,7 +1108,8 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 84)
-            .background(GlassSurface(radius: 18, strength: 0.7))
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Palette.card.opacity(0.62)))
         }
         .buttonStyle(GlassPressStyle())
     }
@@ -1191,6 +1198,8 @@ struct ChatView: View {
                                 .font(.system(.subheadline, weight: .semibold))
                                 .foregroundStyle(Palette.inkSoft)
                         }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(GlassPressStyle())
                     .padding(.trailing, 16)
@@ -1220,7 +1229,7 @@ struct ChatView: View {
                             .padding(.horizontal, 18)
                             .padding(.top, 18)
                             .padding(.bottom, 20)
-                            .background(GlassSurface(radius: 20, strength: 0.85))
+                            .contentCard(radius: 20)
                             .overlay(alignment: .bottomTrailing) {
                                 if mode.name == store.currentMode.name {
                                     Image(systemName: "checkmark")
@@ -1238,7 +1247,7 @@ struct ChatView: View {
                 .padding(.bottom, 40)
             }
         }
-        .background(Color(hex: 0xF2F4F7).ignoresSafeArea())
+        .background(Palette.wash.ignoresSafeArea())
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.move(edge: .bottom))
     }

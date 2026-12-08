@@ -21,6 +21,8 @@ struct SettingsView: View {
     @State private var editingRow: SettingRow?
     @State private var editText: String = ""
     @State private var showEditor = false
+    @State private var pendingDanger: SettingRow?
+    @State private var showDangerConfirm = false
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -79,6 +81,37 @@ struct SettingsView: View {
         }
         .onAppear { onDepthChange(stack.count) }
         .onChange(of: stack.count) { n in onDepthChange(n) }
+        // 红色那几行以前点了完全没动静，像块贴纸。现在先问一句再动手
+        .alert("确定要这么做？", isPresented: $showDangerConfirm, presenting: pendingDanger) { row in
+            Button("取消", role: .cancel) {}
+            Button("确定", role: .destructive) { performDanger(row) }
+        } message: { row in
+            Text(dangerNote(row))
+        }
+    }
+
+    private func dangerNote(_ r: SettingRow) -> String {
+        switch r.label {
+        case "清空全部": return "记忆层还没接上，这一步现在清不掉任何东西。"
+        case "删除渠道": return "渠道管理还没接上，删了也不会影响聊天。"
+        case "清理数据": return "内置浏览器还没接上，没有可清的数据。"
+        case "重置运行环境": return "会停掉引擎再重新解一次运行时包，已装的插件会重来。"
+        case "删除该模型": return "只删本地这条记录，模型文件还在 Resources 里。"
+        default: return "「\(r.label)」这一步不可撤销。"
+        }
+    }
+
+    /// 红色行点下去到底干了什么。还没做的就说还没做，不装作删干净了
+    private func performDanger(_ r: SettingRow) {
+        switch r.label {
+        case "重置运行环境":
+            Haptics.warn()
+            NearEngine.shared.resetRuntime()
+            showToast("运行时重置了，去引擎页看进度")
+        default:
+            Haptics.warn()
+            showToast("\(r.label)：这个功能还没接上")
+        }
     }
 
     // MARK: - 顶栏
@@ -99,16 +132,14 @@ struct SettingsView: View {
                         close()
                     }
                 } label: {
-                    ZStack {
-                        GlassSurface(radius: 16, strength: 0.85)
-                            .frame(width: 32, height: 32)
-                            .allowsHitTesting(false)
-                        Image(systemName: "chevron.left")
-                            .font(.system(.callout, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0x5B6570))
-                    }
+                    Image(systemName: "chevron.left")
+                        .font(.system(.callout, weight: .semibold))
+                        .foregroundStyle(Palette.inkMuted)
+                        // 玻璃必须长在 label 里才收得到按压；垫在背后再 allowsHitTesting(false)
+                        // 那种写法点下去一点反应没有，等于死在屏幕上
+                        .glassCircle(44)
                 }
-                .buttonStyle(RowPressStyle())
+                .buttonStyle(GlassPressStyle())
                 .padding(.leading, 14)
 
                 Spacer()
@@ -175,7 +206,7 @@ struct SettingsView: View {
             HStack(spacing: 14) {
                 ZStack {
                     Circle()
-                        .fill(LinearGradient(colors: [Color(hex: 0xDCEBFC), Color(hex: 0xF2F8FF)],
+                        .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 56, height: 56)
                     Text("🐋").font(.system(.title2))
@@ -192,7 +223,7 @@ struct SettingsView: View {
                         Circle().fill(Palette.green).frame(width: 6, height: 6)
                         Text(ov.go == "engine" ? engineSummary : ov.engine)
                             .font(.system(.caption))
-                            .foregroundStyle(Color(hex: 0x4E9A72))
+                            .foregroundStyle(Palette.okText)
                     }
                     .padding(.top, 2)
                 }
@@ -260,7 +291,8 @@ struct SettingsView: View {
                     }
                 }
             }
-            .background(GlassSurface(radius: 20, strength: 0.72))
+            // 设置组属于内容层，按规矩不上玻璃，用标准材质
+            .contentCard(radius: 20)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
@@ -376,7 +408,7 @@ struct SettingsView: View {
 
         case .readonly(let value):
             rowShell(r) {
-                Text(store.texts[r.label] ?? value)
+                Text(liveValue(r) ?? store.texts[r.label] ?? value)
                     .font(.system(.subheadline))
                     .foregroundStyle(Palette.dim)
                     .lineLimit(1)
@@ -414,7 +446,23 @@ struct SettingsView: View {
             .buttonStyle(RowPressStyle())
 
         case .danger:
-            rowShell(r) { EmptyView() }
+            Button {
+                pendingDanger = r
+                showDangerConfirm = true
+            } label: {
+                rowShell(r) { EmptyView() }
+            }
+            .buttonStyle(RowPressStyle())
+        }
+    }
+
+    /// 有些行该显示真实值，不能拿常量糊过去
+    private func liveValue(_ r: SettingRow) -> String? {
+        switch r.label {
+        case "Base URL": return ChatService.shared.baseURL
+        case "API Key": return ChatService.shared.maskedKey
+        case "版本": return "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+        default: return nil
         }
     }
 

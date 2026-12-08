@@ -34,6 +34,14 @@ struct ChatService {
         !apiKey.isEmpty && !apiKey.hasPrefix("__")
     }
 
+    /// 设置页要显示的那一行：看得出是哪把，又不会被人瞄一眼就抄走
+    var maskedKey: String {
+        let k = apiKey
+        guard !k.isEmpty else { return "未填写" }
+        if k.count <= 8 { return String(repeating: "•", count: k.count) }
+        return k.prefix(6) + "…" + k.suffix(4)
+    }
+
     private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 120

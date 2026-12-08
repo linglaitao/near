@@ -46,6 +46,13 @@ final class SessionStore {
         queue.async { try? self.fm.removeItem(at: target) }
     }
 
+    /// 置顶 / 取消置顶。活动时间不动 —— 置顶是个标记，不算聊过一轮
+    func setPinned(_ id: String, _ pinned: Bool) {
+        guard var s = load(id), s.pinned != pinned else { return }
+        s.pinned = pinned
+        save(s)
+    }
+
     // MARK: 读
 
     /// 全部会话，按最后活动时间倒序，置顶的排最前

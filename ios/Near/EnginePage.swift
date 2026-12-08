@@ -100,8 +100,8 @@ struct EnginePage: View {
     private var tint: Color {
         switch engine.phase {
         case .running: return Palette.green
-        case .error: return Color(hex: 0xE0603F)
-        case .installing, .starting, .stopping: return Color(hex: 0xE0A22F)
+        case .error: return Palette.fail
+        case .installing, .starting, .stopping: return Palette.warn
         default: return Palette.dotGray
         }
     }
@@ -116,12 +116,12 @@ struct EnginePage: View {
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 Text("\(Int(engine.installProgress * 100))%")
-                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    .font(.system(.footnote, design: .monospaced, weight: .medium))
                     .foregroundStyle(Palette.ink)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color(hex: 0xE6EBF1))
+                    Capsule().fill(Palette.borderSoft)
                     Capsule()
                         .fill(Palette.blue)
                         .frame(width: max(6, g.size.width * engine.installProgress))
@@ -131,7 +131,7 @@ struct EnginePage: View {
 
             Text("上万个小文件，每个都要算一遍 sha256，慢是正常的")
                 .font(.system(.caption2))
-                .foregroundStyle(Color(hex: 0xA0AAB5))
+                .foregroundStyle(Palette.hintGray)
         }
         .padding(16)
         .background(
@@ -208,14 +208,14 @@ struct EnginePage: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(.caption2))
-                    .foregroundStyle(Color(hex: 0xE0603F))
+                    .foregroundStyle(Palette.fail)
                 Text("起不来的原因")
                     .font(.system(.caption, weight: .medium))
-                    .foregroundStyle(Color(hex: 0xC0503A))
+                    .foregroundStyle(Palette.failDeep)
             }
             Text(text)
                 .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(Color(hex: 0x8A5A50))
+                .foregroundStyle(Palette.failMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
@@ -223,7 +223,7 @@ struct EnginePage: View {
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(hex: 0xFDF2EF))
+                .fill(Palette.failWash)
                 .shadow(color: Palette.shadow.opacity(0.05), radius: 10, x: 0, y: 3)
         )
     }

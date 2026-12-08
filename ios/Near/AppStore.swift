@@ -111,10 +111,19 @@ final class AppStore: ObservableObject {
         sessions = SessionStore.shared.all().map { st in
             var s = Session(name: st.name, time: fmt.string(from: st.updatedAt))
             s.sid = st.id
+            s.updatedAt = st.updatedAt
             s.pinned = st.pinned
             s.preview = st.preview
             return s
         }
+    }
+
+    /// 置顶 / 取消置顶。写盘之后立刻重排，不然要等下次进来才看见
+    func togglePin(_ s: Session) {
+        guard !s.sid.isEmpty else { return }
+        SessionStore.shared.setPinned(s.sid, !s.pinned)
+        Haptics.select()
+        reloadSessions()
     }
 
     /// 点列表里那一行
@@ -148,17 +157,19 @@ final class AppStore: ObservableObject {
     @Published var expressions: [String] = []
 
     // MARK: 会话 / 设置
-    @Published var sessions: [Session] = Session.samples
+    /// 别拿样例顶着：没有会话就该是空的，列表页自己去磁盘读
+    @Published var sessions: [Session] = []
     @Published var currentMode: AgentMode = AgentMode.all[6]
     @Published var workspaces: [Workspace] = Workspace.samples
     @Published var currentWorkspace: String = "默认工作区"
     @Published var modelTitle: String = "DeepSeek-V4.1-Flash"
 
-    // 通用设置值（摆设页用，存了就行）
-    @Published var toggles: [String: Bool] = [:]
-    @Published var picks: [String: Int] = [:]
-    @Published var numbers: [String: Double] = [:]
-    @Published var texts: [String: String] = [:]
+    // 通用设置值。以前只躺在内存里，重启就回默认，等于整页摆设。
+    // 现在每个改动都落盘，跟角色设置一个待遇
+    @Published var toggles: [String: Bool] = [:] { didSet { savePrefs() } }
+    @Published var picks: [String: Int] = [:] { didSet { savePrefs() } }
+    @Published var numbers: [String: Double] = [:] { didSet { savePrefs() } }
+    @Published var texts: [String: String] = [:] { didSet { savePrefs() } }
 
     private var history: [[String: String]] = []
     private var streamTask: Task<Void, Never>?
@@ -168,8 +179,36 @@ final class AppStore: ObservableObject {
 
     init() {
         loadRole()
+        loadPrefs()
         faceMode = !role.fullBody
         restoreLastSession()
+        reloadSessions()
+    }
+
+    // MARK: - 通用设置存盘
+
+    private static let prefsKey = "near.prefs.v1"
+
+    private struct Prefs: Codable {
+        var toggles: [String: Bool] = [:]
+        var picks: [String: Int] = [:]
+        var numbers: [String: Double] = [:]
+        var texts: [String: String] = [:]
+    }
+
+    private func loadPrefs() {
+        guard let data = UserDefaults.standard.data(forKey: Self.prefsKey),
+              let p = try? JSONDecoder().decode(Prefs.self, from: data) else { return }
+        toggles = p.toggles
+        picks = p.picks
+        numbers = p.numbers
+        texts = p.texts
+    }
+
+    private func savePrefs() {
+        let p = Prefs(toggles: toggles, picks: picks, numbers: numbers, texts: texts)
+        guard let data = try? JSONEncoder().encode(p) else { return }
+        UserDefaults.standard.set(data, forKey: Self.prefsKey)
     }
 
     /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
