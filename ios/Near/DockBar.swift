@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 底部一条通栏玻璃：三个入口 + 一个独立圆，都直接排在这块玻璃上，不再套小胶囊
+/// 底部：一条椭圆玻璃胶囊（会话 / live2d 设置 / 设置）+ 右边一个独立的圆（切换大小模式）
 struct DockBar: View {
 
     @ObservedObject var store: AppStore
@@ -22,6 +22,11 @@ struct DockBar: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .frame(height: Metrics.dockH)
+            .background(
+                GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
+                    .allowsHitTesting(false)
+            )
 
             Button {
                 if bringBackIfHidden() { return }
@@ -29,31 +34,23 @@ struct DockBar: View {
                 onChat()
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.55))
+                    GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
+                        .allowsHitTesting(false)
                     Image(systemName: store.faceMode
                             ? "arrow.down.right.and.arrow.up.left"
                             : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 19, weight: .medium))
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundColor(active == .her ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
                 }
-                .frame(width: Metrics.dockH - 14, height: Metrics.dockH - 14)
+                .frame(width: Metrics.dockH, height: Metrics.dockH)
                 .contentShape(Circle())
             }
             .buttonStyle(GlassPressStyle())
         }
         .padding(.horizontal, 20)
-        .frame(height: Metrics.dockH)
-        .background(
-            // 通栏：左右和底部都铺到屏幕边
-            GlassSurface(radius: 0)
-                .ignoresSafeArea(edges: [.horizontal, .bottom])
-                .allowsHitTesting(false)
-        )
         .padding(.bottom, 6 + Screen.bottom * 0.3)
     }
 
-    /// 底栏沉下去的时候，第一下点击只是把它叫回来
     @discardableResult
     private func bringBackIfHidden() -> Bool {
         guard store.chromeHidden else { return false }
@@ -72,15 +69,16 @@ struct DockBar: View {
                 if on {
                     Circle()
                         .fill(Color.white.opacity(0.95))
-                        .frame(width: 44, height: 44)
-                        .shadow(color: Color.white.opacity(0.8), radius: 8)
+                        .frame(width: 46, height: 46)
+                        .shadow(color: Color.white.opacity(0.85), radius: 9)
                         .shadow(color: Color(hex: 0x16263F).opacity(0.12), radius: 4, x: 0, y: 2)
                 }
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: on ? .semibold : .regular))
-                    .foregroundColor(on ? Color(hex: 0x111418) : Color(hex: 0x9AA1AB).opacity(0.8))
+                    .font(.system(size: 19, weight: on ? .semibold : .regular))
+                    .foregroundColor(on ? Color(hex: 0x111418) : Color(hex: 0x9AA1AB).opacity(0.85))
             }
-            .frame(width: 62, height: Metrics.dockH)
+            .frame(maxWidth: .infinity)
+            .frame(height: Metrics.dockH)
             .contentShape(Rectangle())
         }
         .buttonStyle(GlassPressStyle())

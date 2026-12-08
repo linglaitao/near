@@ -120,7 +120,7 @@ enum Metrics {
     static let screenH: CGFloat = 844
     static let navH: CGFloat = 46
     static let faceSize: CGFloat = 132
-    static let dockH: CGFloat = 66
+    static let dockH: CGFloat = 70
     static let dockInset: CGFloat = 44
     static let composeH: CGFloat = 50
     static let tabH: CGFloat = 44

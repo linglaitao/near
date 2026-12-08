@@ -55,7 +55,7 @@ struct ChatView: View {
     private var composerBottom: CGFloat {
         kbHeight > 0
             ? kbHeight + 10
-            : 6 + Metrics.dockH + Screen.bottom * 0.3
+            : 6 + Metrics.dockH + 12 + Screen.bottom * 0.3
     }
 
     var body: some View {
@@ -645,13 +645,12 @@ struct ChatView: View {
             .frame(minHeight: 50)
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity)
-        // 通栏：内容留边，玻璃铺满整条，跟底下那块接成一片
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        // 椭圆胶囊，跟底栏一个厚度
         .background(
-            GlassSurface(radius: 22, thin: false, glow: inputFocused,
-                         veil: 0.28, border: true)
+            GlassSurface(radius: 25, thin: false, glow: inputFocused,
+                         veil: 0.22, border: true)
                 .allowsHitTesting(false)
         )
         .frame(maxHeight: .infinity, alignment: .bottom)
