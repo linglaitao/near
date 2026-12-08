@@ -286,7 +286,7 @@ struct ChatView: View {
             .coordinateSpace(name: "msgScroll")
             // 平时关着：开了之后长按会被系统抢去做「复制／查询」，我们自己的菜单就弹不出来。
             // 长按菜单里点「选择文本」才临时打开，点一下空白处收回去。
-            .textSelection(textSelectable ? .enabled : .disabled)
+            .modifier(TextSelectable(on: textSelectable))
             .simultaneousGesture(
                 TapGesture().onEnded {
                     if textSelectable {
@@ -1023,6 +1023,21 @@ struct BubbleShape: Shape {
             p.addQuadCurve(to: CGPoint(x: rect.minX + tl, y: rect.minY),
                            control: CGPoint(x: rect.minX, y: rect.minY))
             p.closeSubpath()
+        }
+    }
+}
+
+/// 可切换的文本选择：.enabled 和 .disabled 是两个不同类型，三元表达式推不出来，
+/// 只能铺成 builder 的两个分支。
+struct TextSelectable: ViewModifier {
+    let on: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if on {
+            content.textSelection(.enabled)
+        } else {
+            content.textSelection(.disabled)
         }
     }
 }
