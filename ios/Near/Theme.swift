@@ -171,11 +171,25 @@ struct UIBlurEffectView: UIViewRepresentable {
 
 /// 按下去会缩一点、亮一点——玻璃块的手感
 struct GlassPressStyle: ButtonStyle {
+    /// 玻璃按下去必须看得出来。原来只缩 0.965、亮 0.05，肉眼基本没感觉，
+    /// 用户会以为按钮是死的
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.965 : 1)
-            .brightness(configuration.isPressed ? 0.05 : 0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .brightness(configuration.isPressed ? 0.09 : 0)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.66), value: configuration.isPressed)
+    }
+}
+
+/// 整行卡片用的按压反馈。缩放给小一点，压暗给大一点——
+/// 大块头按下去缩太多会露边，但一点反应没有又像死的
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .brightness(configuration.isPressed ? -0.055 : 0)
+            .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
     }
 }
 

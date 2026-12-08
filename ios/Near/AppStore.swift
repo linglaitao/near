@@ -45,6 +45,28 @@ final class AppStore: ObservableObject {
     @Published var backgroundTasks: Int = 0
     @Published var elapsed: Int = 0
     @Published var isEmptySession: Bool = true
+
+    // MARK: 会话
+    /// 会话的稳定 ID，复制出去能对上引擎那边
+    @Published var sessionId: String = UUID().uuidString
+    /// 会话名。新建就叫「新会话」，长按能改
+    @Published var sessionName: String = "新会话"
+
+    /// 改名。空白就当没填，回落到「新会话」
+    func renameSession(_ name: String) {
+        let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        sessionName = t.isEmpty ? "新会话" : t
+    }
+
+    /// 开一个新的：会话 ID 换掉，消息清空
+    func newSession() {
+        items = []
+        history = []
+        sessionId = UUID().uuidString
+        sessionName = "新会话"
+        isEmptySession = true
+        input = ""
+    }
     /// 底部弹出面板开着的时候，常亮底栏要让位
     @Published var sheetOpen: Bool = false
     /// 往下翻的时候把底栏和输入条收起来，往上翻再浮回来

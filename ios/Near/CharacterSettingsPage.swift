@@ -250,7 +250,7 @@ struct CharacterSettingsPage: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     private var addCard: some View {
@@ -286,7 +286,7 @@ struct CharacterSettingsPage: View {
                     .strokeBorder(Color(hex: 0x8C9BAF).opacity(0.18), lineWidth: 1.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     private func sliderRow(_ title: String, value: Binding<Double>,
@@ -371,7 +371,7 @@ struct CharacterSettingsPage: View {
             .frame(minHeight: 52)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     private func group<Content: View>(_ title: String,

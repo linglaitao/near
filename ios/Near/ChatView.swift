@@ -50,6 +50,11 @@ struct ChatView: View {
     @State private var openThinking: Set<UUID> = []
     /// 攻击可视化页面
     @State private var showMap = false
+    /// 改会话名
+    @State private var showRename = false
+    @State private var renameDraft = ""
+    /// 一句轻提示，两秒自己消失
+    @State private var toastText: String? = nil
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -96,6 +101,31 @@ struct ChatView: View {
             CyberMapView()
                 .environmentObject(store)
         }
+        .alert("会话名", isPresented: $showRename) {
+            TextField("新会话", text: $renameDraft)
+            Button("取消", role: .cancel) {}
+            Button("保存") { store.renameSession(renameDraft) }
+        } message: {
+            Text("长按会话名也能改，空白就当没填。")
+        }
+        .overlay(alignment: .top) {
+            if let t = toastText {
+                Text(t)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color(hex: 0x14181D).opacity(0.9)))
+                    .padding(.top, Screen.top + 68)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                            withAnimation(.easeOut(duration: 0.2)) { toastText = nil }
+                        }
+                    }
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
         .onChange(of: showWorkspacePicker) { v in
             store.sheetOpen = v || showPlus || showModePanel
         }
@@ -230,9 +260,26 @@ struct ChatView: View {
 
             if isFace {
                 // 贴住圆的下沿，压进去一点，像挂在玻璃边上
-                NamePill(title: "在呢", status: store.stateKey == "idle" ? "" : store.stateText, working: store.busy)
+                NamePill(title: store.sessionName,
+                         status: store.stateKey == "idle" ? "" : store.stateText,
+                         working: store.busy)
                     .padding(.top, faceSide - 12)
                     .transition(.opacity)
+                    .onTapGesture { renameDraft = store.sessionName; showRename = true }
+                    .contextMenu {
+                        Button {
+                            renameDraft = store.sessionName
+                            showRename = true
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        Button {
+                            UIPasteboard.general.string = store.sessionId
+                            toastText = "会话 ID 已复制"
+                        } label: {
+                            Label("复制会话 ID", systemImage: "doc.on.doc")
+                        }
+                    }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -425,8 +472,12 @@ struct ChatView: View {
                     }
 
                     Button {
-                        // 打开之后长按文字就能拖选、能调出系统的拷贝气泡
-                        withAnimation(.easeOut(duration: 0.2)) { textSelectable = true }
+                        // 打开之后长按文字就能拖选、能调出系统的拷贝气泡。
+                        // 必须延迟一下：菜单关掉的那一下手指抬起会触发外面的
+                        // TapGesture，立刻把开关又关回去，等于点了没用
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            withAnimation(.easeOut(duration: 0.2)) { textSelectable = true }
+                        }
                     } label: {
                         Label("选择文本", systemImage: "text.cursor")
                     }
@@ -508,7 +559,7 @@ struct ChatView: View {
                 .foregroundColor(Palette.dimFaint)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPressStyle())
 
             if open {
                 Text(m.thinking)
@@ -603,10 +654,9 @@ struct ChatView: View {
                     store.showSessions = true
                 } label: {
                     ZStack {
-                        Circle()
-                            .fill(Color.white)
+                        GlassSurface(radius: 22, strength: 1.1)
                             .frame(width: 44, height: 44)
-                            .shadow(color: Palette.shadow.opacity(0.08), radius: 8, x: 0, y: 3)
+                            .allowsHitTesting(false)
                         Image(systemName: "chevron.left")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(Color(hex: 0x111418))
@@ -614,6 +664,44 @@ struct ChatView: View {
                     .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressStyle())
+
+                // 会话名就挂在返回旁边，长按能改名、能复制 ID
+                Text(store.sessionName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 150, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(
+                        Capsule().fill(.white.opacity(0.55))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7)
+                    )
+                    .onTapGesture { renameDraft = store.sessionName; showRename = true }
+                    .contextMenu {
+                        Button {
+                            renameDraft = store.sessionName
+                            showRename = true
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        Button {
+                            UIPasteboard.general.string = store.sessionId
+                            toastText = "会话 ID 已复制"
+                        } label: {
+                            Label("复制会话 ID", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        Button {
+                            store.newSession()
+                            toastText = "开了个新的"
+                        } label: {
+                            Label("新会话", systemImage: "square.and.pencil")
+                        }
+                    }
 
                 Spacer()
 
@@ -630,26 +718,7 @@ struct ChatView: View {
                             .foregroundColor(Color(hex: 0x4FA8D8))
                     }
                 }
-                .buttonStyle(.plain)
-                .offset(y: 3)
-
-                Button {
-                    openSettings("home")
-                } label: {
-                    ZStack {
-                        GlassSurface(radius: 15, strength: 0.8)
-                            .frame(width: 30, height: 30)
-                            .allowsHitTesting(false)
-                        HStack(spacing: 2.5) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Circle()
-                                    .fill(Color(hex: 0x9AA3AE))
-                                    .frame(width: 3, height: 3)
-                            }
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPressStyle())
                 .offset(y: 3)
             }
             .padding(.horizontal, 18)
@@ -696,7 +765,7 @@ struct ChatView: View {
                 // 四周一整圈全是死的 —— 之前就是这个毛病
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPressStyle())
             .contentShape(Rectangle())
 
             // 多行自适应：最多五行，再多就在里面滚
@@ -731,7 +800,7 @@ struct ChatView: View {
                 }
                 .frame(width: 34, height: 34)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPressStyle())
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
@@ -783,7 +852,7 @@ struct ChatView: View {
                         .padding(.vertical, 14)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GlassPressStyle())
                 }
 
                 Button {
@@ -798,7 +867,7 @@ struct ChatView: View {
                         .padding(.vertical, 14)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPressStyle())
             }
             .padding(.bottom, 6)
             .frame(width: 262)
@@ -939,7 +1008,7 @@ struct ChatView: View {
             .padding(.vertical, 14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle())
     }
 
     private func switchRow(icon: String, title: String, subtitle: String? = nil,
@@ -989,7 +1058,7 @@ struct ChatView: View {
                                 .foregroundColor(Palette.inkSoft)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GlassPressStyle())
                     .padding(.trailing, 16)
                 }
             }
@@ -1028,7 +1097,7 @@ struct ChatView: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(GlassPressStyle())
                     }
                 }
                 .padding(.horizontal, 14)

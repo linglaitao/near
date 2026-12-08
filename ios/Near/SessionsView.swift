@@ -50,7 +50,7 @@ struct SessionsView: View {
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPressStyle())
                 .padding(.leading, 14)
 
                 Spacer()
@@ -65,7 +65,7 @@ struct SessionsView: View {
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPressStyle())
 
                     Button {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
@@ -76,7 +76,7 @@ struct SessionsView: View {
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPressStyle())
                 }
                 .padding(4)
                 .background(GlassSurface(radius: 22, strength: 0.9))
@@ -137,7 +137,7 @@ struct SessionsView: View {
                             .padding(.vertical, 15)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RowPressStyle())
                     }
 
                     Button {
@@ -149,7 +149,7 @@ struct SessionsView: View {
                             .padding(.horizontal, 22)
                             .padding(.vertical, 16)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPressStyle())
                 }
             }
             .padding(.bottom, 190 + Screen.bottom)
@@ -208,7 +208,7 @@ struct SessionsView: View {
             .padding(.vertical, 15)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     // MARK: - 新会话
@@ -253,7 +253,7 @@ struct SessionsView: View {
                         .padding(.vertical, 14)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPressStyle())
                 }
                 .background(cardBG)
 
@@ -323,7 +323,7 @@ struct SessionsView: View {
                         .frame(height: 52)
                         .background(Capsule().fill(Color(hex: 0x111418)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPressStyle())
                 .padding(.top, 4)
 
                 Spacer().frame(height: 24 + Screen.bottom)
@@ -362,7 +362,7 @@ struct SessionsView: View {
             .padding(.vertical, 14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     private func expandRow(icon: String, title: String, value: String,
@@ -389,7 +389,7 @@ struct SessionsView: View {
             .padding(.vertical, 14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     private func optionLine(_ name: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -410,6 +410,6 @@ struct SessionsView: View {
             .padding(.vertical, 13)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 }

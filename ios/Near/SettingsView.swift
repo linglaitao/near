@@ -108,7 +108,7 @@ struct SettingsView: View {
                             .foregroundColor(Color(hex: 0x5B6570))
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPressStyle())
                 .padding(.leading, 14)
 
                 Spacer()
@@ -206,7 +206,7 @@ struct SettingsView: View {
             .padding(18)
             .background(GlassSurface(radius: 24, strength: 1.0))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPressStyle())
     }
 
     /// 首页那张卡上的引擎一行：以前写死「本机 · 运行中」，现在照实说
@@ -315,7 +315,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPressStyle())
                 }
             }
             .padding(.horizontal, 14)
@@ -343,7 +343,7 @@ struct SettingsView: View {
                         .foregroundColor(Color(hex: 0xC9CFD8))
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowPressStyle())
 
         case .toggle(let key, let on):
             rowShell(r) {
@@ -371,7 +371,7 @@ struct SettingsView: View {
                         .foregroundColor(Color(hex: 0xC9CFD8))
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowPressStyle())
 
         case .readonly(let value):
             rowShell(r) {
@@ -410,7 +410,7 @@ struct SettingsView: View {
                         .foregroundColor(Palette.blue)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowPressStyle())
 
         case .danger:
             rowShell(r) { EmptyView() }
