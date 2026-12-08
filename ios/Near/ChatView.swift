@@ -93,9 +93,11 @@ struct ChatView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            // 直接量键盘自己的高度。之前用「屏幕高 - 键盘顶」推，TabView 接管底栏以后
-            // 这两个数不在同一个坐标系里，推出来会多出一截，输入条就飘到半空了
-            let h = max(0, frame.height)
+            // 收起键盘时这个通知也会来，而且 frame.height 还是整个键盘的高度 ——
+            // 光看 height 永远归不了零，输入条就卡在半空下不来。得看它的顶还在不在屏幕里
+            let screenH = UIScreen.main.bounds.height
+            let shown = frame.origin.y < screenH - 1
+            let h = shown ? max(0, frame.height) : 0
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
             let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
@@ -590,25 +592,21 @@ struct ChatView: View {
     // MARK: - 输入条
 
     private var composer: some View {
-        ZStack(alignment: .bottom) {
-            // 输入条拉回全宽，跟底栏那条胶囊左右对齐
-            inputBar
-                .padding(.horizontal, 17)
-                .padding(.top, 8)
-                .padding(.bottom, composerBottom)
-
-            // 切形态那颗圆：跟系统胶囊并排，所以落到底栏那一行上
-            HStack {
-                Spacer()
+        inputBar
+            .padding(.horizontal, 17)
+            .padding(.top, 8)
+            .padding(.bottom, composerBottom)
+            // 用 overlay 而不是 ZStack：ZStack 里那个 HStack 会撑满整行，
+            // 把下面的输入条整条盖住，加号和输入框于是都点不动了
+            .overlay(alignment: .bottomTrailing) {
                 morphButton
+                    .padding(.trailing, 17)
+                    .padding(.bottom, Screen.bottom + 3)
             }
-            .padding(.trailing, 17)
-            .padding(.bottom, Screen.bottom + 3)
-        }
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .offset(y: store.chromeHidden ? 140 : 0)
-        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
-        .opacity(store.chromeHidden ? 0 : 1)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .offset(y: store.chromeHidden ? 140 : 0)
+            .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+            .opacity(store.chromeHidden ? 0 : 1)
     }
 
     /// 单独那颗圆：切大形态 / 圆脸。跟底栏的胶囊同为 56 高

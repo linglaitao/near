@@ -37,14 +37,18 @@ struct CharacterSettings: Codable, Equatable {
     var faceTop: Double = 18         // 离安全区顶端多少
 
     var faceCenter: Double {
-        get { character == .big ? faceCenterBig : faceCenterSmall }
+        // 和 zoom 一样：老版本存过 0.64 这种把脸推出画面的值，读出来先夹回来。
+        // 网页端没这两个 override 所以一直正常，App 里每次启动都会把它推下去
+        get { min(0.24, max(0.02, character == .big ? faceCenterBig : faceCenterSmall)) }
         set {
             if character == .big { faceCenterBig = newValue } else { faceCenterSmall = newValue }
         }
     }
 
     var faceZoom: Double {
-        get { character == .big ? faceZoomBig : faceZoomSmall }
+        // 老版本存过 1.5 这种把整个人缩成一粒的值，读出来先夹回可用区间，
+        // 不然滑杆停在范围外、画面也离谱
+        get { min(6.5, max(2.8, character == .big ? faceZoomBig : faceZoomSmall)) }
         set {
             if character == .big { faceZoomBig = newValue } else { faceZoomSmall = newValue }
         }

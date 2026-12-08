@@ -118,15 +118,14 @@ struct CharacterSettingsPage: View {
                                    get: { store.role.faceCenter },
                                    set: { store.role.faceCenter = $0 }
                                ),
-                               range: 0...1, unit: "", decimals: 2)
+                               range: 0.02...0.24, unit: "", decimals: 2)
                     divider
                     sliderRowF("放大倍数",
                                value: Binding(
                                    get: { store.role.faceZoom },
                                    set: { store.role.faceZoom = $0 }
                                ),
-                               range: 1.5...6.0, unit: "×", decimals: 1)
-                    divider
+                               range: 2.8...6.5, unit: "×", decimals: 1)                    divider
                     sliderRow("圆圈大小",
                               value: Binding(
                                   get: { store.role.faceSize },

@@ -38,18 +38,46 @@ struct RootView: View {
     }
 
     private var baseTabs: some View {
-        TabView(selection: $tab) {
-            ChatView(store: store, openSettings: openSettings)
-                .tabItem { Label("会话", systemImage: "bubble.left") }
-                .tag(AppTab.chat)
+        Group {
+            if #available(iOS 18.0, *) {
+                // 用新版 Tab 语法：给形态键一个 search role，系统会把它单独摆成右边一颗圆，
+                // 主胶囊自动靠左 —— 就是抖音那种「左胶囊 + 右圆」的排法
+                TabView(selection: $tab) {
+                    Tab("会话", systemImage: "bubble.left", value: AppTab.chat) {
+                        ChatView(store: store, openSettings: openSettings)
+                    }
+                    Tab("live2d", systemImage: "slider.horizontal.3", value: AppTab.look) {
+                        SettingsView(store: store, entry: "character", close: { tab = .chat })
+                    }
+                    Tab("设置", systemImage: "gearshape", value: AppTab.more) {
+                        SettingsView(store: store, entry: "home", close: { tab = .chat })
+                    }
+                    Tab(value: AppTab.her, role: .search) {
+                        // 它不是一个页面，点一下就切形态然后立刻退回会话
+                        Color.clear
+                            .onAppear {
+                                store.toggleFaceMode()
+                                tab = .chat
+                            }
+                    } label: {
+                        Label("形态", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+            } else {
+                TabView(selection: $tab) {
+                    ChatView(store: store, openSettings: openSettings)
+                        .tabItem { Label("会话", systemImage: "bubble.left") }
+                        .tag(AppTab.chat)
 
-            SettingsView(store: store, entry: "character", close: { tab = .chat })
-                .tabItem { Label("live2d", systemImage: "slider.horizontal.3") }
-                .tag(AppTab.look)
+                    SettingsView(store: store, entry: "character", close: { tab = .chat })
+                        .tabItem { Label("live2d", systemImage: "slider.horizontal.3") }
+                        .tag(AppTab.look)
 
-            SettingsView(store: store, entry: "home", close: { tab = .chat })
-                .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(AppTab.more)
+                    SettingsView(store: store, entry: "home", close: { tab = .chat })
+                        .tabItem { Label("设置", systemImage: "gearshape") }
+                        .tag(AppTab.more)
+                }
+            }
         }
     }
 

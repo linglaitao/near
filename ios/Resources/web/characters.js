@@ -20,7 +20,6 @@ window.CHARACTERS = {
     tapMotion: { group: "TapBody", enter: 0, exit: 1, hold: 4200 },
     // 圆脸取景：center 是「脸在模型高度里的位置」（0 头顶 / 1 脚），zoom 是放大倍数
     face: { center: 0.10, zoom: 3.6 },
-    lookUp: 0,
     // 这两块「鼻子」在 Cubism 里画成黑矩形，VTube Studio 靠别的参数压着，这里直接隐藏
     hideParts: ["Part10", "Part46"],
     ready: true
@@ -40,8 +39,13 @@ window.CHARACTERS = {
     // 圆脸取景：小鱼这一点特别要紧，她的模型里画板/桌子占了大半高度，
     // 人是低着头的，取景偏下就只剩头顶和桌角，压根看不见脸
     face: { center: 0.13, zoom: 4.6 },
-    lookUp: 0,
-    hideParts: [],
+    // 她整个身子是前倾趴在桌上画画的，光转头抬不起来 —— 脖子扭到头也还是低头，
+    // 得连躯干一起往后仰，脸才会抬到镜头前
+    bodyLean: 18,
+    lookUp: 12,
+    // 她脸中央压着一块白圆的东西，把下半张脸糊住了。
+    // 这些是模型里能盖到脸上的候选部件（泡泡糖、特效贴图、蛋包饭那一套），先全关掉
+    hideParts: ["Part164", "Part67", "Part119", "Part120", "Part4", "Part5", "Part122", "Part123"],
     ready: true
   }
 };

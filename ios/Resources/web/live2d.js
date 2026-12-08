@@ -93,6 +93,7 @@
 
   var app, model, core, exprs = [], motions = [], idleGroup = "idle";
   var hiddenParts = [];
+  var lastHideAt = 0;
   var baseX = 0, baseY = 0, baseScale = 1;
   var ready = false;
 
@@ -425,7 +426,7 @@
       setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY + (ch.lookUp || 0));
       setP("ParamAngleZ", lastZ);
       setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 1.0 + pose.bodyX);
-      setP("ParamBodyAngleY", -gazeY * 3.2);
+      setP("ParamBodyAngleY", -gazeY * 3.2 + (ch.bodyLean || 0));
       setP("ParamBodyAngleZ", Math.sin(t * fr.body * 0.7 + ph.z) * 0.5);
       setP("HipAngleX", gazeX * 4.0);
       setP("HipAngleZ", -gazeX * 1.8);
@@ -467,6 +468,12 @@
       setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4);
 
       // 跟手的重心偏移只作用在模型位置，别整只扭
+      // 模型每帧会重算部件透明度，隐藏得隔一会儿重新压一次，否则一会儿又冒出来
+      if (hiddenParts.length && now - lastHideAt > 120) {
+        lastHideAt = now;
+        applyHiddenParts();
+      }
+
       var lean = gazeX * Math.min(8, window.innerWidth * 0.010);
       model.position.x = baseX + lean;
       var dip = now - touchedAt;
@@ -508,6 +515,9 @@
       faceMode = on === true;
       try { document.body.classList.toggle("face", faceMode); } catch (e) {}
       fit();
+      // 这一步立即算没有意义：宽高还在 SwiftUI 的弹簧动画里，读到的是中间某一帧。
+      // 等它落定再补几次，圆圈模式的取景才对得上
+      [120, 420, 900].forEach(function (d) { setTimeout(fit, d); });
       return true;
     },
     setConfig: function (obj) {
