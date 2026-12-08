@@ -37,16 +37,16 @@ struct SessionsView: View {
     private var navBar: some View {
         ZStack {
             Text("会话")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(Palette.ink)
+                .font(.system(.body, weight: .semibold))
+                .foregroundStyle(Palette.ink)
 
             HStack {
                 Button {
                     close()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(Color(hex: 0x9AA3AE))
+                        .font(.system(.callout, weight: .medium))
+                        .foregroundStyle(Palette.dotGray)
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                 }
@@ -57,11 +57,11 @@ struct SessionsView: View {
 
                 HStack(spacing: 2) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) { showMenu.toggle() }
+                        withAnimation(.spring(response: 0.16, dampingFraction: 0.86)) { showMenu.toggle() }
                     } label: {
                         Image(systemName: Icon.filter)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(Palette.inkSoft)
+                            .font(.system(.callout, weight: .medium))
+                            .foregroundStyle(Palette.inkSoft)
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
@@ -71,8 +71,8 @@ struct SessionsView: View {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
                     } label: {
                         Image(systemName: Icon.newChat)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(Palette.inkSoft)
+                            .font(.system(.callout, weight: .medium))
+                            .foregroundStyle(Palette.inkSoft)
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
@@ -92,14 +92,14 @@ struct SessionsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
                     Image(systemName: "folder")
-                        .font(.system(size: 15))
-                        .foregroundColor(Color(hex: 0x6E7885))
+                        .font(.system(.callout))
+                        .foregroundStyle(Palette.iconGray)
                     Text("默认工作区")
-                        .font(.system(size: 15.5))
-                        .foregroundColor(Palette.inkSoft)
+                        .font(.system(.callout))
+                        .foregroundStyle(Palette.inkSoft)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color(hex: 0xC2C8D1))
+                        .font(.system(.caption2, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0xC2C8D1))
                     Spacer()
                 }
                 .padding(.horizontal, 22)
@@ -108,8 +108,8 @@ struct SessionsView: View {
 
                 if store.sessions.isEmpty {
                     Text("还没有会话，点右上角那个笔新建一个")
-                        .font(.system(size: 14))
-                        .foregroundColor(Palette.faint)
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.faint)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
                 } else {
@@ -119,18 +119,18 @@ struct SessionsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Text(s.name)
-                                    .font(.system(size: 16.5))
-                                    .foregroundColor(Palette.ink)
+                                    .font(.system(.callout))
+                                    .foregroundStyle(Palette.ink)
                                     .lineLimit(1)
                                 Spacer()
                                 if s.pinned {
                                     Image(systemName: Icon.pin)
-                                        .font(.system(size: 11))
-                                        .foregroundColor(Color(hex: 0xB8BFC8))
+                                        .font(.system(.caption2))
+                                        .foregroundStyle(Color(hex: 0xB8BFC8))
                                 }
                                 Text(s.time)
-                                    .font(.system(size: 13.5))
-                                    .foregroundColor(Palette.faint)
+                                    .font(.system(.footnote))
+                                    .foregroundStyle(Palette.faint)
                                     .frame(minWidth: 44, alignment: .trailing)
                             }
                             .padding(.horizontal, 22)
@@ -144,8 +144,8 @@ struct SessionsView: View {
                         showAll = true
                     } label: {
                         Text(showAll ? "已经到底了" : "展开其余会话")
-                            .font(.system(size: 15))
-                            .foregroundColor(Palette.dim)
+                            .font(.system(.callout))
+                            .foregroundStyle(Palette.dim)
                             .padding(.horizontal, 22)
                             .padding(.vertical, 16)
                     }
@@ -166,7 +166,7 @@ struct SessionsView: View {
                     menuItem(icon: "folder", title: "按工作区", checked: sortBy == 1) { sortBy = 1 }
 
                     Rectangle()
-                        .fill(Color(hex: 0x8C9BAF).opacity(0.18))
+                        .fill(Palette.hairline.opacity(0.18))
                         .frame(height: 1)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 2)
@@ -189,19 +189,19 @@ struct SessionsView: View {
                           action: @escaping () -> Void) -> some View {
         Button {
             action()
-            withAnimation(.easeOut(duration: 0.16)) { showMenu = false }
+            withAnimation(.spring(response: 0.16, dampingFraction: 0.86)) { showMenu = false }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: checked ? "checkmark" : "square.dashed")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(checked ? Palette.ink : .clear)
+                    .font(.system(.caption2, weight: .bold))
+                    .foregroundStyle(checked ? Palette.ink : .clear)
                     .frame(width: 16)
                 Image(systemName: icon)
-                    .font(.system(size: 17))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.body))
+                    .foregroundStyle(Palette.inkSoft)
                 Text(title)
-                    .font(.system(size: 16))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                 Spacer()
             }
             .padding(.horizontal, 18)
@@ -215,39 +215,39 @@ struct SessionsView: View {
 
     private var newSessionSheet: some View {
         ZStack(alignment: .bottom) {
-            Color(hex: 0x141E2D).opacity(0.28)
+            Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.24)) { showNew = false }
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
                 }
 
             VStack(spacing: 12) {
                 Capsule()
-                    .fill(Color(hex: 0xCDD3DB))
+                    .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
                 Text("新会话")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
                     .padding(.bottom, 2)
 
                 VStack(spacing: 0) {
                     modelRow("DeepSeek V4.1 Flash", sub: "快，日常够用", id: "flash")
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     modelRow("DeepSeek V4", sub: "想得更久，写长东西用", id: "v4")
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     Button {
                         openSettings("model")
                     } label: {
                         HStack {
                             Text("自定义渠道")
-                                .font(.system(size: 15.5))
-                                .foregroundColor(Palette.inkSoft)
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.inkSoft)
                             Spacer()
                             Text("未配置")
-                                .font(.system(size: 14))
-                                .foregroundColor(Palette.dim)
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.dim)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
@@ -271,10 +271,10 @@ struct SessionsView: View {
                                 openSettings("home")
                             }
                         }
-                        .background(Color(hex: 0xF8FAFD).opacity(0.6))
+                        .background(Palette.cardSoft.opacity(0.6))
                     }
 
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
 
                     expandRow(icon: "cpu", title: "模式", value: pickedMode, expanded: $modeExpanded)
                     if modeExpanded {
@@ -286,7 +286,7 @@ struct SessionsView: View {
                                 }
                             }
                         }
-                        .background(Color(hex: 0xF8FAFD).opacity(0.6))
+                        .background(Palette.cardSoft.opacity(0.6))
                     }
                 }
                 .background(cardBG)
@@ -294,15 +294,15 @@ struct SessionsView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Image(systemName: "shield")
-                            .font(.system(size: 17))
-                            .foregroundColor(Palette.inkSoft)
+                            .font(.system(.body))
+                            .foregroundStyle(Palette.inkSoft)
                         Text("完全权限")
-                            .font(.system(size: 15.5))
-                            .foregroundColor(Palette.inkSoft)
+                            .font(.system(.callout))
+                            .foregroundStyle(Palette.inkSoft)
                         Spacer()
                         Image(systemName: "checkmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(Palette.ink)
+                            .font(.system(.footnote, weight: .bold))
+                            .foregroundStyle(Palette.ink)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -313,15 +313,15 @@ struct SessionsView: View {
                     store.currentMode = AgentMode.all.first { $0.name == pickedMode } ?? AgentMode.all[6]
                     store.currentWorkspace = pickedWS
                     store.startNewSession()
-                    withAnimation(.easeOut(duration: 0.24)) { showNew = false }
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
                     close()
                 } label: {
                     Text("开始")
-                        .font(.system(size: 16.5, weight: .medium))
-                        .foregroundColor(.white)
+                        .font(.system(.callout, weight: .medium))
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 52)
-                        .background(Capsule().fill(Color(hex: 0x111418)))
+                        .background(Capsule().fill(Palette.iconDeep))
                 }
                 .buttonStyle(RowPressStyle())
                 .padding(.top, 4)
@@ -345,17 +345,17 @@ struct SessionsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 15.5))
-                        .foregroundColor(newModel == id ? Palette.blue : Palette.inkSoft)
+                        .font(.system(.callout))
+                        .foregroundStyle(newModel == id ? Palette.blue : Palette.inkSoft)
                     Text(sub)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(hex: 0x98A2AE))
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.tagText)
                 }
                 Spacer()
                 if newModel == id {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(Palette.blue)
+                        .font(.system(.footnote, weight: .bold))
+                        .foregroundStyle(Palette.blue)
                 }
             }
             .padding(.horizontal, 16)
@@ -368,22 +368,22 @@ struct SessionsView: View {
     private func expandRow(icon: String, title: String, value: String,
                            expanded: Binding<Bool>) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.2)) { expanded.wrappedValue.toggle() }
+            withAnimation(.spring(response: 0.2, dampingFraction: 0.82)) { expanded.wrappedValue.toggle() }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 17))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.body))
+                    .foregroundStyle(Palette.inkSoft)
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.inkSoft)
                 Spacer()
                 Text(value)
-                    .font(.system(size: 14))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.subheadline))
+                    .foregroundStyle(Palette.dim)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color(hex: 0xC9CFD8))
+                    .font(.system(.caption, weight: .semibold))
+                    .foregroundStyle(Palette.chevron)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -397,12 +397,12 @@ struct SessionsView: View {
             HStack(spacing: 8) {
                 if on {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(Palette.blue)
+                        .font(.system(.caption2, weight: .bold))
+                        .foregroundStyle(Palette.blue)
                 }
                 Text(name)
                     .font(.system(size: 15, weight: on ? .medium : .regular))
-                    .foregroundColor(on ? Palette.blue : Palette.inkSoft)
+                    .foregroundStyle(on ? Palette.blue : Palette.inkSoft)
                 Spacer()
             }
             .padding(.leading, 48)

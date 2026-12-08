@@ -169,7 +169,7 @@ struct CyberMapView: View {
                 ConsentOverlay(
                     onAgree: {
                         consentGiven = true
-                        withAnimation(.easeOut(duration: 0.22)) { showConsent = false }
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) { showConsent = false }
                     },
                     onLeave: { dismiss() }
                 )
@@ -201,10 +201,10 @@ struct CyberMapView: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(hex: 0x9FE9FF))
+                    .foregroundStyle(MapPalette.accentSoft)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color.black.opacity(0.42)))
-                    .overlay(Circle().stroke(Color(hex: 0x3FB6FF).opacity(0.32), lineWidth: 0.6))
+                    .overlay(Circle().stroke(MapPalette.line.opacity(0.32), lineWidth: 0.6))
             }
 
             Spacer()
@@ -213,16 +213,16 @@ struct CyberMapView: View {
                 HStack(spacing: 5) {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(Color(hex: 0xFFCE5C))
+                        .tint(MapPalette.warn)
                     Text("探测中")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color(hex: 0xFFCE5C))
+                        .foregroundStyle(MapPalette.warn)
                 }
                 .padding(.trailing, 2)
             } else if openPorts > 0 {
                 Text("\(openPorts) 端口")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(hex: 0x5EE7A8))
+                    .foregroundStyle(MapPalette.ok)
                     .padding(.trailing, 2)
             }
 
@@ -237,11 +237,11 @@ struct CyberMapView: View {
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .lineLimit(1)
                 }
-                .foregroundStyle(Color(hex: 0x9FE9FF))
+                .foregroundStyle(MapPalette.accentSoft)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(Color.black.opacity(0.42)))
-                .overlay(Capsule().stroke(Color(hex: 0x3FB6FF).opacity(0.32), lineWidth: 0.6))
+                .overlay(Capsule().stroke(MapPalette.line.opacity(0.32), lineWidth: 0.6))
             }
         }
         .padding(.horizontal, 14)
@@ -259,14 +259,14 @@ struct CyberMapView: View {
             } label: {
                 Image(systemName: paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(paused ? Color(hex: 0x0A1A12) : Color(hex: 0x9FE9FF))
+                    .foregroundStyle(paused ? MapPalette.onAccent : MapPalette.accentSoft)
                     .frame(width: 38, height: 38)
                     .background(
                         Circle().fill(paused
-                            ? Color(hex: 0x5EE7A8)
+                            ? MapPalette.ok
                             : Color.black.opacity(0.48))
                     )
-                    .overlay(Circle().stroke(Color(hex: 0x3FB6FF).opacity(paused ? 0 : 0.34),
+                    .overlay(Circle().stroke(MapPalette.line.opacity(paused ? 0 : 0.34),
                                              lineWidth: 0.6))
             }
 
@@ -274,9 +274,9 @@ struct CyberMapView: View {
             HStack(spacing: 6) {
                 TextField("", text: $input,
                           prompt: Text("说点什么…")
-                              .foregroundColor(Color(hex: 0x6E8FA8)))
+                              .foregroundStyle(MapPalette.hint))
                     .font(.system(size: 14))
-                    .foregroundStyle(Color(hex: 0xDFF6FF))
+                    .foregroundStyle(MapPalette.body)
                     .focused($inputFocused)
                     .submitLabel(.send)
                     .onSubmit(sendMsg)
@@ -286,10 +286,10 @@ struct CyberMapView: View {
                 Button(action: sendMsg) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 13, weight: .heavy))
-                        .foregroundStyle(canSend ? Color(hex: 0x04121E) : Color(hex: 0x40606E))
+                        .foregroundStyle(canSend ? MapPalette.onAccent : MapPalette.accentDeep)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(canSend
-                            ? Color(hex: 0x7EE7FF)
+                            ? MapPalette.accent
                             : Color.white.opacity(0.06)))
                 }
                 .disabled(!canSend)
@@ -301,7 +301,7 @@ struct CyberMapView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color(hex: 0x3FB6FF).opacity(0.3), lineWidth: 0.6)
+                    .stroke(MapPalette.line.opacity(0.3), lineWidth: 0.6)
             )
         }
         .padding(.horizontal, 14)
@@ -420,10 +420,10 @@ private struct ConsentOverlay: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color(hex: 0xFFCE5C))
+                        .foregroundStyle(MapPalette.warn)
                     Text("风险提示")
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color(hex: 0xFFE9B8))
+                        .foregroundStyle(MapPalette.warnText)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -435,25 +435,25 @@ private struct ConsentOverlay: View {
 
                 Text("继续即表示你已阅读并同意以上内容。")
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(hex: 0x7E9CB0))
+                    .foregroundStyle(MapPalette.accentDim)
 
                 VStack(spacing: 9) {
                     Button(action: onAgree) {
                         Text("我已知悉，进入")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0x04121E))
+                            .foregroundStyle(MapPalette.onAccent)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(hex: 0x7EE7FF))
+                                    .fill(MapPalette.accent)
                             )
                     }
 
                     Button(action: onLeave) {
                         Text("返回")
                             .font(.system(size: 13))
-                            .foregroundStyle(Color(hex: 0x7E9CB0))
+                            .foregroundStyle(MapPalette.accentDim)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                     }
@@ -463,11 +463,11 @@ private struct ConsentOverlay: View {
             .padding(22)
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(hex: 0x0A1622).opacity(0.97))
+                    .fill(MapPalette.panel.opacity(0.97))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(Color(hex: 0xFFCE5C).opacity(0.28), lineWidth: 0.8)
+                    .stroke(MapPalette.warn.opacity(0.28), lineWidth: 0.8)
             )
             .padding(.horizontal, 24)
         }
@@ -475,7 +475,7 @@ private struct ConsentOverlay: View {
 
     private func bullet(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 7) {
-            Text("·").foregroundStyle(Color(hex: 0xFFCE5C))
+            Text("·").foregroundStyle(MapPalette.warn)
             // 用 LocalizedStringKey 才能吃到 **粗体**，直接给 String 会当纯文本
             Text(LocalizedStringKey(text))
                 .font(.system(size: 12.5))

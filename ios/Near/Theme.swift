@@ -15,22 +15,58 @@ extension Color {
 enum Palette {
     static let bg = Color(hex: 0xF7F8FA)
     static let card = Color.white
-    static let ink = Color(hex: 0x14181D)
+    static let ink = Palette.ink
     static let inkSoft = Color(hex: 0x3B424B)
     static let inkNav = Color(hex: 0x15181D)
     static let dim = Color(hex: 0x8A9099)
     static let dimSoft = Color(hex: 0x99A0AA)
     static let dimFaint = Color(hex: 0xA7AEB8)
-    static let faint = Color(hex: 0xB6BCC5)
-    static let line = Color(hex: 0xEDEFF2)
+    static let faint = Palette.faint
+    static let line = Palette.line
     static let fail = Color(hex: 0xD9534F)
     static let failSoft = Color(hex: 0xC08E86)
-    static let blue = Color(hex: 0x2F7CF6)
+    static let blue = Palette.blue
     static let meTop = Color(hex: 0x8FCCFF)
     static let meBottom = Color(hex: 0x63B4F7)
     static let herBubble = Color(hex: 0xF0F2F5, alpha: 0.86)
     static let green = Color(hex: 0x34C759)
-    static let shadow = Color(hex: 0x183050)
+    static let shadow = Palette.shadow
+
+    // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
+    // 想统一调一次改不动。语义一样就并成一个名字
+    static let hairline = Palette.hairline     // 分隔线
+    static let chevron = Palette.chevron      // 右箭头
+    static let iconDeep = Palette.iconDeep     // 深色图标
+    static let iconGray = Palette.iconGray     // 次要图标
+    static let inkMuted = Palette.inkMuted     // 弱化正文
+    static let placeholder = Palette.placeholder  // 占位字
+    static let tagText = Palette.tagText      // 标签字
+    static let dotGray = Palette.dotGray      // 小圆点
+    static let knob = Palette.knob         // 开关滑钮
+    static let knobOff = Palette.knobOff      // 开关关态
+    static let cardSoft = Palette.cardSoft     // 浅卡片
+    static let veil = Palette.veil         // 玻璃上那层薄白
+    static let orbTop = Palette.orbTop       // 球面渐变上
+    static let orbBottom = Palette.orbBottom    // 球面渐变下
+    static let link = Palette.link         // 链接 / 强调
+}
+
+/// 攻击地图那一页是深色独立界面，配色跟主界面不是一套，单独放
+enum MapPalette {
+    static let bg = Color(hex: 0x04060C)
+    static let accent = Color(hex: 0x7EE7FF)
+    static let accentSoft = Color(hex: 0x9FE9FF)
+    static let accentDim = Color(hex: 0x7E9CB0)
+    static let accentDeep = Color(hex: 0x40606E)
+    static let line = Color(hex: 0x3FB6FF)
+    static let panel = Color(hex: 0x0A1622)
+    static let warn = Color(hex: 0xFFCE5C)
+    static let warnText = Color(hex: 0xFFE9B8)
+    static let ok = Color(hex: 0x5EE7A8)
+    static let onAccent = Color(hex: 0x04121E)
+    static let body = Color(hex: 0xDFF6FF)
+    static let hint = Color(hex: 0x6E8FA8)
+    static let danger = Color(hex: 0xE0603F)
 }
 
 // MARK: - 背景
@@ -107,7 +143,7 @@ struct GlassSurface: View {
                 .overlay {
                     if veil > 0 {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(Color(hex: 0xF4F8FD).opacity(veil))
+                            .fill(Palette.veil.opacity(veil))
                     }
                 }
                 .overlay {
@@ -125,7 +161,7 @@ struct GlassSurface: View {
         ZStack {
             UIBlurEffectView(style: thin ? .systemUltraThinMaterial : .systemThinMaterialLight)
             if veil > 0 {
-                Color(hex: 0xF4F8FD).opacity(veil)
+                Palette.veil.opacity(veil)
             }
         }
         .clipShape(shape)
@@ -170,15 +206,30 @@ struct UIBlurEffectView: UIViewRepresentable {
 }
 
 /// 按下去会缩一点、亮一点——玻璃块的手感
+// MARK: - 触觉
+
+/// 震动。Apple 的规矩是每个有意义的操作都得给一下，不然按了跟按墙一样
+enum Haptics {
+    static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    static func soft() { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
+    static func rigid() { UIImpactFeedbackGenerator(style: .rigid).impactOccurred() }
+    static func select() { UISelectionFeedbackGenerator().selectionChanged() }
+    static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    static func warn() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+}
+
 struct GlassPressStyle: ButtonStyle {
     /// 玻璃按下去必须看得出来。原来只缩 0.965、亮 0.05，肉眼基本没感觉，
-    /// 用户会以为按钮是死的
+    /// 用户会以为按钮是死的。顺手在这儿挂上震动，一处改动覆盖所有玻璃按钮
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
             .brightness(configuration.isPressed ? 0.09 : 0)
             .opacity(configuration.isPressed ? 0.82 : 1)
             .animation(.spring(response: 0.24, dampingFraction: 0.66), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed { Haptics.soft() }
+            }
     }
 }
 
@@ -189,7 +240,65 @@ struct RowPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .brightness(configuration.isPressed ? -0.055 : 0)
-            .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+            .animation(.spring(response: 0.13, dampingFraction: 0.86), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed { Haptics.select() }
+            }
+    }
+}
+
+// MARK: - 内容层卡片
+
+extension View {
+    /// 内容层的卡片底。Apple 的规矩是 Liquid Glass 只贴给浮在内容上面的控件，
+    /// 卡片、整行、背景这些属于内容层，用标准材质或实色，不能上玻璃。
+    /// 视觉上跟原来的玻璃几乎一样（本来也是模糊打底），但折射没了、性能更省
+    @ViewBuilder
+    func contentCard(radius: CGFloat = 20, material: Material = .regularMaterial) -> some View {
+        self.background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(material)
+        )
+    }
+}
+
+// MARK: - 玻璃控件底
+
+extension View {
+    /// 圆形玻璃底。关键是玻璃要长在**按钮 label 里面**：
+    /// 以前是拿 GlassSurface 垫在 ZStack 背后、还挂了 allowsHitTesting(false)，
+    /// 触摸永远到不了玻璃上，`.interactive()` 就完全收不到按压，看着像死的
+    @ViewBuilder
+    func glassCircle(_ size: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .frame(width: size, height: size)
+                .glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            self
+                .frame(width: size, height: size)
+                .background(UIBlurEffectView(style: .systemThinMaterialLight))
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 1))
+        }
+    }
+
+    /// 胶囊玻璃底，同样长在 label 上
+    @ViewBuilder
+    func glassCapsule() -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            self
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(UIBlurEffectView(style: .systemThinMaterialLight))
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.62), lineWidth: 1))
+        }
     }
 }
 
@@ -249,7 +358,7 @@ struct NearSwitch: View {
                 .padding(.horizontal, 2)
         }
         .frame(width: 46, height: 28)
-        .animation(.easeOut(duration: 0.2), value: on)
+        .animation(.spring(response: 0.2, dampingFraction: 0.86), value: on)
         .contentShape(Rectangle())
         .onTapGesture { on.toggle() }
     }
@@ -264,8 +373,8 @@ struct NearSegment: View {
         HStack(spacing: 4) {
             ForEach(Array(options.enumerated()), id: \.offset) { idx, name in
                 Text(name)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(idx == pick ? Palette.ink : Color(hex: 0x6E7783))
+                    .font(.system(.caption))
+                    .foregroundStyle(idx == pick ? Palette.ink : Color(hex: 0x6E7783))
                     .lineLimit(1)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
@@ -281,7 +390,7 @@ struct NearSegment: View {
                         }
                     )
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { pick = idx } }
+                    .onTapGesture { withAnimation(.spring(response: 0.15, dampingFraction: 0.86)) { pick = idx } }
             }
         }
         .padding(3)
@@ -301,8 +410,8 @@ struct NamePill: View {
     var body: some View {
         VStack(spacing: 1.5) {
             Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(Color(hex: 0x2E343C))
+                .font(.system(.footnote, weight: .semibold))
+                .foregroundStyle(Color(hex: 0x2E343C))
                 .tracking(0.4)
 
             if !status.isEmpty {
@@ -313,8 +422,8 @@ struct NamePill: View {
                             .frame(width: 4.5, height: 4.5)
                     }
                     Text(status)
-                        .font(.system(size: 11))
-                        .foregroundColor(Color(hex: 0x8B939E))
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.placeholder)
                         .lineLimit(1)
                 }
             }

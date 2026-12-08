@@ -111,16 +111,16 @@ struct ChatView: View {
         .overlay(alignment: .top) {
             if let t = toastText {
                 Text(t)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(.white)
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
-                    .background(Capsule().fill(Color(hex: 0x14181D).opacity(0.9)))
+                    .background(Capsule().fill(Palette.ink.opacity(0.9)))
                     .padding(.top, Screen.top + 68)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                            withAnimation(.easeOut(duration: 0.2)) { toastText = nil }
+                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { toastText = nil }
                         }
                     }
             }
@@ -285,6 +285,11 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // 全身形态也往下让一点，别让她的头钻到灵动岛后面
         .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
+        // 键盘一起来她就让开：不然她占着上半屏，消息全被压在键盘下沿那条缝里
+        .opacity(kbHeight > 0 ? 0 : 1)
+        .scaleEffect(kbHeight > 0 ? 0.92 : 1, anchor: .top)
+        .allowsHitTesting(kbHeight == 0)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: kbHeight > 0)
     }
 
     /// 朗读：再点一次就停
@@ -372,10 +377,15 @@ struct ChatView: View {
                     // LazyVStack 里光给 transition 不一定会动，得挂个值盯着
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
-                    .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
+                    // 键盘一起来，顶上那片给角色留的地方必须收掉。
+                    // 不收的话：顶部两百多 + 底部「键盘高 + 70」，加起来比屏幕还高，
+                    // 中间那点缝什么都塞不下 —— 就是打开键盘一片空白
+                    .padding(.top, kbHeight > 0
+                             ? 8
+                             : (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
                     // 键盘弹起来时消息区得让位，留白只给「键盘高 + 输入条那一截」；
                     // 平时是 240 + 安全区。之前两个直接相加，留白快 700，消息被顶到半空
-                    .padding(.bottom, kbHeight > 0 ? kbHeight + 70 : 240 + Screen.bottom)
+                    .padding(.bottom, kbHeight > 0 ? kbHeight + 62 : 240 + Screen.bottom)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -385,7 +395,7 @@ struct ChatView: View {
             .simultaneousGesture(
                 TapGesture().onEnded {
                     if textSelectable {
-                        withAnimation(.easeOut(duration: 0.2)) { textSelectable = false }
+                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { textSelectable = false }
                     }
                 }
             )
@@ -406,13 +416,13 @@ struct ChatView: View {
                 )
             )
             .onChange(of: store.items.count) { _ in
-                withAnimation(.easeOut(duration: 0.24)) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
             .onChange(of: kbHeight) { _ in
-                withAnimation(.easeOut(duration: 0.25)) {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
@@ -433,9 +443,9 @@ struct ChatView: View {
             if m.role == .me { Spacer(minLength: 48) }
 
             Text(m.text)
-                .font(.system(size: 16))
+                .font(.system(.callout))
                 .lineSpacing(5.6)
-                .foregroundColor(m.role == .me ? .white : Palette.inkSoft)
+                .foregroundStyle(m.role == .me ? .white : Palette.inkSoft)
                 .padding(.horizontal, 17)
                 .padding(.vertical, 13)
                 .background(
@@ -454,13 +464,13 @@ struct ChatView: View {
                 .clipShape(BubbleShape(mine: m.role == .me))
                 .overlay(
                     BubbleShape(mine: m.role == .me)
-                        .stroke(m.role == .me ? Color.clear : Color(hex: 0xEDEFF2),
+                        .stroke(m.role == .me ? Color.clear : Palette.line,
                                 lineWidth: 1)
                 )
                 .shadow(
                     color: m.role == .me
                         ? Color(hex: 0x58A8F0).opacity(0.18)
-                        : Color(hex: 0x183050).opacity(0.05),
+                        : Palette.shadow.opacity(0.05),
                     radius: 9, x: 0, y: 5
                 )
                 .contextMenu {
@@ -476,7 +486,7 @@ struct ChatView: View {
                         // 必须延迟一下：菜单关掉的那一下手指抬起会触发外面的
                         // TapGesture，立刻把开关又关回去，等于点了没用
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                            withAnimation(.easeOut(duration: 0.2)) { textSelectable = true }
+                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { textSelectable = true }
                         }
                     } label: {
                         Label("选择文本", systemImage: "text.cursor")
@@ -491,7 +501,7 @@ struct ChatView: View {
                     }
 
                     Button {
-                        withAnimation(.easeInOut(duration: 0.24)) {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
                             store.fork(from: m.id)
                         }
                     } label: {
@@ -517,7 +527,7 @@ struct ChatView: View {
                     Divider()
 
                     Button(role: .destructive) {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
                             store.deleteMessage(m.id)
                         }
                     } label: {
@@ -538,7 +548,7 @@ struct ChatView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeOut(duration: 0.22)) {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
                     if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
                 }
             } label: {
@@ -549,23 +559,23 @@ struct ChatView: View {
                             .frame(width: 12, height: 12)
                     } else {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 10))
+                            .font(.system(.caption2))
                     }
                     Text(running ? "正在想…" : "想过 \(m.thinking.count) 字")
-                        .font(.system(size: 12))
+                        .font(.system(.caption))
                     Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(.caption2, weight: .semibold))
                 }
-                .foregroundColor(Palette.dimFaint)
+                .foregroundStyle(Palette.dimFaint)
                 .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
 
             if open {
                 Text(m.thinking)
-                    .font(.system(size: 13))
+                    .font(.system(.footnote))
                     .lineSpacing(4)
-                    .foregroundColor(Palette.dim)
+                    .foregroundStyle(Palette.dim)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -580,15 +590,15 @@ struct ChatView: View {
     private func toolRow(_ t: ToolLine) -> some View {
         HStack(spacing: 6) {
             Text(t.text)
-                .font(.system(size: 12))
-                .foregroundColor(Palette.dimFaint)
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dimFaint)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             if t.style == .failed {
                 Text("失败")
-                    .font(.system(size: 12))
-                    .foregroundColor(Palette.failSoft)
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.failSoft)
             }
         }
         .frame(maxWidth: .infinity)
@@ -604,7 +614,7 @@ struct ChatView: View {
 
             Text("探索未至之境")
                 .font(.system(size: 31, weight: .bold))
-                .foregroundColor(Color(hex: 0x111418))
+                .foregroundStyle(Palette.iconDeep)
                 .tracking(0.6)
 
             HStack(spacing: 10) {
@@ -612,7 +622,7 @@ struct ChatView: View {
                     showWorkspacePicker = true
                 }
                 pill(icon: "square.grid.2x2", text: store.currentMode.name) {
-                    withAnimation(.easeOut(duration: 0.26)) { showModePanel = true }
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }
 
@@ -625,15 +635,15 @@ struct ChatView: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(Color(hex: 0x5F6873))
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.inkMuted)
                 Text(text)
-                    .font(.system(size: 14))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.subheadline))
+                    .foregroundStyle(Palette.inkSoft)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(Color(hex: 0xB6BCC5))
+                    .font(.system(.caption2, weight: .semibold))
+                    .foregroundStyle(Palette.faint)
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 11)
@@ -653,22 +663,18 @@ struct ChatView: View {
                 Button {
                     store.showSessions = true
                 } label: {
-                    ZStack {
-                        GlassSurface(radius: 22, strength: 1.1)
-                            .frame(width: 44, height: 44)
-                            .allowsHitTesting(false)
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(Color(hex: 0x111418))
-                    }
-                    .contentShape(Circle())
+                    Image(systemName: "chevron.left")
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(Palette.iconDeep)
+                        .glassCircle(44)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressStyle())
 
                 // 会话名就挂在返回旁边，长按能改名、能复制 ID
                 Text(store.sessionName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 150, alignment: .leading)
@@ -709,14 +715,10 @@ struct ChatView: View {
                 Button {
                     showMap = true
                 } label: {
-                    ZStack {
-                        GlassSurface(radius: 15, strength: 0.8)
-                            .frame(width: 30, height: 30)
-                            .allowsHitTesting(false)
-                        Image(systemName: "globe.asia.australia.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color(hex: 0x4FA8D8))
-                    }
+                    Image(systemName: "globe.asia.australia.fill")
+                        .font(.system(.footnote, weight: .semibold))
+                        .foregroundStyle(Palette.link)
+                        .glassCircle(30)
                 }
                 .buttonStyle(GlassPressStyle())
                 .offset(y: 3)
@@ -757,8 +759,8 @@ struct ChatView: View {
                         .frame(width: 34, height: 34)
                         .allowsHitTesting(false)
                     Image(systemName: showPlus ? "xmark" : "plus")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(Color(hex: 0x6E7885))
+                        .font(.system(.callout, weight: .medium))
+                        .foregroundStyle(Palette.iconGray)
                 }
                 .frame(width: 34, height: 34)
                 // 玻璃那层是 Color.clear，不吃触摸；不铺满，只有中间那个小 + 能点，
@@ -770,8 +772,8 @@ struct ChatView: View {
 
             // 多行自适应：最多五行，再多就在里面滚
             TextField("和她说点什么", text: $store.input, axis: .vertical)
-                .font(.system(size: 16))
-                .foregroundColor(Palette.ink)
+                .font(.system(.callout))
+                .foregroundStyle(Palette.ink)
                 .lineLimit(1...5)
                 .fixedSize(horizontal: false, vertical: true)
                 .focused($inputFocused)
@@ -788,7 +790,7 @@ struct ChatView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(store.busy ? Palette.fail : Color(hex: 0x111418))
+                        .fill(store.busy ? Palette.fail : Palette.iconDeep)
                         .frame(width: 34, height: 34)
                         .shadow(
                             color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
@@ -796,7 +798,7 @@ struct ChatView: View {
                         )
                     Image(systemName: store.busy ? Icon.stop : Icon.send)
                         .font(.system(size: store.busy ? 11 : 12, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundStyle(.white)
                 }
                 .frame(width: 34, height: 34)
             }
@@ -806,7 +808,7 @@ struct ChatView: View {
         .padding(.trailing, 6)
         .padding(.vertical, 8)
         .frame(minHeight: 50)
-        .animation(.easeOut(duration: 0.2), value: store.busy)
+        .animation(.spring(response: 0.2, dampingFraction: 0.86), value: store.busy)
         // 椭圆胶囊，跟底栏一个厚度
         .background(
             GlassSurface(radius: 25, thin: false, glow: inputFocused,
@@ -822,30 +824,30 @@ struct ChatView: View {
             Color.black.opacity(0.22)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                 }
 
             VStack(spacing: 0) {
                 Text("工作区")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.dim)
                     .padding(.top, 14)
                     .padding(.bottom, 8)
 
                 ForEach(store.workspaces) { ws in
                     Button {
                         store.currentWorkspace = ws.name
-                        withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                     } label: {
                         HStack(spacing: 10) {
                             Text(ws.name)
-                                .font(.system(size: 16))
-                                .foregroundColor(Palette.ink)
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.ink)
                             Spacer()
                             if ws.name == store.currentWorkspace {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(Palette.ink)
+                                    .font(.system(.footnote, weight: .semibold))
+                                    .foregroundStyle(Palette.ink)
                             }
                         }
                         .padding(.horizontal, 20)
@@ -857,11 +859,11 @@ struct ChatView: View {
 
                 Button {
                     openSettings("home")
-                    withAnimation(.easeOut(duration: 0.2)) { showWorkspacePicker = false }
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                 } label: {
                     Text("＋ 添加工作区")
-                        .font(.system(size: 15))
-                        .foregroundColor(Palette.inkSoft)
+                        .font(.system(.callout))
+                        .foregroundStyle(Palette.inkSoft)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 14)
@@ -881,16 +883,16 @@ struct ChatView: View {
 
     private var plusSheet: some View {
         ZStack(alignment: .bottom) {
-            Color(hex: 0x141E2D).opacity(0.28)
+            Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.24)) { showPlus = false }
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showPlus = false }
                     store.sheetOpen = false
                 }
 
             VStack(spacing: 14) {
                 Capsule()
-                    .fill(Color(hex: 0xCDD3DB))
+                    .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
@@ -910,10 +912,10 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     sheetRow(icon: Icon.quote, title: "引用文件或对话",
                              action: { tip("引用功能还没接。") })
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     sheetRow(icon: Icon.command, title: "指令",
                              action: { tip("指令还没接。") })
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
                              action: { openSettings("model") })
                 }
@@ -923,9 +925,9 @@ struct ChatView: View {
 
                 VStack(spacing: 0) {
                     switchRow(icon: Icon.plan, title: "计划模式", key: "plan", on: false)
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     switchRow(icon: Icon.think, title: "思考", key: "think", on: true)
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     switchRow(icon: Icon.team, title: "智能体团队协作",
                               subtitle: "用共享任务板协调多个智能体的分工，复杂任务表现更好",
                               key: "team", on: false)
@@ -960,11 +962,11 @@ struct ChatView: View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.title2, weight: .light))
+                    .foregroundStyle(Palette.inkSoft)
                 Text(name)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.inkSoft)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 84)
@@ -975,7 +977,7 @@ struct ChatView: View {
 
     /// 点了还没接上的东西：关面板 + 说一句，别让人干瞪眼
     private func tip(_ text: String) {
-        withAnimation(.easeOut(duration: 0.22)) { showPlus = false }
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) { showPlus = false }
         store.sheetOpen = false
         store.isEmptySession = false
         store.items.append(.msg(ChatMessage(role: .her, text: text)))
@@ -988,21 +990,21 @@ struct ChatView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.body, weight: .regular))
+                    .foregroundStyle(Palette.inkSoft)
                     .frame(width: 21)
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.inkSoft)
                 Spacer()
                 if let v = value {
                     Text(v)
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(hex: 0x8B939E))
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.placeholder)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color(hex: 0xC9CFD8))
+                    .font(.system(.caption, weight: .semibold))
+                    .foregroundStyle(Palette.chevron)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -1015,17 +1017,17 @@ struct ChatView: View {
                            key: String, on: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 18, weight: .regular))
-                .foregroundColor(Palette.inkSoft)
+                .font(.system(.body, weight: .regular))
+                .foregroundStyle(Palette.inkSoft)
                 .frame(width: 21)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.inkSoft)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.inkSoft)
                 if let s = subtitle {
                     Text(s)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(hex: 0x98A2AE))
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.tagText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1042,20 +1044,20 @@ struct ChatView: View {
         VStack(spacing: 0) {
             ZStack {
                 Text("模式")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.body, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
 
                 HStack {
                     Spacer()
                     Button {
-                        withAnimation(.easeOut(duration: 0.26)) { showModePanel = false }
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = false }
                     } label: {
                         ZStack {
                             Circle().fill(Color.white).frame(width: 38, height: 38)
                                 .shadow(color: Palette.shadow.opacity(0.08), radius: 6, x: 0, y: 2)
                             Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(Palette.inkSoft)
+                                .font(.system(.subheadline, weight: .semibold))
+                                .foregroundStyle(Palette.inkSoft)
                         }
                     }
                     .buttonStyle(GlassPressStyle())
@@ -1070,15 +1072,15 @@ struct ChatView: View {
                     ForEach(AgentMode.all) { mode in
                         Button {
                             store.currentMode = mode
-                            withAnimation(.easeOut(duration: 0.26)) { showModePanel = false }
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = false }
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text(mode.name)
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(Palette.ink)
+                                    .font(.system(.body, weight: .semibold))
+                                    .foregroundStyle(Palette.ink)
                                 Text(mode.desc)
-                                    .font(.system(size: 14))
-                                    .foregroundColor(Color(hex: 0x5F6873))
+                                    .font(.system(.subheadline))
+                                    .foregroundStyle(Palette.inkMuted)
                                     .lineSpacing(3)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -1090,8 +1092,8 @@ struct ChatView: View {
                             .overlay(alignment: .bottomTrailing) {
                                 if mode.name == store.currentMode.name {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Color(hex: 0x111418))
+                                        .font(.system(.callout, weight: .semibold))
+                                        .foregroundStyle(Palette.iconDeep)
                                         .padding(.trailing, 18)
                                         .padding(.bottom, 16)
                                 }
@@ -1118,8 +1120,8 @@ struct ChatView: View {
                 Spacer()
                 VStack(alignment: .leading, spacing: 0) {
                     Text("工作区")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(Color(hex: 0x98A2AE))
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.tagText)
                         .padding(.horizontal, 18)
                         .padding(.top, 8)
                         .padding(.bottom, 10)
@@ -1128,15 +1130,15 @@ struct ChatView: View {
                         HStack(spacing: 8) {
                             if ws.selected {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(Palette.ink)
+                                    .font(.system(.caption, weight: .bold))
+                                    .foregroundStyle(Palette.ink)
                                     .frame(width: 16)
                             } else {
                                 Color.clear.frame(width: 16)
                             }
                             Text(ws.name)
-                                .font(.system(size: 16))
-                                .foregroundColor(Palette.ink)
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.ink)
                             Spacer()
                         }
                         .padding(.horizontal, 18)
@@ -1144,14 +1146,14 @@ struct ChatView: View {
                     }
 
                     Rectangle()
-                        .fill(Color(hex: 0x8C9BAF).opacity(0.18))
+                        .fill(Palette.hairline.opacity(0.18))
                         .frame(height: 1)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 6)
 
                     Text("＋ 添加工作区")
-                        .font(.system(size: 16))
-                        .foregroundColor(Palette.inkSoft)
+                        .font(.system(.callout))
+                        .foregroundStyle(Palette.inkSoft)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 13)
                 }

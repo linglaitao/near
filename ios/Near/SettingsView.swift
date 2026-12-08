@@ -68,8 +68,8 @@ struct SettingsView: View {
         .overlay(alignment: .bottom) {
             if let t = toast {
                 Text(t)
-                    .font(.system(size: 13))
-                    .foregroundColor(.white)
+                    .font(.system(.footnote))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(Capsule().fill(Color.black.opacity(0.78)))
@@ -86,13 +86,13 @@ struct SettingsView: View {
     private var navBar: some View {
         ZStack {
             Text(SettingsData.page(current).title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(Palette.ink)
+                .font(.system(.body, weight: .semibold))
+                .foregroundStyle(Palette.ink)
 
             HStack {
                 Button {
                     if stack.count > 1 {
-                        withAnimation(.easeInOut(duration: 0.22)) {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
                             _ = stack.removeLast()
                         }
                     } else {
@@ -104,8 +104,8 @@ struct SettingsView: View {
                             .frame(width: 32, height: 32)
                             .allowsHitTesting(false)
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(Color(hex: 0x5B6570))
+                            .font(.system(.callout, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0x5B6570))
                     }
                 }
                 .buttonStyle(RowPressStyle())
@@ -178,21 +178,21 @@ struct SettingsView: View {
                         .fill(LinearGradient(colors: [Color(hex: 0xDCEBFC), Color(hex: 0xF2F8FF)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 56, height: 56)
-                    Text("🐋").font(.system(size: 24))
+                    Text("🐋").font(.system(.title2))
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ov.name)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(Palette.ink)
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
                     Text(ov.balance)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                     HStack(spacing: 6) {
                         Circle().fill(Palette.green).frame(width: 6, height: 6)
                         Text(ov.go == "engine" ? engineSummary : ov.engine)
-                            .font(.system(size: 12.5))
-                            .foregroundColor(Color(hex: 0x4E9A72))
+                            .font(.system(.caption))
+                            .foregroundStyle(Color(hex: 0x4E9A72))
                     }
                     .padding(.top, 2)
                 }
@@ -200,11 +200,12 @@ struct SettingsView: View {
                 Spacer()
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Color(hex: 0xC9CFD8))
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(Palette.chevron)
             }
             .padding(18)
-            .background(GlassSurface(radius: 24, strength: 1.0))
+            // 这是内容卡片，不是浮在内容上的控件，按规矩不上玻璃
+            .contentCard(radius: 24, material: .regularMaterial)
         }
         .buttonStyle(RowPressStyle())
     }
@@ -221,7 +222,7 @@ struct SettingsView: View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
+                    .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 150, height: 150)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
@@ -238,8 +239,8 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title = g.title {
                 Text(title)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.dim)
                     .tracking(0.6)
                     .padding(.horizontal, 6)
             }
@@ -247,14 +248,14 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 if let models = g.models {
                     modelStrip(models)
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.14)).padding(.horizontal, 16)
                 }
 
                 ForEach(g.rows) { row in
                     rowView(row)
                     if row.id != g.rows.last?.id {
                         Divider()
-                            .overlay(Color(hex: 0x8C9BAF).opacity(0.14))
+                            .overlay(Palette.hairline.opacity(0.14))
                             .padding(.leading, 16)
                     }
                 }
@@ -277,18 +278,18 @@ struct SettingsView: View {
                         VStack(spacing: 6) {
                             ZStack {
                                 Circle()
-                                    .fill(LinearGradient(colors: [Color(hex: 0xE9F2FD), Color(hex: 0xF8FBFF)],
+                                    .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                                     .frame(width: 64, height: 64)
                                 Text(m.add ? "＋" : (m.name == "大鱼" ? "🐟" : "🐠"))
                                     .font(.system(size: 26))
                             }
                             Text(m.name)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundColor(Palette.ink)
+                                .font(.system(.footnote, weight: .medium))
+                                .foregroundStyle(Palette.ink)
                             Text(m.desc)
-                                .font(.system(size: 11))
-                                .foregroundColor(Palette.dim)
+                                .font(.system(.caption2))
+                                .foregroundStyle(Palette.dim)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
                         }
@@ -296,11 +297,11 @@ struct SettingsView: View {
                         .padding(.vertical, 12)
                         .background(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(m.on ? Color(hex: 0x2F7CF6).opacity(0.05) : Color.white.opacity(0.6))
+                                .fill(m.on ? Palette.blue.opacity(0.05) : Color.white.opacity(0.6))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(m.on ? Palette.blue : Color(hex: 0x8C9BAF).opacity(0.18),
+                                .strokeBorder(m.on ? Palette.blue : Palette.hairline.opacity(0.18),
                                               lineWidth: 1.5)
                         )
                         .overlay(alignment: .topTrailing) {
@@ -308,8 +309,8 @@ struct SettingsView: View {
                                 ZStack {
                                     Circle().fill(Palette.blue).frame(width: 18, height: 18)
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundColor(.white)
+                                        .font(.system(.caption2, weight: .bold))
+                                        .foregroundStyle(.white)
                                 }
                                 .padding(6)
                             }
@@ -335,12 +336,12 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(r.value)
-                        .font(.system(size: 14.5))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color(hex: 0xC9CFD8))
+                        .font(.system(.caption, weight: .semibold))
+                        .foregroundStyle(Palette.chevron)
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -363,12 +364,12 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(store.texts[key] ?? value)
-                        .font(.system(size: 14.5))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color(hex: 0xC9CFD8))
+                        .font(.system(.caption, weight: .semibold))
+                        .foregroundStyle(Palette.chevron)
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -376,8 +377,8 @@ struct SettingsView: View {
         case .readonly(let value):
             rowShell(r) {
                 Text(store.texts[r.label] ?? value)
-                    .font(.system(size: 14.5))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.subheadline))
+                    .foregroundStyle(Palette.dim)
                     .lineLimit(1)
                     .multilineTextAlignment(.trailing)
             }
@@ -406,8 +407,8 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(cta)
-                        .font(.system(size: 14.5))
-                        .foregroundColor(Palette.blue)
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.blue)
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -422,12 +423,12 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.label)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(r.isDanger ? Palette.fail : Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(r.isDanger ? Palette.fail : Palette.ink)
                 if let d = r.desc {
                     Text(d)
-                        .font(.system(size: 12))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -443,17 +444,17 @@ struct SettingsView: View {
     // MARK: - 导航
 
     private func push(_ key: String) {
-        withAnimation(.easeInOut(duration: 0.24)) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
             stack.append(key)
         }
     }
 
     private func showToast(_ text: String) {
-        withAnimation(.easeOut(duration: 0.18)) { toast = text }
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.86)) { toast = text }
         toastTask?.cancel()
         toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_400_000_000)
-            withAnimation(.easeOut(duration: 0.3)) { toast = nil }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { toast = nil }
         }
     }
 }

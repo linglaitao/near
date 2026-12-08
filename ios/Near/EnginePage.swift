@@ -43,26 +43,26 @@ struct EnginePage: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(engine.phase.label)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(Palette.ink)
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
                     Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                         .lineLimit(2)
                 }
                 Spacer()
             }
 
             if engine.phase == .running, let u = engine.baseUrl {
-                Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14))
+                Divider().overlay(Palette.hairline.opacity(0.14))
                 HStack {
                     Text("接口")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                     Spacer()
                     Text(u)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(Palette.ink)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Palette.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -102,7 +102,7 @@ struct EnginePage: View {
         case .running: return Palette.green
         case .error: return Color(hex: 0xE0603F)
         case .installing, .starting, .stopping: return Color(hex: 0xE0A22F)
-        default: return Color(hex: 0x9AA3AE)
+        default: return Palette.dotGray
         }
     }
 
@@ -112,12 +112,12 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("解压运行时")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.dim)
                 Spacer()
                 Text("\(Int(engine.installProgress * 100))%")
                     .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(Palette.ink)
+                    .foregroundStyle(Palette.ink)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
@@ -130,8 +130,8 @@ struct EnginePage: View {
             .frame(height: 6)
 
             Text("上万个小文件，每个都要算一遍 sha256，慢是正常的")
-                .font(.system(size: 11))
-                .foregroundColor(Color(hex: 0xA0AAB5))
+                .font(.system(.caption2))
+                .foregroundStyle(Color(hex: 0xA0AAB5))
         }
         .padding(16)
         .background(
@@ -155,12 +155,12 @@ struct EnginePage: View {
                     }
                 }
             }
-            Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             row("停止引擎", cta: "停止", enabled: !busy && engine.phase == .running) {
                 engine.stop()
                 toast("停了")
             }
-            Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             row("重装运行时", cta: "重装", enabled: !busy) {
                 busy = true
                 engine.install { r in
@@ -182,13 +182,13 @@ struct EnginePage: View {
     private func row(_ label: String, cta: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 14))
-                .foregroundColor(enabled ? Palette.ink : Palette.ink.opacity(0.35))
+                .font(.system(.subheadline))
+                .foregroundStyle(enabled ? Palette.ink : Palette.ink.opacity(0.35))
             Spacer()
             Button(action: action) {
                 Text(cta)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(enabled ? Palette.blue : Palette.dim.opacity(0.4))
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(enabled ? Palette.blue : Palette.dim.opacity(0.4))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
@@ -207,15 +207,15 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(hex: 0xE0603F))
+                    .font(.system(.caption2))
+                    .foregroundStyle(Color(hex: 0xE0603F))
                 Text("起不来的原因")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(Color(hex: 0xC0503A))
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xC0503A))
             }
             Text(text)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundColor(Color(hex: 0x8A5A50))
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(Color(hex: 0x8A5A50))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
@@ -233,9 +233,9 @@ struct EnginePage: View {
     private var detailCard: some View {
         VStack(spacing: 0) {
             detail("运行时版本", engine.installedVersion ?? "—")
-            Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             detail("Node 版本", engine.nodeVersion ?? "—")
-            Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.12)).padding(.leading, 16)
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             detail("对话走", engine.phase == .running ? "本机引擎" : "云端 API")
         }
         .background(
@@ -248,12 +248,12 @@ struct EnginePage: View {
     private func detail(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 13))
-                .foregroundColor(Palette.dim)
+                .font(.system(.footnote))
+                .foregroundStyle(Palette.dim)
             Spacer()
             Text(value)
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundColor(Palette.ink)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Palette.ink)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

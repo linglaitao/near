@@ -23,7 +23,7 @@ struct CharacterSettingsPage: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: previewR,
                                      style: isFacePreview ? .circular : .continuous)
-                        .fill(LinearGradient(colors: [Color(hex: 0xE6F1FD), Color(hex: 0xF7FBFF)],
+                        .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         // 尺寸要和圆角对得上：圆脸时边长 148、半径 74 才是正圆。
                         // 之前这里多加了 2，圆角撑不满，四个角就会漏出来一点，看着像个方块
@@ -67,12 +67,12 @@ struct CharacterSettingsPage: View {
                 VStack(spacing: 0) {
                     modelStrip
                         .padding(.top, 12)
-                    Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+                    Divider().overlay(Palette.hairline.opacity(0.14)).padding(.horizontal, 16)
 
                     HStack(spacing: 12) {
                         Text("默认形态")
-                            .font(.system(size: 15.5))
-                            .foregroundColor(Palette.ink)
+                            .font(.system(.callout))
+                            .foregroundStyle(Palette.ink)
                         Spacer()
                         NearSegment(
                             options: ["圆圈", "全身", "记住上次"],
@@ -111,8 +111,8 @@ struct CharacterSettingsPage: View {
             group("圆脸取景") {
                 VStack(spacing: 0) {
                     Text("上面两根管取景（框住哪一块），下面两根管那个圈本身。都是「圆圈」形态下才看得到效果。")
-                        .font(.system(size: 12))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
@@ -172,8 +172,8 @@ struct CharacterSettingsPage: View {
             }
 
             Text("模型授权：CC BY-NC-SA 4.0 · 上善无形 / ZipZipPipe / 氵六青")
-                .font(.system(size: 11))
-                .foregroundColor(Palette.faint)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.faint)
                 .multilineTextAlignment(.center)
                 .padding(.top, 4)
                 .frame(maxWidth: .infinity)
@@ -190,7 +190,7 @@ struct CharacterSettingsPage: View {
     // MARK: - 组件
 
     private var divider: some View {
-        Divider().overlay(Color(hex: 0x8C9BAF).opacity(0.14)).padding(.horizontal, 16)
+        Divider().overlay(Palette.hairline.opacity(0.14)).padding(.horizontal, 16)
     }
 
     private var modelStrip: some View {
@@ -214,17 +214,17 @@ struct CharacterSettingsPage: View {
             VStack(spacing: 6) {
                 ZStack {
                     Circle()
-                        .fill(LinearGradient(colors: [Color(hex: 0xE9F2FD), Color(hex: 0xF8FBFF)],
+                        .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 64, height: 64)
                     Text(emoji).font(.system(size: 27))
                 }
                 Text(id.title)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.ink)
                 Text(id.desc)
-                    .font(.system(size: 11))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dim)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
             }
@@ -236,15 +236,15 @@ struct CharacterSettingsPage: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(on ? Palette.blue : Color(hex: 0x8C9BAF).opacity(0.18), lineWidth: 1.5)
+                    .strokeBorder(on ? Palette.blue : Palette.hairline.opacity(0.18), lineWidth: 1.5)
             )
             .overlay(alignment: .topTrailing) {
                 if on {
                     ZStack {
                         Circle().fill(Palette.blue).frame(width: 18, height: 18)
                         Image(systemName: "checkmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(.white)
+                            .font(.system(.caption2, weight: .bold))
+                            .foregroundStyle(.white)
                     }
                     .padding(6)
                 }
@@ -263,15 +263,15 @@ struct CharacterSettingsPage: View {
                         .fill(Color(hex: 0xEFF3F8))
                         .frame(width: 64, height: 64)
                     Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .light))
-                        .foregroundColor(Color(hex: 0x8B939E))
+                        .font(.system(.title2, weight: .light))
+                        .foregroundStyle(Palette.placeholder)
                 }
                 Text("添加")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.ink)
                 Text("导入 .model3.json")
-                    .font(.system(size: 11))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dim)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
             }
@@ -283,7 +283,7 @@ struct CharacterSettingsPage: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Color(hex: 0x8C9BAF).opacity(0.18), lineWidth: 1.5)
+                    .strokeBorder(Palette.hairline.opacity(0.18), lineWidth: 1.5)
             )
         }
         .buttonStyle(RowPressStyle())
@@ -294,12 +294,12 @@ struct CharacterSettingsPage: View {
         VStack(spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                 Spacer()
                 Text("\(Int(value.wrappedValue))\(unit)")
-                    .font(.system(size: 13))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.dim)
             }
             Slider(value: value, in: range)
                 .tint(Palette.blue)
@@ -314,12 +314,12 @@ struct CharacterSettingsPage: View {
         VStack(spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                 Spacer()
                 Text(String(format: "%.\(decimals)f%@", value.wrappedValue, unit))
-                    .font(.system(size: 13))
-                    .foregroundColor(Palette.dim)
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.dim)
             }
             Slider(value: value, in: range)
                 .tint(Palette.blue)
@@ -333,12 +333,12 @@ struct CharacterSettingsPage: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                 if let d = desc {
                     Text(d)
-                        .font(.system(size: 12))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -354,17 +354,17 @@ struct CharacterSettingsPage: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Text(title)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(Palette.ink)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                 Spacer()
                 if !value.isEmpty {
                     Text(value)
-                        .font(.system(size: 14.5))
-                        .foregroundColor(Palette.dim)
+                        .font(.system(.subheadline))
+                        .foregroundStyle(Palette.dim)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color(hex: 0xC9CFD8))
+                    .font(.system(.caption, weight: .semibold))
+                    .foregroundStyle(Palette.chevron)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
@@ -378,8 +378,8 @@ struct CharacterSettingsPage: View {
                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 12.5))
-                .foregroundColor(Palette.dim)
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dim)
                 .tracking(0.6)
                 .padding(.horizontal, 6)
 
