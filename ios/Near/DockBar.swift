@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 底部：一条玻璃胶囊（会话 / live2d 设置 / 设置）+ 旁边一个独立的圆形按钮（切换大小模式）
+/// 底部一条通栏玻璃：三个入口 + 一个独立圆，都直接排在这块玻璃上，不再套小胶囊
 struct DockBar: View {
 
     @ObservedObject var store: AppStore
@@ -21,11 +21,7 @@ struct DockBar: View {
                     openSettings("home")
                 }
             }
-            .frame(height: Metrics.dockH)
-            .background(
-                GlassSurface(radius: Metrics.dockH / 2, strength: 1.1)
-                    .allowsHitTesting(false)
-            )
+            .frame(maxWidth: .infinity)
 
             Button {
                 if bringBackIfHidden() { return }
@@ -33,23 +29,31 @@ struct DockBar: View {
                 onChat()
             } label: {
                 ZStack {
-                    GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
-                        .allowsHitTesting(false)
+                    Circle()
+                        .fill(Color.white.opacity(0.55))
                     Image(systemName: store.faceMode
                             ? "arrow.down.right.and.arrow.up.left"
                             : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 19, weight: .medium))
                         .foregroundColor(active == .her ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
                 }
-                .frame(width: Metrics.dockH, height: Metrics.dockH)
+                .frame(width: Metrics.dockH - 14, height: Metrics.dockH - 14)
                 .contentShape(Circle())
             }
             .buttonStyle(GlassPressStyle())
         }
-        .padding(.horizontal, Metrics.dockInset)
+        .padding(.horizontal, 20)
+        .frame(height: Metrics.dockH)
+        .background(
+            // 通栏：左右和底部都铺到屏幕边
+            GlassSurface(radius: 0)
+                .ignoresSafeArea(edges: [.horizontal, .bottom])
+                .allowsHitTesting(false)
+        )
+        .padding(.bottom, 6 + Screen.bottom * 0.3)
     }
 
-    /// 底栏沉下去的时候，第一下点击只是把它叫回来，不执行动作
+    /// 底栏沉下去的时候，第一下点击只是把它叫回来
     @discardableResult
     private func bringBackIfHidden() -> Bool {
         guard store.chromeHidden else { return false }

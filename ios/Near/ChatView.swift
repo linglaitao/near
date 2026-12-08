@@ -55,7 +55,7 @@ struct ChatView: View {
     private var composerBottom: CGFloat {
         kbHeight > 0
             ? kbHeight + 10
-            : 6 + Metrics.dockH + 14 + Screen.bottom * 0.3
+            : 6 + Metrics.dockH + Screen.bottom * 0.3
     }
 
     var body: some View {
@@ -635,15 +635,16 @@ struct ChatView: View {
             .padding(.trailing, 10)
             .padding(.vertical, 8)
             .frame(minHeight: 50)
-            .background(
-                // 有真实模糊打底，再压一层极淡冷白把背后的字隔开，外加 1px 高光边
-                GlassSurface(radius: 25, thin: false, glow: inputFocused,
-                             veil: 0.20, border: true)
-                    .allowsHitTesting(false)
-            )
         }
         .animation(.easeOut(duration: 0.2), value: store.busy)
-        .padding(.horizontal, Metrics.dockInset)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        // 通栏：铺到左右屏幕边，跟底下那条玻璃接成一块
+        .background(
+            GlassSurface(radius: 22, thin: false, glow: inputFocused)
+                .ignoresSafeArea(edges: .horizontal)
+                .allowsHitTesting(false)
+        )
         .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(.bottom, composerBottom)
         .offset(y: store.chromeHidden ? 140 : 0)
