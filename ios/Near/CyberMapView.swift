@@ -251,13 +251,19 @@ struct CyberMapView: View {
                     Text(target.isEmpty ? "设目标" : target)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 .foregroundStyle(MapPalette.accentSoft)
+                // 目标名一长就把整个胶囊顶出屏幕外，右边那半个字直接被裁掉。
+                // 限宽 + 中间截断，再长的域名也是三条点
+                .frame(maxWidth: 168, alignment: .trailing)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(Color.black.opacity(0.42)))
                 .overlay(Capsule().stroke(MapPalette.line.opacity(0.32), lineWidth: 0.6))
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)

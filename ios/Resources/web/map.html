@@ -113,8 +113,11 @@
   body.embed #hint { display: none; }
   /* 顶上那条原生栏（返回 / 目标）会盖住这里，标题让给它，状态条往下挪 */
   body.embed #top { display: none; }
-  body.embed #stat { top: 58px; right: 16px; }
-  body.embed #status { top: 58px; }
+  /* 原生那条顶栏是「安全区 + 8pt 外边距 + 44pt 按钮」，灵动岛机型算下来要到 111pt，
+     所以这里留 124 —— 原来写 58 的时候正好压在原生关闭按钮底下，
+     左上那个圆里透出来的 "TARGET" 就是这么来的 */
+  body.embed #stat { top: 124px; right: 16px; }
+  body.embed #status { top: 124px; }
 
   /* 左边那根状态条：当前在打谁、打到哪一步 */
   #status{left:16px;top:74px;display:none;min-width:150px}
