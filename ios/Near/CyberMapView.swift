@@ -19,6 +19,7 @@ struct MapSnapshot {
     var mode: String = "demo"
     var ready: Bool = false
     var paused: Bool = false
+    var real: Bool = false
     var total: Int = 0
     var selfIp: String = ""
     var selfCity: String = ""
@@ -89,6 +90,7 @@ private struct MapWeb: UIViewRepresentable {
             s.mode = d["mode"] as? String ?? "demo"
             s.ready = num("ready")?.boolValue ?? false
             s.paused = num("paused")?.boolValue ?? false
+            s.real = num("real")?.boolValue ?? false
             s.total = num("total")?.intValue ?? 0
             s.km = num("km")?.intValue ?? 0
             if let me = d["self"] as? [String: Any] {
