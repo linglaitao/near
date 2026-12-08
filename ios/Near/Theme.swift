@@ -111,6 +111,23 @@ struct GlassSurface: View {
     }
 }
 
+/// 玻璃形变过渡：iOS 26 才有，外面统一套这个，免得每处都写 #available
+struct GlassMorphTransition: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffectTransition(.matchedGeometry)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func glassMorph() -> some View {
+        modifier(GlassMorphTransition())
+    }
+}
+
 /// 老系统的模糊底
 struct UIBlurEffectView: UIViewRepresentable {
     var style: UIBlurEffect.Style

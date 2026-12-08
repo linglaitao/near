@@ -761,7 +761,7 @@ struct ChatView: View {
                 GlassSurface(radius: 34, thin: false, veil: 0.2, border: true,
                              glassID: "plusMorph", glassNS: plusNS)
             )
-            .glassEffectTransition(.matchedGeometry)
+            .glassMorph()
             .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
