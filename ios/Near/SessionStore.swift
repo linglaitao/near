@@ -1,0 +1,83 @@
+import Foundation
+
+/// 会话存盘。一个会话一个 JSON 文件，扔在 Application Support 里。
+///
+/// 之前会话全在内存里，`items` 是个数组，App 一关就归零 —— 聊了一晚上
+/// 第二天打开干干净净。这条不补，上面做什么都白搭。
+///
+/// 不上 SwiftData 是有意的：会话结构还在改，先按文件来最简单，将来要迁也有据可依。
+final class SessionStore {
+
+    static let shared = SessionStore()
+
+    private let fm = FileManager.default
+    private let queue = DispatchQueue(label: "near.sessions", qos: .utility)
+
+    private var root: URL {
+        let u = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("near-sessions", isDirectory: true)
+        if !fm.fileExists(atPath: u.path) {
+            try? fm.createDirectory(at: u, withIntermediateDirectories: true)
+        }
+        return u
+    }
+
+    private func url(for id: String) -> URL {
+        root.appendingPathComponent("\(id).json")
+    }
+
+    // MARK: 写
+
+    /// 对话有变化就落一次盘。异步写，不卡界面
+    func save(_ session: StoredSession) {
+        let target = url(for: session.id)
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.withoutEscapingSlashes]
+            enc.dateEncodingStrategy = .iso8601
+            guard let data = try? enc.encode(session) else { return }
+            try? data.write(to: target, options: .atomic)
+        }
+    }
+
+    func delete(_ id: String) {
+        let target = url(for: id)
+        queue.async { try? self.fm.removeItem(at: target) }
+    }
+
+    // MARK: 读
+
+    /// 全部会话，按最后活动时间倒序，置顶的排最前
+    func all() -> [StoredSession] {
+        guard let list = try? fm.contentsOfDirectory(at: root,
+                                                    includingPropertiesForKeys: nil) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+
+        var out: [StoredSession] = []
+        for u in list where u.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: u),
+                  let s = try? dec.decode(StoredSession.self, from: data) else { continue }
+            out.append(s)
+        }
+        out.sort { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            return a.updatedAt > b.updatedAt
+        }
+        return out
+    }
+
+    func load(_ id: String) -> StoredSession? {
+        let u = url(for: id)
+        guard let data = try? Data(contentsOf: u) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(StoredSession.self, from: data)
+    }
+
+    var count: Int {
+        (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "json" }.count ?? 0
+    }
+}

@@ -22,11 +22,10 @@ struct ChatService {
         return v.isEmpty ? "deepseek-chat" : v
     }
 
-    /// 先看用户存的，空了再看 Info.plist 那份
+    /// 先看 Keychain 存的，空了再看 Info.plist 那份。
+    /// 以前存在 UserDefaults，那是明文 plist，沙盒一被摸走就全泄
     private func saved(_ key: String, fallback: String) -> String {
-        let t = (UserDefaults.standard.string(forKey: key) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty { return t }
+        if let t = Keychain.shared.get(key), !t.isEmpty { return t }
         return fallback.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

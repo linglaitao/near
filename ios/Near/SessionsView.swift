@@ -32,6 +32,8 @@ struct SessionsView: View {
             }
         }
         .ignoresSafeArea()
+        // 每次打开都从磁盘刷一遍，不然删了、改了还是旧列表
+        .onAppear { store.reloadSessions() }
     }
 
     private var navBar: some View {
@@ -115,18 +117,27 @@ struct SessionsView: View {
                 } else {
                     ForEach(store.sessions) { s in
                         Button {
+                            store.selectSession(s)
                             store.showSessions = false
                         } label: {
                             HStack(spacing: 10) {
-                                Text(s.name)
-                                    .font(.system(.callout))
-                                    .foregroundStyle(Palette.ink)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(s.name)
+                                        .font(.system(.callout))
+                                        .foregroundStyle(Palette.ink)
+                                        .lineLimit(1)
+                                    if !s.preview.isEmpty {
+                                        Text(s.preview)
+                                            .font(.system(.caption))
+                                            .foregroundStyle(Palette.dim)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 Spacer()
                                 if s.pinned {
                                     Image(systemName: Icon.pin)
                                         .font(.system(.caption2))
-                                        .foregroundStyle(Color(hex: 0xB8BFC8))
+                                        .foregroundStyle(Palette.faint)
                                 }
                                 Text(s.time)
                                     .font(.system(.footnote))
@@ -134,10 +145,17 @@ struct SessionsView: View {
                                     .frame(minWidth: 44, alignment: .trailing)
                             }
                             .padding(.horizontal, 22)
-                            .padding(.vertical, 15)
+                            .padding(.vertical, 13)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPressStyle())
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.deleteSession(s)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
                     }
 
                     Button {

@@ -89,11 +89,40 @@ enum ChatItem: Identifiable {
 
 // MARK: - 会话
 
+/// 会话存盘用。一屏会话 = 一个文件，关掉 App 再打开还在
+struct StoredSession: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    /// 最后活动时间，列表按它排
+    var updatedAt: Date
+    var pinned: Bool = false
+    var messages: [StoredMessage] = []
+
+    /// 列表上显示的那一句预览
+    var preview: String {
+        guard let last = messages.last(where: { $0.role == "her" && !$0.text.isEmpty })
+                ?? messages.last else { return "空的" }
+        let t = last.text.replacingOccurrences(of: "\n", with: " ")
+        return String(t.prefix(60))
+    }
+}
+
+struct StoredMessage: Codable, Equatable {
+    var role: String          // "me" / "her"
+    var text: String
+    var thinking: String = ""
+    var at: Date = Date()
+}
+
+/// 老的空壳类型，留着兼容别的地方引用
 struct Session: Identifiable, Equatable {
     var id = UUID()
+    /// 磁盘上那个会话的真实 ID，点进去要用它
+    var sid: String = ""
     var name: String
     var time: String
     var pinned: Bool = false
+    var preview: String = ""
 
     static let samples: [Session] = []
 }

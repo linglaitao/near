@@ -56,6 +56,7 @@ final class AppStore: ObservableObject {
     func renameSession(_ name: String) {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         sessionName = t.isEmpty ? "新会话" : t
+        persistSession()
     }
 
     /// 开一个新的：会话 ID 换掉，消息清空
@@ -66,6 +67,69 @@ final class AppStore: ObservableObject {
         sessionName = "新会话"
         isEmptySession = true
         input = ""
+        persistSession()
+    }
+
+    /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀
+    func persistSession() {
+        guard !items.isEmpty || sessionName != "新会话" else { return }
+        var stored = StoredSession(id: sessionId,
+                                   name: sessionName,
+                                   updatedAt: Date())
+        stored.messages = items.compactMap { item in
+            guard case .msg(let m) = item else { return nil }
+            return StoredMessage(role: m.role == .me ? "me" : "her",
+                                 text: m.text,
+                                 thinking: m.thinking)
+        }
+        SessionStore.shared.save(stored)
+    }
+
+    /// 从磁盘捞一屏回来
+    func openSession(_ stored: StoredSession) {
+        sessionId = stored.id
+        sessionName = stored.name
+        items = stored.messages.map { m in
+            .msg(ChatMessage(role: m.role == "me" ? .me : .her,
+                             text: m.text,
+                             thinking: m.thinking))
+        }
+        history = stored.messages.map {
+            ["role": $0.role == "me" ? "user" : "assistant", "content": $0.text]
+        }
+        isEmptySession = items.isEmpty
+        persistSession()
+    }
+
+    /// 会话列表：从磁盘读，列表页每次打开都刷一遍
+    func reloadSessions() {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        // 今天的只显示时分，更早的显示日期
+        fmt.dateFormat = Calendar.current.isDateInToday(Date()) ? "HH:mm" : "MM-dd"
+
+        sessions = SessionStore.shared.all().map { st in
+            var s = Session(name: st.name, time: fmt.string(from: st.updatedAt))
+            s.sid = st.id
+            s.pinned = st.pinned
+            s.preview = st.preview
+            return s
+        }
+    }
+
+    /// 点列表里那一行
+    func selectSession(_ s: Session) {
+        guard let stored = SessionStore.shared.load(s.sid) else { return }
+        openSession(stored)
+    }
+
+    /// 删掉一屏
+    func deleteSession(_ s: Session) {
+        SessionStore.shared.delete(s.sid)
+        if s.sid == sessionId {
+            newSession()
+        }
+        reloadSessions()
     }
     /// 底部弹出面板开着的时候，常亮底栏要让位
     @Published var sheetOpen: Bool = false
@@ -105,6 +169,14 @@ final class AppStore: ObservableObject {
     init() {
         loadRole()
         faceMode = !role.fullBody
+        restoreLastSession()
+    }
+
+    /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
+    private func restoreLastSession() {
+        if let last = SessionStore.shared.all().first {
+            openSession(last)
+        }
     }
 
     // MARK: - 新会话
@@ -144,9 +216,9 @@ final class AppStore: ObservableObject {
     }
 
     func startNewSession() {
-        items = []
-        history = []
-        isEmptySession = true
+        // 走 newSession 那条路，会话 ID 会换成新的、当前这屏先落盘
+        persistSession()
+        newSession()
         stateKey = "idle"
         stateText = "在呢"
         showSessions = false
@@ -369,6 +441,8 @@ final class AppStore: ObservableObject {
         tickTask = nil
         setState(state)
         pump(.state(state))
+        // 一轮说完就落盘。iOS 说杀就杀，等到退出再存等于没存
+        persistSession()
     }
 
     private func startTimer() {
