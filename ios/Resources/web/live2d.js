@@ -423,17 +423,19 @@
       nz += (nzTarget - nz) * 0.012;
 
       lastZ = gazeX * -3 + Math.sin(t * fr.z + ph.z) * 1.0 + pose.headX * 0.2;
-      setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 1.6 + nz * 1.2 + pose.headX);
-      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 1.8 + nz * 1.4 + nod + pose.headY + (ch.lookUp || 0));
-      setP("ParamAngleZ", lastZ);
-      setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 1.0 + pose.bodyX);
-      setP("ParamBodyAngleY", -gazeY * 3.2 + (ch.bodyLean || 0));
-      setP("ParamBodyAngleZ", Math.sin(t * fr.body * 0.7 + ph.z) * 0.5);
+      // 待机微动的幅度以前只有 1~2 度，肉眼等于没动，看着就死板。
+      // 放到 5~7 度，配上物理演算的头发裙摆，人才活过来
+      setP("ParamAngleX", gazeX * 26 + Math.sin(t * fr.x + ph.x) * 6 + nz * 3 + pose.headX);
+      setP("ParamAngleY", -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 5 + nz * 3.5 + nod + pose.headY + (ch.lookUp || 0));
+      setP("ParamAngleZ", lastZ * 1.8);
+      setP("ParamBodyAngleX", gazeX * 9 + Math.sin(t * fr.body + ph.body) * 4 + pose.bodyX);
+      setP("ParamBodyAngleY", -gazeY * 3.2 + Math.sin(t * fr.body * 0.6) * 2 + (ch.bodyLean || 0));
+      setP("ParamBodyAngleZ", Math.sin(t * fr.body * 0.7 + ph.z) * 2.4);
       setP("HipAngleX", gazeX * 4.0);
       setP("HipAngleZ", -gazeX * 1.8);
       setP("ParamEyeBallX", gazeX * 0.95);
       setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
-      setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath);
+      setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath * 1.25);
 
       // 眨眼
       if (now > nextBlink && !blinkDur) {

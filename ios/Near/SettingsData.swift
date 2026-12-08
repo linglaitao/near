@@ -103,8 +103,7 @@ enum SettingsData {
             SettingRow(label: "添加渠道", kind: .action(cta: "添加", go: "addChannel"), value: "")
         ]),
         SettingGroup(title: "当前模型", rows: [
-            SettingRow(label: "名称", kind: .input(key: "modelName", value: "deepseek-chat"),
-                       value: "deepseek-chat"),
+            SettingRow(label: "模型名", kind: .action(cta: "设置", go: nil), value: ""),
             SettingRow(label: "上下文长度", kind: .input(key: "ctx", value: "64,000"), value: "64,000"),
             SettingRow(label: "最大输出", kind: .input(key: "maxOut", value: "4,096"), value: "4,096"),
             SettingRow(label: "思考深度", kind: .segment(key: "thinkDepth",
@@ -114,6 +113,7 @@ enum SettingsData {
         SettingGroup(title: "账号", rows: [
             SettingRow(label: "余额", kind: .readonly(value: "¥6.18"), value: "¥6.18"),
             SettingRow(label: "用量明细", kind: .sub(go: "usage"), value: "近 7 天"),
+            SettingRow(label: "接口地址", kind: .action(cta: "设置", go: nil), value: ""),
             SettingRow(label: "更换 Key", kind: .action(cta: "更换", go: nil), value: "")
         ])
     ])

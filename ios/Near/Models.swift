@@ -64,6 +64,8 @@ struct ChatMessage: Identifiable, Equatable {
     var id = UUID()
     var role: Role
     var text: String
+    /// 她「想」的过程（reasoning_content）。空串表示这轮没开思考
+    var thinking: String = ""
 }
 
 struct ToolLine: Identifiable, Equatable {

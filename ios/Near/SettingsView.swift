@@ -46,6 +46,17 @@ struct SettingsView: View {
                     showToast(v.isEmpty ? "Key 清空了" : "Key 存好了，下一条就生效")
                     return
                 }
+                if editingRow?.label == "接口地址" {
+                    // 留空就回到默认的官方地址
+                    UserDefaults.standard.set(v, forKey: "near.baseurl")
+                    showToast(v.isEmpty ? "回官方地址了" : "地址存好了，下一条就生效")
+                    return
+                }
+                if editingRow?.label == "模型名" {
+                    UserDefaults.standard.set(v, forKey: "near.model")
+                    showToast(v.isEmpty ? "回默认模型了" : "模型名存好了，下一条就生效")
+                    return
+                }
                 if let row = editingRow {
                     store.texts[row.label] = editText
                     if case .input(let key, _) = row.kind {
@@ -362,6 +373,18 @@ struct SettingsView: View {
                 if r.label == "更换 Key" {
                     editingRow = r
                     editText = ChatService.shared.apiKey
+                    showEditor = true
+                    return
+                }
+                if r.label == "接口地址" {
+                    editingRow = r
+                    editText = ChatService.shared.baseURL
+                    showEditor = true
+                    return
+                }
+                if r.label == "模型名" {
+                    editingRow = r
+                    editText = ChatService.shared.modelName
                     showEditor = true
                     return
                 }

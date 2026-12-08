@@ -268,17 +268,25 @@ final class AppStore: ObservableObject {
             pump(.state("writing"))
 
             var collected = ""
+            var thinking = ""
             var firstToken = true
             do {
                 let stream = ChatService.shared.stream(history: history)
-                for try await chunk in stream {
-                    if firstToken {
-                        firstToken = false
-                        pump(CharacterCommand(js: "dshNear.word()"))
+                for try await piece in stream {
+                    switch piece {
+                    case .thinking(let t):
+                        thinking += t
+                        placeholder.thinking = thinking
+                        replace(placeholder)
+                    case .content(let c):
+                        if firstToken {
+                            firstToken = false
+                            pump(CharacterCommand(js: "dshNear.word()"))
+                        }
+                        collected += c
+                        placeholder.text = collected
+                        replace(placeholder)
                     }
-                    collected += chunk
-                    placeholder.text = collected
-                    replace(placeholder)
                 }
             } catch {
                 let msg = (error as? ChatService.ChatError)?.errorDescription ?? error.localizedDescription

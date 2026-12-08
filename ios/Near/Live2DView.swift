@@ -64,10 +64,28 @@ struct Live2DView: UIViewRepresentable {
 
         // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
         // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失
-        let applyCorner = { [weak web] in
+        // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
+        // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失
+        //
+        // 注意别捕获 self.faceMode：这个闭包要延迟到 0.8 秒后才跑，
+        // 那时候形态可能已经被连点改掉了，用旧值会把圆形裁到全身模式上。
+        // 现读 Coordinator 上那份，它每次 updateUIView 都会刷新
+        let applyCorner: () -> Void = { [weak web, weak c] in
             guard let web = web else { return }
-            let side = min(web.bounds.width, web.bounds.height)
-            web.layer.cornerRadius = faceMode && side > 1 ? side / 2 : 0
+            let b = web.bounds
+            guard b.width > 1, b.height > 1 else { return }
+            let isFace = c?.parent.faceMode ?? false
+            if isFace {
+                // cornerRadius 只管圆角，尺寸一旦不是正方形就会漏出直角。
+                // 圆形 mask 是硬裁，尺寸怎么变都还是圆的
+                let m = CAShapeLayer()
+                m.path = UIBezierPath(ovalIn: b).cgPath
+                web.layer.mask = m
+                web.layer.cornerRadius = min(b.width, b.height) / 2
+            } else {
+                web.layer.mask = nil
+                web.layer.cornerRadius = 0
+            }
             web.clipsToBounds = true
         }
         applyCorner()

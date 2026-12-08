@@ -46,6 +46,10 @@ struct ChatView: View {
     @State private var speaker = AVSpeechSynthesizer()
     /// 点了「选择文本」才临时打开，平时关着，不然长按会被系统抢走
     @State private var textSelectable = false
+    /// 哪几条消息的思考过程被展开了
+    @State private var openThinking: Set<UUID> = []
+    /// 攻击可视化页面
+    @State private var showMap = false
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -88,22 +92,33 @@ struct ChatView: View {
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
         }
+        .fullScreenCover(isPresented: $showMap) {
+            CyberMapView()
+                .environmentObject(store)
+        }
         .onChange(of: showWorkspacePicker) { v in
             store.sheetOpen = v || showPlus || showModePanel
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            // 收起键盘时这个通知也会来，而且 frame.height 还是整个键盘的高度 ——
-            // 光看 height 永远归不了零，输入条就卡在半空下不来。得看它的顶还在不在屏幕里
+            // 第三方键盘（百度、搜狗那类）带的工具栏，frame.height 里算的是“控件总高”，
+            // 跟真正占屏的高度对不上，所以还是用「屏幕高 - 键盘顶」来量。
+            // 坐标系统一走 UIScreen，别混 window.bounds —— 之前混着用就多出一截
             let screenH = UIScreen.main.bounds.height
-            let shown = frame.origin.y < screenH - 1
-            let h = shown ? max(0, frame.height) : 0
+            let shown = frame.minY < screenH - 1
+            let h = shown ? max(0, screenH - frame.minY) : 0
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
-            // 键盘那条曲线是私有的（curveRaw = 7），AnimationCurve 认不出来。以前落到 easeInOut，收放总比键盘慢半拍，用 easeOut 最接近
+            // 键盘那条曲线是私有的（curveRaw = 7），AnimationCurve 认不出来。
+            // 以前落到 easeInOut，收放总比键盘慢半拍，用 easeOut 最接近
             let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeOut
-            withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
-                kbHeight = h > 40 ? h : 0
+            // 第三方键盘会连着发好几次高度（工具栏伸缩），每次都带动画会抖，只在真变了才动
+            if abs(h - kbHeight) > 1 {
+                withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
+                    kbHeight = h
+                }
+            } else {
+                kbHeight = h
             }
         }
     }
@@ -311,7 +326,9 @@ struct ChatView: View {
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
                     .padding(.top, (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3))
-                    .padding(.bottom, 240 + Screen.bottom)
+                    // 键盘弹起来时消息区得让位，留白只给「键盘高 + 输入条那一截」；
+                    // 平时是 240 + 安全区。之前两个直接相加，留白快 700，消息被顶到半空
+                    .padding(.bottom, kbHeight > 0 ? kbHeight + 70 : 240 + Screen.bottom)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -346,6 +363,12 @@ struct ChatView: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
+            // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
+            .onChange(of: kbHeight) { _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             .onTapGesture {
                 inputFocused = false
             }
@@ -355,6 +378,10 @@ struct ChatView: View {
     }
 
     private func bubble(_ m: ChatMessage) -> some View {
+        VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
+        if !m.thinking.isEmpty {
+            thinkingBlock(m)
+        }
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 48) }
 
@@ -450,6 +477,53 @@ struct ChatView: View {
             if m.role == .her { Spacer(minLength: 48) }
         }
         .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// 她的思考过程：一行细条，点开看全文。还没说完的时候转圈
+    private func thinkingBlock(_ m: ChatMessage) -> some View {
+        let open = openThinking.contains(m.id)
+        let running = store.busy && (store.items.last?.id == m.id)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if running {
+                        ProgressView()
+                            .scaleEffect(0.55)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10))
+                    }
+                    Text(running ? "正在想…" : "想过 \(m.thinking.count) 字")
+                        .font(.system(size: 12))
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundColor(Palette.dimFaint)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if open {
+                Text(m.thinking)
+                    .font(.system(size: 13))
+                    .lineSpacing(4)
+                    .foregroundColor(Palette.dim)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(hex: 0xF4F6F9))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func toolRow(_ t: ToolLine) -> some View {
@@ -543,6 +617,22 @@ struct ChatView: View {
 
                 Spacer()
 
+                // 攻击可视化：只开页面，不自动打。要打什么得在里面自己填目标
+                Button {
+                    showMap = true
+                } label: {
+                    ZStack {
+                        GlassSurface(radius: 15, strength: 0.8)
+                            .frame(width: 30, height: 30)
+                            .allowsHitTesting(false)
+                        Image(systemName: "globe.asia.australia.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(hex: 0x4FA8D8))
+                    }
+                }
+                .buttonStyle(.plain)
+                .offset(y: 3)
+
                 Button {
                     openSettings("home")
                 } label: {
@@ -602,8 +692,12 @@ struct ChatView: View {
                         .foregroundColor(Color(hex: 0x6E7885))
                 }
                 .frame(width: 34, height: 34)
+                // 玻璃那层是 Color.clear，不吃触摸；不铺满，只有中间那个小 + 能点，
+                // 四周一整圈全是死的 —— 之前就是这个毛病
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
 
             // 多行自适应：最多五行，再多就在里面滚
             TextField("和她说点什么", text: $store.input, axis: .vertical)

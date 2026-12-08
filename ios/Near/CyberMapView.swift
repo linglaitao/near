@@ -1,0 +1,484 @@
+import SwiftUI
+import WebKit
+
+// MARK: - 桥
+
+/// 拿着 WKWebView 的引用，让 SwiftUI 那边能往页面里塞 JS
+final class MapBridge: ObservableObject {
+    weak var web: WKWebView?
+
+    func call(_ js: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.web?.evaluateJavaScript(js) { _, _ in }
+        }
+    }
+}
+
+/// 页面每半秒推一次的快照，只用来让原生这边知道现在打到哪了
+struct MapSnapshot {
+    var mode: String = "demo"
+    var ready: Bool = false
+    var paused: Bool = false
+    var total: Int = 0
+    var selfIp: String = ""
+    var selfCity: String = ""
+    var targetIp: String = ""
+    var targetCity: String = ""
+    var km: Int = 0
+}
+
+// MARK: - WebView 包装
+
+private struct MapWeb: UIViewRepresentable {
+    let url: URL
+    @ObservedObject var bridge: MapBridge
+    var onSnapshot: (MapSnapshot) -> Void
+
+    func makeCoordinator() -> Coord {
+        Coord(self)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(NearSchemeHandler(), forURLScheme: NearSchemeHandler.scheme)
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        cfg.userContentController.add(context.coordinator, name: "nearMap")
+
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = true
+        web.backgroundColor = UIColor(red: 0.016, green: 0.024, blue: 0.047, alpha: 1)
+        web.scrollView.backgroundColor = web.backgroundColor
+        web.scrollView.isScrollEnabled = false
+        web.scrollView.bounces = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.showsVerticalScrollIndicator = false
+        web.scrollView.showsHorizontalScrollIndicator = false
+        web.allowsBackForwardNavigationGestures = false
+        if #available(iOS 16.4, *) { web.isInspectable = true }
+
+        context.coordinator.web = web
+        bridge.web = web
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {
+        // 只有目标变了才重载，别每次状态刷新都 reload
+        if context.coordinator.loadedURL != url.absoluteString {
+            context.coordinator.loadedURL = url.absoluteString
+            web.load(URLRequest(url: url))
+        }
+    }
+
+    final class Coord: NSObject, WKScriptMessageHandler {
+        let parent: MapWeb
+        weak var web: WKWebView?
+        var loadedURL: String?
+
+        init(_ parent: MapWeb) {
+            self.parent = parent
+            self.loadedURL = parent.url.absoluteString
+        }
+
+        func userContentController(_ c: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard let d = message.body as? [String: Any] else { return }
+            // JS 的数字 / 布尔过桥后是 NSNumber，直接 as? Int / as? Bool 有时候拿不到
+            func num(_ k: String) -> NSNumber? { d[k] as? NSNumber }
+            var s = MapSnapshot()
+            s.mode = d["mode"] as? String ?? "demo"
+            s.ready = num("ready")?.boolValue ?? false
+            s.paused = num("paused")?.boolValue ?? false
+            s.total = num("total")?.intValue ?? 0
+            s.km = num("km")?.intValue ?? 0
+            if let me = d["self"] as? [String: Any] {
+                s.selfIp = me["ip"] as? String ?? ""
+                s.selfCity = me["city"] as? String ?? ""
+            }
+            if let t = d["target"] as? [String: Any] {
+                s.targetIp = t["ip"] as? String ?? ""
+                s.targetCity = t["city"] as? String ?? ""
+            }
+            let snap = s
+            DispatchQueue.main.async { self.parent.onSnapshot(snap) }
+        }
+    }
+}
+
+// MARK: - 主页面
+
+struct CyberMapView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @AppStorage("near.map.consent") private var consentGiven = false
+
+    @StateObject private var bridge = MapBridge()
+    @State private var showConsent = false
+    @State private var paused = false
+    @State private var target: String = ""
+    @State private var input: String = ""
+    @State private var snap = MapSnapshot()
+    @State private var showTargetEditor = false
+    @State private var targetDraft = ""
+    @FocusState private var inputFocused: Bool
+
+    /// 真探测
+    @State private var probe = ProbeEngine()
+    @State private var probeStarted = false
+    @State private var openPorts = 0
+    @State private var probing = false
+
+    private var mapURL: URL {
+        var s = "near://app/map.html?embed=1"
+        let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty {
+            s += "&real=1"
+            let enc = t.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? t
+            s += "&target=\(enc)"
+        }
+        return URL(string: s) ?? URL(string: "near://app/map.html?embed=1")!
+    }
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.016, green: 0.024, blue: 0.047)
+                .ignoresSafeArea()
+
+            MapWeb(url: mapURL, bridge: bridge, onSnapshot: { s in
+                snap = s
+                if s.paused != paused { paused = s.paused }
+                // 页面把两点的坐标查好了，这才轮到真探测出场
+                if s.ready && s.real && !probeStarted
+                    && !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    probeStarted = true
+                    startProbe()
+                }
+            })
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomBar
+            }
+
+            if showConsent {
+                ConsentOverlay(
+                    onAgree: {
+                        consentGiven = true
+                        withAnimation(.easeOut(duration: 0.22)) { showConsent = false }
+                    },
+                    onLeave: { dismiss() }
+                )
+                .transition(.opacity)
+            }
+        }
+        .onAppear {
+            if !consentGiven { showConsent = true }
+        }
+        .onChange(of: target) { _ in
+            // 换目标：把上一轮探测掐掉，新页面会重新触发
+            probe.stop()
+            probeStarted = false
+            probing = false
+            openPorts = 0
+        }
+        .onDisappear {
+            probe.stop()
+        }
+        .sheet(isPresented: $showTargetEditor) { targetSheet }
+    }
+
+    // MARK: 顶栏
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0x9FE9FF))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.black.opacity(0.42)))
+                    .overlay(Circle().stroke(Color(hex: 0x3FB6FF).opacity(0.32), lineWidth: 0.6))
+            }
+
+            Spacer()
+
+            if probing {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Color(hex: 0xFFCE5C))
+                    Text("探测中")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xFFCE5C))
+                }
+                .padding(.trailing, 2)
+            } else if openPorts > 0 {
+                Text("\(openPorts) 端口")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(hex: 0x5EE7A8))
+                    .padding(.trailing, 2)
+            }
+
+            Button {
+                targetDraft = target
+                showTargetEditor = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(target.isEmpty ? "设目标" : target)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color(hex: 0x9FE9FF))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.black.opacity(0.42)))
+                .overlay(Capsule().stroke(Color(hex: 0x3FB6FF).opacity(0.32), lineWidth: 0.6))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    // MARK: 底部栏
+
+    private var bottomBar: some View {
+        HStack(spacing: 9) {
+            // 暂停
+            Button {
+                paused.toggle()
+                bridge.call("window.__pause && window.__pause(\(paused ? "true" : "false"))")
+            } label: {
+                Image(systemName: paused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(paused ? Color(hex: 0x0A1A12) : Color(hex: 0x9FE9FF))
+                    .frame(width: 38, height: 38)
+                    .background(
+                        Circle().fill(paused
+                            ? Color(hex: 0x5EE7A8)
+                            : Color.black.opacity(0.48))
+                    )
+                    .overlay(Circle().stroke(Color(hex: 0x3FB6FF).opacity(paused ? 0 : 0.34),
+                                             lineWidth: 0.6))
+            }
+
+            // 消息输入
+            HStack(spacing: 6) {
+                TextField("", text: $input,
+                          prompt: Text("说点什么…")
+                              .foregroundColor(Color(hex: 0x6E8FA8)))
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color(hex: 0xDFF6FF))
+                    .focused($inputFocused)
+                    .submitLabel(.send)
+                    .onSubmit(sendMsg)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+
+                Button(action: sendMsg) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .heavy))
+                        .foregroundStyle(canSend ? Color(hex: 0x04121E) : Color(hex: 0x40606E))
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(canSend
+                            ? Color(hex: 0x7EE7FF)
+                            : Color.white.opacity(0.06)))
+                }
+                .disabled(!canSend)
+                .padding(.trailing, 5)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.black.opacity(0.52))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color(hex: 0x3FB6FF).opacity(0.3), lineWidth: 0.6)
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+        .padding(.top, 6)
+    }
+
+    private var canSend: Bool {
+        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.busy
+    }
+
+    private func sendMsg() {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !store.busy else { return }
+        input = ""
+        inputFocused = false
+        store.input = text
+        store.send()
+    }
+
+    // MARK: 真探测
+
+    /// 弧不是画出来的了：DNS 真查、端口真连、HTTP 头真拿，走一步推一条
+    private func startProbe() {
+        let host = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return }
+        probing = true
+        openPorts = 0
+
+        probe.run(host: host, onEvent: { ev in
+            DispatchQueue.main.async {
+                pushEvent(tag: ev.tag, kind: ev.kind.rawValue)
+            }
+        }, onDone: { count in
+            DispatchQueue.main.async {
+                probing = false
+                openPorts = count
+                pushEvent(tag: count > 0 ? "开放 \(count) 个端口" : "没开的口子",
+                          kind: count > 0 ? "probe" : "scout")
+            }
+        })
+    }
+
+    private func pushEvent(tag: String, kind: String) {
+        let payload: [String: String] = ["tag": tag, "kind": kind]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        bridge.call("window.__event && window.__event(\(json))")
+    }
+
+    // MARK: 目标
+
+    private var targetSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("标靶")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            Text("填 IP 或域名，回到演示就留空。只打自己有权打的东西。")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+
+            TextField("8.8.8.8", text: $targetDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(size: 15, design: .monospaced))
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+
+            HStack(spacing: 8) {
+                ForEach(["8.8.8.8", "1.1.1.1", "github.com"], id: \.self) { q in
+                    Button(q) { targetDraft = q }
+                        .font(.system(size: 11, design: .monospaced))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
+            }
+
+            HStack {
+                Button("演示模式") {
+                    target = ""
+                    paused = false
+                    showTargetEditor = false
+                }
+                .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button("开始") {
+                    target = targetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    paused = false
+                    showTargetEditor = false
+                }
+                .font(.system(size: 14, weight: .semibold))
+            }
+            .font(.system(size: 14))
+        }
+        .padding(20)
+        .presentationDetents([.height(300)])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - 风险提示
+
+private struct ConsentOverlay: View {
+    var onAgree: () -> Void
+    var onLeave: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.78).ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(hex: 0xFFCE5C))
+                    Text("风险提示")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFFE9B8))
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    bullet("本模块只用于网络安全学习和**已授权的标靶训练**。")
+                    bullet("请只对自己拥有、或已取得书面授权的目标使用。")
+                    bullet("未经授权对他人系统进行扫描、探测或攻击，属于违法行为。")
+                    bullet("使用者的一切行为与作者无关，作者不承担任何连带责任。")
+                }
+
+                Text("继续即表示你已阅读并同意以上内容。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0x7E9CB0))
+
+                VStack(spacing: 9) {
+                    Button(action: onAgree) {
+                        Text("我已知悉，进入")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0x04121E))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color(hex: 0x7EE7FF))
+                            )
+                    }
+
+                    Button(action: onLeave) {
+                        Text("返回")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(hex: 0x7E9CB0))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(22)
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color(hex: 0x0A1622).opacity(0.97))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color(hex: 0xFFCE5C).opacity(0.28), lineWidth: 0.8)
+            )
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 7) {
+            Text("·").foregroundStyle(Color(hex: 0xFFCE5C))
+            // 用 LocalizedStringKey 才能吃到 **粗体**，直接给 String 会当纯文本
+            Text(LocalizedStringKey(text))
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color(hex: 0xC8DCE8))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

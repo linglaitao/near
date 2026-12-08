@@ -6,24 +6,28 @@ struct ChatService {
 
     static let shared = ChatService()
 
-    /// 设置页里填过的优先，其次才是编译时注入的那把
+    /// 设置页填过的优先，其次才是编译时注入的那把
     var apiKey: String {
-        if let saved = UserDefaults.standard.string(forKey: "near.apikey"),
-           !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return saved.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let v = (Bundle.main.object(forInfoDictionaryKey: "DSKey") as? String) ?? ""
-        return v.trimmingCharacters(in: .whitespacesAndNewlines)
+        saved("near.apikey", fallback: (Bundle.main.object(forInfoDictionaryKey: "DSKey") as? String) ?? "")
     }
 
+    /// 接口地址。设置里能改，接中转、本地服务、别家兼容接口都靠它
     var baseURL: String {
-        let v = (Bundle.main.object(forInfoDictionaryKey: "DSBase") as? String) ?? ""
+        let v = saved("near.baseurl", fallback: (Bundle.main.object(forInfoDictionaryKey: "DSBase") as? String) ?? "")
         return v.isEmpty ? "https://api.deepseek.com" : v
     }
 
     var modelName: String {
-        let v = (Bundle.main.object(forInfoDictionaryKey: "DSModel") as? String) ?? ""
+        let v = saved("near.model", fallback: (Bundle.main.object(forInfoDictionaryKey: "DSModel") as? String) ?? "")
         return v.isEmpty ? "deepseek-chat" : v
+    }
+
+    /// 先看用户存的，空了再看 Info.plist 那份
+    private func saved(_ key: String, fallback: String) -> String {
+        let t = (UserDefaults.standard.string(forKey: key) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        return fallback.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// key 还是占位符就不算配好
@@ -41,7 +45,14 @@ struct ChatService {
 
     private var session: URLSession { Self.sharedSession }
 
-    func stream(history: [[String: String]]) -> AsyncThrowingStream<String, any Error> {
+    /// 流里吐出来的东西分两种：她「想」的过程，和她「说」的话。
+    /// 以前只把 content 挑出来，reasoning 全丢了，所以界面上一片空白等半天
+    enum Piece {
+        case thinking(String)
+        case content(String)
+    }
+
+    func stream(history: [[String: String]]) -> AsyncThrowingStream<Piece, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -79,8 +90,11 @@ struct ChatService {
                               let choices = obj["choices"] as? [[String: Any]],
                               let first = choices.first,
                               let delta = first["delta"] as? [String: Any] else { continue }
+                        if let think = delta["reasoning_content"] as? String, !think.isEmpty {
+                            continuation.yield(.thinking(think))
+                        }
                         if let text = delta["content"] as? String, !text.isEmpty {
-                            continuation.yield(text)
+                            continuation.yield(.content(text))
                         }
                     }
                     continuation.finish()
