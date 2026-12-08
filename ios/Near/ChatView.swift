@@ -328,6 +328,35 @@ struct ChatView: View {
                         : Color(hex: 0x183050).opacity(0.05),
                     radius: 9, x: 0, y: 5
                 )
+                .contextMenu {
+                    Button {
+                        UIPasteboard.general.string = m.text
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+
+                    Button {
+                        store.input = m.text
+                        inputFocused = true
+                    } label: {
+                        Label("重新编辑", systemImage: "square.and.pencil")
+                    }
+
+                    Button {
+                        tip("引用功能还没接。")
+                    } label: {
+                        Label("引用", systemImage: "quote.opening")
+                    }
+
+                    Button(role: .destructive) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            store.deleteMessage(m.id)
+                        }
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
 
             if m.role == .her { Spacer(minLength: 48) }
         }
