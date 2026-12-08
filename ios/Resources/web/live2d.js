@@ -214,7 +214,11 @@
     var em = model && model.internalModel && model.internalModel.motionManager
       ? model.internalModel.motionManager.expressionManager : null;
     if (!name) {
-      try { if (em && em.resetExpression) em.resetExpression(); } catch (e) {}
+      try {
+        if (em && em.resetExpression) em.resetExpression();
+        if (em && em.stopAllExpressions) em.stopAllExpressions();
+        if (em) em.currentExpression = undefined;
+      } catch (e) {}
       return true;
     }
     var hit = hasExpr(name);
@@ -302,7 +306,8 @@
     }
     post({ type: "tap", part: part, count: n });
     clearTimeout(react._t);
-    react._t = setTimeout(function () { if (currentState === "idle") setEmotion("neutral"); }, 2800);
+    // 无条件收回默认脸，别管当前是什么状态——挂着脸不散才像坏了
+    react._t = setTimeout(function () { setEmotion("neutral"); }, 2600);
   }
 
   function bindInput() {
@@ -502,6 +507,11 @@
       gazeTX = Math.max(-1, Math.min(1, (x / 500) - 1));
       gazeTY = Math.max(-1, Math.min(1, (y / 500) - 1));
       lastMove = performance.now();
+      return true;
+    },
+    // 摸她：带表情和自动收回，跟手不算
+    pat: function (part) {
+      react(part === "body" ? "body" : "head");
       return true;
     },
     word: function () { try { window.__notifyWord && window.__notifyWord(); } catch (e) {} return true; },
