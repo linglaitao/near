@@ -43,6 +43,17 @@ struct DockBar: View {
     }
 
     var body: some View {
+        if #available(iOS 26.0, *) {
+            // 多块玻璃要放进同一个容器，才共用同一片采样区，折射才对得上
+            GlassEffectContainer(spacing: 10) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: 0) {
             ForEach(Slot.allCases, id: \.self) { slot in
                 Button {

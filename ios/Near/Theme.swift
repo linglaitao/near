@@ -72,27 +72,14 @@ struct GlassSurface: View {
     var border: Bool = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-
         Group {
             if #available(iOS 26.0, *) {
-                // 材质交给系统；轮廓得自己补——纯白底上光有材质等于什么都没有
-                ZStack {
-                    Color.clear.glassEffect(.regular, in: shape)
-                    if veil > 0 {
-                        Color(hex: 0xF2F6FC).opacity(veil)
-                    }
-                }
-                .clipShape(shape)
-                .overlay {
-                    if border {
-                        shape.strokeBorder(Color.white.opacity(glow ? 0.95 : 0.70),
-                                            lineWidth: glow ? 1.6 : 1)
-                    }
-                }
-                .shadow(color: Color(hex: 0x16263F).opacity(0.12), radius: 16, x: 0, y: 7)
+                // 官方用法：.glassEffect(样式, in: 形状)，.interactive() 让它对触摸有反应
+                Color.clear
+                    .glassEffect(.regular.interactive(),
+                                 in: .rect(cornerRadius: radius))
             } else {
-                fallback(shape: shape)
+                fallback(shape: RoundedRectangle(cornerRadius: radius, style: .continuous))
             }
         }
     }
