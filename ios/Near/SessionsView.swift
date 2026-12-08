@@ -120,7 +120,9 @@ struct SessionsView: View {
 
     private var list: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
+            // 用 Lazy：会话攒到几百个的时候，VStack 会把每一行连同 contextMenu
+            // 的手势识别器一次性建出来，第一帧就要几百毫秒
+            LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
                     Image(systemName: "folder")
                         .font(.system(.callout))

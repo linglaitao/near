@@ -41,7 +41,6 @@ struct ChatView: View {
 
     @State private var showPlus = false
     @State private var showModePanel = false
-    @State private var showWorkspacePop = false
     @State private var showWorkspacePicker = false
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
@@ -200,6 +199,38 @@ struct ChatView: View {
 
             characterLayer
 
+            // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
+            // 用户只会以为「就是这样设计的」。characterError 这个字段一直没人读
+            if let err = store.characterError, !err.isEmpty, store.items.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.badge.exclamationmark")
+                        .font(.system(.title2, weight: .light))
+                        .foregroundStyle(Palette.chevron)
+                    Text("角色没加载出来")
+                        .font(.system(.callout, weight: .medium))
+                        .foregroundStyle(Palette.inkSoft)
+                    Text(err)
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dim)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        Haptics.select()
+                        store.characterError = nil
+                        store.characterReady = false
+                        store.pushRoleConfig()
+                    }
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+                    .padding(.top, 2)
+                }
+                .padding(18)
+                .contentCard(radius: 18)
+                .padding(.horizontal, 44)
+                .padding(.top, Screen.top + 150)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+
             topBar
 
             composer
@@ -213,9 +244,6 @@ struct ChatView: View {
                 }
                 if showWorkspacePicker {
                     workspacePicker
-                }
-                if showWorkspacePop {
-                    workspacePop
                 }
             }
         }
@@ -786,7 +814,6 @@ struct ChatView: View {
     private var inputBar: some View {
         HStack(alignment: .center, spacing: 10) {
             Button {
-                showWorkspacePop = false
                 store.sheetOpen = true
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
                     showPlus = true
@@ -1256,62 +1283,6 @@ struct ChatView: View {
         .background(Palette.wash.ignoresSafeArea())
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.move(edge: .bottom))
-    }
-
-    // MARK: - 工作区弹窗
-
-    private var workspacePop: some View {
-        VStack {
-            Spacer().frame(height: Screen.top + 130)
-            HStack {
-                Spacer()
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("工作区")
-                        .font(.system(.caption))
-                        .foregroundStyle(Palette.tagText)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                        .padding(.bottom, 10)
-
-                    ForEach(store.workspaces) { ws in
-                        HStack(spacing: 8) {
-                            if ws.selected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(.caption, weight: .bold))
-                                    .foregroundStyle(Palette.ink)
-                                    .frame(width: 16)
-                            } else {
-                                Color.clear.frame(width: 16)
-                            }
-                            Text(ws.name)
-                                .font(.system(.callout))
-                                .foregroundStyle(Palette.ink)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 13)
-                    }
-
-                    Rectangle()
-                        .fill(Palette.hairline.opacity(0.18))
-                        .frame(height: 1)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 6)
-
-                    Text("＋ 添加工作区")
-                        .font(.system(.callout))
-                        .foregroundStyle(Palette.inkSoft)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 13)
-                }
-                .frame(width: 250, alignment: .leading)
-                .padding(.vertical, 8)
-                .background(GlassSurface(radius: 22, strength: 1.1))
-                .padding(.trailing, 16)
-            }
-            Spacer()
-        }
-        .onTapGesture { showWorkspacePop = false }
     }
 }
 

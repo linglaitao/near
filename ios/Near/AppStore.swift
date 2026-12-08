@@ -32,7 +32,6 @@ struct CharacterCommand: Equatable {
 
 final class AppStore: ObservableObject {
     // MARK: 导航
-    @Published var tab: AppTab = .chat
     @Published var faceMode: Bool = false          // true = 小形态（圆脸）
     @Published var showSessions: Bool = false
 
@@ -239,20 +238,6 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(data, forKey: Self.prefsKey)
     }
 
-    /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
-    private func restoreLastSession() {
-        if let last = SessionStore.shared.all().first {
-            openSession(last)
-        }
-    }
-
-    /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
-    private func restoreLastSession() {
-        if let last = SessionStore.shared.all().first {
-            openSession(last)
-        }
-    }
-
     // MARK: - 新会话
 
     func deleteMessage(_ id: UUID) {
@@ -260,6 +245,9 @@ final class AppStore: ObservableObject {
             if case .msg(let m) = item { return m.id == id }
             return false
         }
+        // 删完要跟着更新空态并落盘，不然删光了还是一片空白、下次打开又冒出来
+        isEmptySession = items.isEmpty
+        persistSession()
     }
 
     func clearMessages() {
