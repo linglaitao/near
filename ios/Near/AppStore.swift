@@ -102,6 +102,29 @@ final class AppStore: ObservableObject {
         stateText = "在呢"
     }
 
+    /// 重新生成：把最后一条我说的话再发一遍，她的回复先撤掉
+    func regenerate() {
+        guard !busy else { return }
+        guard let lastMine = items.last(where: {
+            if case .msg(let m) = $0 { return m.role == .me }
+            return false
+        }), case .msg(let mine) = lastMine else { return }
+
+        // 砍掉那条之后的东西（她刚才的回答）
+        if let idx = items.firstIndex(where: {
+            if case .msg(let m) = $0 { return m.id == mine.id }
+            return false
+        }) {
+            items = Array(items.prefix(through: idx))
+        }
+        if let last = history.last, last["role"] == "assistant" {
+            history.removeLast()
+        }
+
+        input = mine.text
+        send()
+    }
+
     func startNewSession() {
         items = []
         history = []

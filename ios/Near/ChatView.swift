@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Combine
+import AVFoundation
 
 /// 屏幕尺寸与安全区。灵动岛机型顶部是 59，刘海是 47，
 /// 拿到的值明显偏小（有些窗口的 safeAreaInsets 是半成品）就按 59 兜底，宁可往下一点也别被岛压住
@@ -42,6 +43,7 @@ struct ChatView: View {
     @State private var showWorkspacePicker = false
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
+    @State private var speaker = AVSpeechSynthesizer()
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -212,6 +214,18 @@ struct ChatView: View {
         .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
     }
 
+    /// 朗读：再点一次就停
+    private func speak(_ text: String) {
+        if speaker.isSpeaking {
+            speaker.stopSpeaking(at: .immediate)
+            return
+        }
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.rate = 0.5
+        speaker.speak(u)
+    }
+
     // MARK: - 滚动联动
 
     private func handleScroll(_ y: CGFloat) {
@@ -337,17 +351,28 @@ struct ChatView: View {
                     }
 
                     Button {
-                        store.input = m.text
-                        inputFocused = true
+                        store.regenerate()
                     } label: {
-                        Label("重新编辑", systemImage: "square.and.pencil")
+                        Label("重新生成", systemImage: "arrow.triangle.2.circlepath")
                     }
 
                     Button {
-                        tip("引用功能还没接。")
+                        speak(m.text)
                     } label: {
-                        Label("引用", systemImage: "quote.opening")
+                        Label("朗读", systemImage: "speaker.wave.2")
                     }
+
+                    ShareLink(item: m.text) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        tip("本轮大约 \(m.text.count) 字，Key 还没配所以拿不到真实用量。")
+                    } label: {
+                        Label("本轮用量", systemImage: "chart.bar")
+                    }
+
+                    Divider()
 
                     Button(role: .destructive) {
                         withAnimation(.easeOut(duration: 0.2)) {
