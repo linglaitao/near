@@ -50,6 +50,9 @@ struct ChatView: View {
     @State private var showPlus = false
     @State private var showModePanel = false
     @State private var showWorkspacePicker = false
+    /// 加号面板里「模型」「访问模式」就地展开，不跳设置页
+    @State private var expandModels = false
+    @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
@@ -370,9 +373,9 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // 全身形态也往下让一点，别让她的头钻到灵动岛后面
         .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
-        // 键盘一起来她就让开：不然她占着上半屏，消息全被压在键盘下沿那条缝里
+        // 键盘一起来她就让开：不然她占着上半屏，消息全被压在键盘下沿那条缝里。
+        // 不用 scaleEffect —— 那会让 WebKit 的合成层每帧非整数重采样，又糊又贵
         .opacity(kbHeight > 0 ? 0 : 1)
-        .scaleEffect(kbHeight > 0 ? 0.92 : 1, anchor: .top)
         .allowsHitTesting(kbHeight == 0)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: kbHeight > 0)
     }
@@ -471,6 +474,11 @@ struct ChatView: View {
                     // 键盘弹起来时消息区得让位，留白只给「键盘高 + 输入条那一截」；
                     // 平时是 240 + 安全区。之前两个直接相加，留白快 700，消息被顶到半空
                     .padding(.bottom, kbHeight > 0 ? kbHeight + 62 : 240 + Screen.bottom)
+                    // 键盘高度这一下**不许有动画**。
+                    // 上面那两处 padding 是从 300 多摊到个位数、又从 240 拉到键盘高，
+                    // 上千 pt 的量一旦进了动画事务，LazyVStack 每帧都要重排所有可见行，
+                    // 打开关闭键盘就是一片地震。输入条自己继续跟键盘平滑走，消息区跳一次就好
+                    .animation(nil, value: kbHeight)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -1103,7 +1111,11 @@ struct ChatView: View {
             Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showPlus = false }
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        showPlus = false
+                        expandModels = false
+                        expandModes = false
+                    }
                     store.sheetOpen = false
                 }
 
@@ -1132,27 +1144,114 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 16)
 
+                // 模型：点一下就地展开选，不往设置页跳。
+                // 以前点它直接切到「设置 → 模型」—— 一个浮层里的行把人送去别的页面，
+                // 而且模型这一栏本来就是个选择器，不是入口
                 VStack(spacing: 0) {
-                    sheetRow(icon: Icon.model, title: "模型", value: "DeepSeek V4.1",
-                             action: { openSettings("model") })
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            expandModels.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: Icon.model)
+                                .font(.system(.body))
+                                .foregroundStyle(Palette.inkSoft)
+                                .frame(width: 21)
+                            Text("模型")
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.inkSoft)
+                            Spacer()
+                            Text(ChatService.shared.displayName)
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.dim)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(.caption, weight: .semibold))
+                                .foregroundStyle(Palette.chevron)
+                                .rotationEffect(.degrees(expandModels ? 180 : 0))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPressStyle())
+
+                    if expandModels {
+                        ForEach(ModelChoice.all) { m in
+                            Button {
+                                Haptics.select()
+                                ChatService.shared.setModel(m.id)
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                    expandModels = false
+                                }
+                            } label: {
+                                plusOption(name: m.name, sub: m.desc,
+                                           on: ChatService.shared.modelName == m.id)
+                            }
+                            .buttonStyle(RowPressStyle())
+                        }
+                    }
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Palette.card.opacity(0.62)))
+                .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
                 VStack(spacing: 0) {
                     switchRow(icon: Icon.think, title: "思考", key: "think", on: true)
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Palette.card.opacity(0.62)))
+                .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
+                // 访问模式同理：就地展开七个模式，选完就收
                 VStack(spacing: 0) {
-                    sheetRow(icon: Icon.shield, title: "访问模式", value: "完全权限",
-                             action: { openSettings("perm") })
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            expandModes.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: Icon.shield)
+                                .font(.system(.body))
+                                .foregroundStyle(Palette.inkSoft)
+                                .frame(width: 21)
+                            Text("访问模式")
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.inkSoft)
+                            Spacer()
+                            Text(store.currentMode.name)
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.dim)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(.caption, weight: .semibold))
+                                .foregroundStyle(Palette.chevron)
+                                .rotationEffect(.degrees(expandModes ? 180 : 0))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPressStyle())
+
+                    if expandModes {
+                        ForEach(AgentMode.all) { mode in
+                            Button {
+                                Haptics.select()
+                                store.currentMode = mode
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                    expandModes = false
+                                }
+                            } label: {
+                                plusOption(name: mode.name, sub: mode.desc,
+                                           on: store.currentMode.name == mode.name)
+                            }
+                            .buttonStyle(RowPressStyle())
+                        }
+                    }
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Palette.card.opacity(0.62)))
+                .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
                 Spacer().frame(height: 28 + Screen.bottom)
@@ -1181,10 +1280,36 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 84)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Palette.card.opacity(0.62)))
+            .contentCard(radius: 18)
         }
         .buttonStyle(GlassPressStyle())
+    }
+
+    /// 展开后的一行选项：左边缩进对齐上面的图标，选中打勾
+    private func plusOption(name: String, sub: String, on: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark")
+                .font(.system(.caption, weight: .bold))
+                .foregroundStyle(Palette.blue)
+                .frame(width: 21)
+                .opacity(on ? 1 : 0)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.system(.callout))
+                    .foregroundStyle(on ? Palette.blue : Palette.ink)
+                Text(sub)
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.tagText)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     /// 点了还没接上的东西：关面板 + 说一句，别让人干瞪眼

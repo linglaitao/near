@@ -42,6 +42,16 @@ struct ChatService {
         return k.prefix(6) + "…" + k.suffix(4)
     }
 
+    /// 换模型。写进钥匙串，下一句话就生效 —— 不用重启
+    func setModel(_ id: String) {
+        Keychain.shared.set(id, for: "near.model")
+    }
+
+    /// 面板上给人看的名字。对不上就显示原始 id，别装作认得
+    var displayName: String {
+        ModelChoice.all.first { $0.id == modelName }?.name ?? modelName
+    }
+
     private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 120
@@ -132,4 +142,17 @@ struct ChatService {
             }
         }
     }
+}
+
+/// 能选的模型。现在只有官方这两个 —— 渠道那一套还没接，
+/// 等引擎通了这里应该换成引擎报上来的 llm/listProviders
+struct ModelChoice: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var desc: String
+
+    static let all: [ModelChoice] = [
+        ModelChoice(id: "deepseek-chat", name: "DeepSeek V3", desc: "快，日常够用"),
+        ModelChoice(id: "deepseek-reasoner", name: "DeepSeek R1", desc: "先想再答，慢一点")
+    ]
 }
