@@ -131,30 +131,31 @@
       app.renderer.resize(w, h);
     }
     model.scale.set(1);
+    // 圆脸得用显示边界来算：这个值直接反映模型此刻画出来有多大，
+    // 拿画布尺寸顶替它会算出个位数的比例，人就缩成一个点了
+    var b = model.getLocalBounds();
 
-    // 两种形态统一按模型自己的画布尺寸算。getLocalBounds 靠不住 ——
-    // 同一个模型在不同时机能返回不同的范围，之前一半的取景毛病都是它引起的。
     var cw = (model.internalModel && model.internalModel.width) || model.width || w;
     var chh = (model.internalModel && model.internalModel.height) || model.height || h;
-    if (!cw || !chh) return;
 
     var k = Math.max(0.2, cfg.scale / 65);
 
     if (faceMode) {
-      // 圆脸：zoom 表示「画面里装得下模型高度的几分之一」，4.6 大概就是一颗头。
-      // 不吃「角色大小」那个倍率——两根滑杆各管一头
+      if (!b.width || !b.height) return;
+      // 圆脸：按角色各自的 center/zoom 取景，zoom 4.6 大概就是一颗头
       var base = ch.face || { center: 0.30, zoom: 3.2 };
       var f = {
         center: faceOverride.center != null ? faceOverride.center : base.center,
         zoom: faceOverride.zoom != null ? faceOverride.zoom : base.zoom
       };
-      var s = (h / chh) * f.zoom;
+      var s = (h / b.height) * f.zoom;
       var shift = ((cfg.offsetY - 40) / 100) * h * 0.6;
       model.scale.set(s);
-      model.pivot.set(cw / 2, chh / 2);
+      model.pivot.set(b.x + b.width / 2, b.y + b.height / 2);
       // center 是脸在模型高度上的位置（从头顶往下算的比例）
-      model.position.set(w / 2, h / 2 + chh * s * (0.5 - f.center) + shift);
+      model.position.set(w / 2, h / 2 + b.height * s * (0.5 - f.center) + shift);
     } else {
+      if (!cw || !chh) return;
       var s2 = Math.min(w / cw, h / chh) * (ch.scale || 0.95) * k;
       model.scale.set(s2);
       model.pivot.set(cw / 2, chh / 2);

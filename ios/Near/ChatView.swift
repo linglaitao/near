@@ -93,7 +93,9 @@ struct ChatView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let h = max(0, Screen.height - frame.origin.y)
+            // 直接量键盘自己的高度。之前用「屏幕高 - 键盘顶」推，TabView 接管底栏以后
+            // 这两个数不在同一个坐标系里，推出来会多出一截，输入条就飘到半空了
+            let h = max(0, frame.height)
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
             let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeInOut
@@ -588,15 +590,45 @@ struct ChatView: View {
     // MARK: - 输入条
 
     private var composer: some View {
-        inputBar
-            // 跟系统的浮动底栏同宽：那个胶囊是居中的，左右各留这么多才压在同一条线上
-            .padding(.horizontal, 56)
-            .padding(.top, 8)
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, composerBottom)
-            .offset(y: store.chromeHidden ? 140 : 0)
-            .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
-            .opacity(store.chromeHidden ? 0 : 1)
+        ZStack(alignment: .bottom) {
+            // 输入条拉回全宽，跟底栏那条胶囊左右对齐
+            inputBar
+                .padding(.horizontal, 17)
+                .padding(.top, 8)
+                .padding(.bottom, composerBottom)
+
+            // 切形态那颗圆：跟系统胶囊并排，所以落到底栏那一行上
+            HStack {
+                Spacer()
+                morphButton
+            }
+            .padding(.trailing, 17)
+            .padding(.bottom, Screen.bottom + 3)
+        }
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .offset(y: store.chromeHidden ? 140 : 0)
+        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+        .opacity(store.chromeHidden ? 0 : 1)
+    }
+
+    /// 单独那颗圆：切大形态 / 圆脸。跟底栏的胶囊同为 56 高
+    private var morphButton: some View {
+        Button {
+            store.toggleFaceMode()
+        } label: {
+            ZStack {
+                GlassSurface(radius: 28, thin: false, veil: 0, border: true)
+                    .allowsHitTesting(false)
+                Image(systemName: store.faceMode
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(store.faceMode ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
+            }
+            .frame(width: 56, height: 56)
+            .contentShape(Circle())
+        }
+        .buttonStyle(GlassPressStyle())
     }
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
