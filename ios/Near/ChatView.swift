@@ -106,11 +106,15 @@ struct ChatView: View {
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
         }
+        // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
+        // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
+        .onDisappear {
+            GazeTracker.shared.uninstall()
+        }
         .fullScreenCover(isPresented: $showMap) {
             CyberMapView()
                 .environmentObject(store)
         }
-        .sheet(isPresented: $showTargetEditorPlaceholder) { EmptyView() }
         .fileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: [.plainText, .json, .sourceCode, .pdf, .image, .data],
@@ -475,7 +479,9 @@ struct ChatView: View {
             Text(m.text)
                 .font(.system(.callout))
                 .lineSpacing(5.6)
-                .foregroundStyle(m.role == .me ? .white : Palette.inkSoft)
+                // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
+                // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
+                .foregroundStyle(m.role == .me ? Palette.ink : Palette.inkSoft)
                 .padding(.horizontal, 17)
                 .padding(.vertical, 13)
                 .background(

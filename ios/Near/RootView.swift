@@ -53,14 +53,16 @@ struct RootView: View {
                         ChatView(store: store, openSettings: openSettings)
                     }
                     Tab("角色", systemImage: "slider.horizontal.3", value: AppTab.look) {
-                        SettingsView(store: store, entry: store.settingsEntry,
+                        SettingsView(store: store,
+                                     entry: store.settingsEntry[.look] ?? "character",
                                      close: { tab = .chat })
-                            .id(store.settingsNonce)
+                            .id(store.settingsNonce[.look] ?? 0)
                     }
                     Tab("设置", systemImage: "gearshape", value: AppTab.more) {
-                        SettingsView(store: store, entry: store.settingsEntry,
+                        SettingsView(store: store,
+                                     entry: store.settingsEntry[.more] ?? "home",
                                      close: { tab = .chat })
-                            .id(store.settingsNonce)
+                            .id(store.settingsNonce[.more] ?? 0)
                     }
                     Tab("形态",
                         systemImage: store.faceMode
@@ -77,15 +79,17 @@ struct RootView: View {
                         .tabItem { Label("会话", systemImage: "bubble.left") }
                         .tag(AppTab.chat)
 
-                    SettingsView(store: store, entry: store.settingsEntry,
+                    SettingsView(store: store,
+                                 entry: store.settingsEntry[.look] ?? "character",
                                  close: { tab = .chat })
-                        .id(store.settingsNonce)
+                        .id(store.settingsNonce[.look] ?? 0)
                         .tabItem { Label("角色", systemImage: "slider.horizontal.3") }
                         .tag(AppTab.look)
 
-                    SettingsView(store: store, entry: store.settingsEntry,
+                    SettingsView(store: store,
+                                 entry: store.settingsEntry[.more] ?? "home",
                                  close: { tab = .chat })
-                        .id(store.settingsNonce)
+                        .id(store.settingsNonce[.more] ?? 0)
                         .tabItem { Label("设置", systemImage: "gearshape") }
                         .tag(AppTab.more)
 
@@ -104,9 +108,10 @@ struct RootView: View {
     private func openSettings(_ key: String) {
         // 角色那页归「角色」这个 tab，其余都进设置。
         // 以前这里把 key 直接丢了，所以不管点什么都是首页 —— 点「模型」永远到不了模型页
-        store.settingsEntry = key
-        store.settingsNonce += 1
-        tab = (key == "character") ? .look : .more
+        let target: AppTab = (key == "character") ? .look : .more
+        store.settingsEntry[target] = key
+        store.settingsNonce[target, default: 0] += 1
+        tab = target
         store.showSessions = false
     }
 

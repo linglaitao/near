@@ -71,6 +71,18 @@ private struct MapWeb: UIViewRepresentable {
         }
     }
 
+    /// 关掉这一页时真的把它拆掉。
+    /// 以前什么都没做：userContentController 强引用着 Coord，Coord 又握着
+    /// 带着 @State 的闭包，页面里的地球动画和 __pause 定时器一直跑到 webview 析构。
+    /// 叠上下层还在跑的 Live2D，一个"打地图"的会话就是两个 WebContent 同时在满帧
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coord) {
+        web.configuration.userContentController
+            .removeScriptMessageHandler(forName: "nearMap")
+        web.stopLoading()
+        web.loadHTMLString("<html><body style='background:#04060C'></body></html>", baseURL: nil)
+        coordinator.web = nil
+    }
+
     final class Coord: NSObject, WKScriptMessageHandler {
         let parent: MapWeb
         weak var web: WKWebView?
@@ -364,30 +376,25 @@ struct CyberMapView: View {
     private var targetSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("标靶")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(.headline))
                 .foregroundStyle(.primary)
 
             Text("填 IP 或域名，回到演示就留空。只打自己有权打的东西。")
-                .font(.system(size: 12))
+                .font(.system(.footnote))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            TextField("8.8.8.8", text: $targetDraft)
+            TextField("自己有权测的 IP 或域名", text: $targetDraft)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
-                .font(.system(size: 15, design: .monospaced))
-                .padding(11)
+                .font(.system(.body, design: .monospaced))
+                .padding(14)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
 
-            HStack(spacing: 8) {
-                ForEach(["8.8.8.8", "1.1.1.1", "github.com"], id: \.self) { q in
-                    Button(q) { targetDraft = q }
-                        .font(.system(size: 11, design: .monospaced))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.primary.opacity(0.06)))
-                }
-            }
+            // 这里原来摆着三个快捷目标（8.8.8.8 / 1.1.1.1 / github.com）。
+            // 清掉了：一个工具自带「去打这些公网主机」的按钮，性质就变了，
+            // 目标该由用的人自己填
 
             HStack {
                 Button("演示模式") {
@@ -395,21 +402,28 @@ struct CyberMapView: View {
                     paused = false
                     showTargetEditor = false
                 }
+                .font(.system(.callout))
                 .foregroundStyle(.secondary)
+                .padding(.vertical, 13)
+                .padding(.horizontal, 10)
+                .contentShape(Rectangle())
 
                 Spacer()
 
-                Button("开始") {
+                Button("开始检测") {
                     target = targetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     paused = false
                     showTargetEditor = false
                 }
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(.callout, weight: .semibold))
+                .padding(.vertical, 13)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .font(.system(size: 14))
         }
         .padding(20)
-        .presentationDetents([.height(300)])
+        .presentationDetents([.height(340)])
         .presentationDragIndicator(.visible)
     }
 }

@@ -21,8 +21,10 @@ struct SettingsView: View {
     @State private var editingRow: SettingRow?
     @State private var editText: String = ""
     @State private var showEditor = false
-    @State private var pendingDanger: SettingRow?
-    @State private var showDangerConfirm = false
+    /// 红色行需要点两次才生效。不用 alert 是有原因的：
+    /// 同一视图链上挂两个 .alert，iOS 16 只让最后一个生效，
+    /// 编辑 Key 那个就永远弹不出来。改成「先点亮、再点一次」
+    @State private var armedDanger: UUID?
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -81,35 +83,24 @@ struct SettingsView: View {
         }
         .onAppear { onDepthChange(stack.count) }
         .onChange(of: stack.count) { n in onDepthChange(n) }
-        // 红色那几行以前点了完全没动静，像块贴纸。现在先问一句再动手
-        .alert("确定要这么做？", isPresented: $showDangerConfirm, presenting: pendingDanger) { row in
-            Button("取消", role: .cancel) {}
-            Button("确定", role: .destructive) { performDanger(row) }
-        } message: { row in
-            Text(dangerNote(row))
-        }
-    }
-
-    private func dangerNote(_ r: SettingRow) -> String {
-        switch r.label {
-        case "清空全部": return "记忆层还没接上，这一步现在清不掉任何东西。"
-        case "删除渠道": return "渠道管理还没接上，删了也不会影响聊天。"
-        case "清理数据": return "内置浏览器还没接上，没有可清的数据。"
-        case "重置运行环境": return "会停掉引擎再重新解一次运行时包，已装的插件会重来。"
-        case "删除该模型": return "只删本地这条记录，模型文件还在 Resources 里。"
-        default: return "「\(r.label)」这一步不可撤销。"
-        }
     }
 
     /// 红色行点下去到底干了什么。还没做的就说还没做，不装作删干净了
     private func performDanger(_ r: SettingRow) {
+        Haptics.warn()
         switch r.label {
         case "重置运行环境":
-            Haptics.warn()
             NearEngine.shared.resetRuntime()
             showToast("运行时重置了，去引擎页看进度")
+        case "清空全部":
+            showToast("记忆层还没接上，这一步清不掉东西")
+        case "删除渠道":
+            showToast("渠道管理还没接上，删了也不影响聊天")
+        case "清理数据":
+            showToast("内置浏览器还没接上，没有可清的数据")
+        case "删除该模型":
+            showToast("只删本地这条记录，模型文件还在包里")
         default:
-            Haptics.warn()
             showToast("\(r.label)：这个功能还没接上")
         }
     }
@@ -447,10 +438,27 @@ struct SettingsView: View {
 
         case .danger:
             Button {
-                pendingDanger = r
-                showDangerConfirm = true
+                if armedDanger == r.id {
+                    armedDanger = nil
+                    performDanger(r)
+                    return
+                }
+                Haptics.warn()
+                withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { armedDanger = r.id }
+                // 三秒没再点就自己收回去，别一直亮着像坏了
+                let armed = r.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    guard armedDanger == armed else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { armedDanger = nil }
+                }
             } label: {
-                rowShell(r) { EmptyView() }
+                rowShell(r) {
+                    if armedDanger == r.id {
+                        Text("再点一次")
+                            .font(.system(.subheadline))
+                            .foregroundStyle(Palette.fail)
+                    }
+                }
             }
             .buttonStyle(RowPressStyle())
         }

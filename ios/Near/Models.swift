@@ -136,7 +136,9 @@ struct StoredMessage: Codable, Equatable {
 
 /// 老的空壳类型，留着兼容别的地方引用
 struct Session: Identifiable, Equatable {
-    var id = UUID()
+    /// 用磁盘上的会话 ID 当身份。以前每次 reload 都新造一个 UUID，
+    /// ForEach 认为整列都是新视图 —— 列表刷新一次就整列重建，看着像在闪
+    var id: String { sid }
     /// 磁盘上那个会话的真实 ID，点进去要用它
     var sid: String = ""
     var name: String

@@ -261,9 +261,19 @@ final class NearEngine: ObservableObject {
         }
     }
 
+    /// Timer.invalidate() 只在自己所属的 runloop 线程上有效。
+    /// timer 是在主线程建的，而 tick() 跑在 queue 上 ——
+    /// 直接在这儿 invalidate 是静默失效：timer 仍被 runloop 强持有，
+    /// 引擎早就 running 了，它还每 0.5 秒解析一次 JSON 派发主线程，直到 App 退出
     private func stopPolling() {
-        pollTimer?.invalidate()
+        let t = pollTimer
         pollTimer = nil
+        guard let t = t else { return }
+        if Thread.isMainThread {
+            t.invalidate()
+        } else {
+            DispatchQueue.main.async { t.invalidate() }
+        }
     }
 
     private func tick() {

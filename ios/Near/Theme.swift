@@ -18,13 +18,13 @@ enum Palette {
     static let ink = Color(hex: 0x14181D)
     static let inkSoft = Color(hex: 0x3B424B)
     static let inkNav = Color(hex: 0x15181D)
-    static let dim = Color(hex: 0x8A9099)
-    static let dimSoft = Color(hex: 0x99A0AA)
-    static let dimFaint = Color(hex: 0xA7AEB8)
-    static let faint = Color(hex: 0xB6BCC5)
+    static let dim = Color(hex: 0x6C737C)         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
+    static let dimSoft = Color(hex: 0x6B7380)
+    static let dimFaint = Color(hex: 0x697382)
+    static let faint = Color(hex: 0x697384)       // 原来是 0xB6BCC5，1.80:1，属于看不清
     static let line = Color(hex: 0xEDEFF2)
-    static let fail = Color(hex: 0xD9534F)
-    static let failSoft = Color(hex: 0xC08E86)
+    static let fail = Color(hex: 0xD33834)
+    static let failSoft = Color(hex: 0xA46056)
     static let blue = Color(hex: 0x2F7CF6)
     static let meTop = Color(hex: 0x8FCCFF)
     static let meBottom = Color(hex: 0x63B4F7)
@@ -37,21 +37,23 @@ enum Palette {
     // 注意：这里必须写真实色值。上一版批量脚本把调用点换成名字时，
     // 连定义行自己也被换了，变成 `static let hairline = Palette.hairline`
     // 这种自己引用自己，编译直接挂
-    static let hairline = Color(hex: 0x8C9BAF)     // 分隔线
-    static let chevron = Color(hex: 0xC9CFD8)      // 右箭头
+    // 下面这批原来都是浅灰，压在 #F7F8FA 上统统不到 4.5:1，
+    // 小字（caption / footnote）几乎看不清。这轮按 WCAG AA 压深了一档
+    static let hairline = Color(hex: 0x8C9BAF)     // 分隔线（装饰，不用达标）
+    static let chevron = Color(hex: 0x8491A6)      // 右箭头，按组件 3:1 收
     static let iconDeep = Color(hex: 0x111418)     // 深色图标
     static let iconGray = Color(hex: 0x6E7885)     // 次要图标
     static let inkMuted = Color(hex: 0x5F6873)     // 弱化正文
-    static let placeholder = Color(hex: 0x8B939E)  // 占位字
-    static let tagText = Color(hex: 0x98A2AE)      // 标签字
-    static let dotGray = Color(hex: 0x9AA3AE)      // 小圆点
+    static let placeholder = Color(hex: 0x6B7380)  // 占位字
+    static let tagText = Color(hex: 0x677383)      // 标签字
+    static let dotGray = Color(hex: 0x687382)      // 小圆点
     static let knob = Color(hex: 0x141E2D)         // 开关滑钮
     static let knobOff = Color(hex: 0xCDD3DB)      // 开关关态
     static let cardSoft = Color(hex: 0xF8FAFD)     // 浅卡片
     static let veil = Color(hex: 0xF4F8FD)         // 玻璃上那层薄白
     static let orbTop = Color(hex: 0xE9F2FD)       // 球面渐变上
     static let orbBottom = Color(hex: 0xF8FBFF)    // 球面渐变下
-    static let link = Color(hex: 0x4FA8D8)         // 链接 / 强调
+    static let link = Color(hex: 0x2579A7)         // 链接 / 强调
 
     // 收尾这一轮把最后散落的十几个也收进来，省得下次又满地找
     static let wash = Color(hex: 0xF4F6F9)         // 浅背景洗色
@@ -59,12 +61,12 @@ enum Palette {
     static let borderSoft = Color(hex: 0xE6EBF1)   // 进度条底 / 软描边
     static let glowBlue = Color(hex: 0x58A8F0)     // 蓝光晕
     static let inkDeep = Color(hex: 0x0A1423)      // 近黑（重阴影 / 深字）
-    static let hintGray = Color(hex: 0xA0AAB5)     // 提示灰
-    static let warn = Color(hex: 0xE0A22F)         // 进行中
+    static let hintGray = Color(hex: 0x667483)     // 提示灰
+    static let warn = Color(hex: 0xBE851C)         // 进行中
     static let failDeep = Color(hex: 0xC0503A)     // 错误强调
     static let failMuted = Color(hex: 0x8A5A50)    // 错误说明字
     static let failWash = Color(hex: 0xFDF2EF)     // 错误卡底
-    static let okText = Color(hex: 0x4E9A72)       // 正常状态字
+    static let okText = Color(hex: 0x407E5E)       // 正常状态字
 }
 
 /// 攻击地图那一页是深色独立界面，配色跟主界面不是一套，单独放
@@ -98,26 +100,18 @@ struct AppBackground: View {
 
 // MARK: - 毛玻璃
 
-struct BlurLayer: UIViewRepresentable {
-    var style: UIBlurEffect.Style = .systemThinMaterialLight
-
-    func makeUIView(context: Context) -> UIVisualEffectView {
-        let view = UIVisualEffectView(effect: UIBlurEffect(style: style))
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
-        uiView.effect = UIBlurEffect(style: style)
-    }
-}
 
 /// 一块玻璃：系统材质打底（带真实模糊），可选再压一层极淡冷白、加一道 1px 高光边。
 /// 输入框这种要压住背后文字的地方才需要 veil / border，普通卡片不用。
 struct GlassSurface: View {
     var radius: CGFloat = 26
-    var strength: Double = 1.0          // 兼容老调用，不参与计算
+    /// 玻璃厚度：0.4 薄 / 1.0 标准 / 1.3 厚。
+    /// 以前这个参数只收不花（注释都写了「不参与计算」），调用处传 1.25 的
+    /// 以为调厚了，其实一个像素没变。现在真接到内衬和高光边上
+    var strength: Double = 1.0
+    /// false 就不画那道 1px 高光边
     var showsHighlight: Bool = true
+    /// 叠一层染色。平时不用，强调态可以给
     var tint: Color = .clear
     var thin: Bool = false
     var glow: Bool = false
@@ -125,9 +119,19 @@ struct GlassSurface: View {
     var veil: Double = 0
     /// 1px 高光边
     var border: Bool = false
+    /// 要不要开触摸跟踪。装饰玻璃（页面底、被盖住的背景）关掉能省一大笔：
+    /// `.interactive()` 会逐帧跟踪手指，一屏四五块白烧
+    var interactive: Bool = true
     /// 玻璃形变：给同一个 id 的两块玻璃，会在 GlassEffectContainer 里互相长过去
     var glassID: String? = nil
     var glassNS: Namespace.ID? = nil
+
+    private var thickness: Double { min(1.6, max(0.4, strength)) }
+
+    /// 内衬那层薄白的实际不透明度。夹在 0...1，别给负值
+    private var innerVeil: Double {
+        max(0, min(1, veil + (thickness - 1) * 0.18))
+    }
 
     var body: some View {
         Group {
@@ -154,20 +158,26 @@ struct GlassSurface: View {
     private var glassBase: some View {
         GlassEffectContainer(spacing: 0) {
             Color.clear
-                .glassEffect(.regular.interactive(),
+                .glassEffect(interactive ? .regular.interactive() : .regular,
                              in: .rect(cornerRadius: radius))
+                .overlay {
+                    if tint != .clear {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(tint)
+                    }
+                }
                 // 圆角形状单独拿出来给 overlay 用，别重复算
                 .overlay {
-                    if veil > 0 {
+                    if innerVeil > 0 {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(Palette.veil.opacity(veil))
+                            .fill(Palette.veil.opacity(innerVeil))
                     }
                 }
                 .overlay {
-                    if border {
+                    if border && showsHighlight {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(Color.black.opacity(glow ? 0.10 : 0.07),
-                                          lineWidth: glow ? 1.4 : 1)
+                            .strokeBorder(Color.black.opacity((glow ? 0.10 : 0.07) * thickness),
+                                          lineWidth: (glow ? 1.4 : 1) * thickness)
                     }
                 }
         }
@@ -177,15 +187,16 @@ struct GlassSurface: View {
     private func fallback(shape: RoundedRectangle) -> some View {
         ZStack {
             UIBlurEffectView(style: thin ? .systemUltraThinMaterial : .systemThinMaterialLight)
-            if veil > 0 {
-                Palette.veil.opacity(veil)
+            if tint != .clear { tint }
+            if innerVeil > 0 {
+                Palette.veil.opacity(innerVeil)
             }
         }
         .clipShape(shape)
         .overlay {
-            if border {
-                shape.strokeBorder(Color.white.opacity(glow ? 0.95 : 0.62),
-                                    lineWidth: glow ? 1.6 : 1)
+            if border && showsHighlight {
+                shape.strokeBorder(Color.white.opacity(min(0.95, (glow ? 0.95 : 0.62) * thickness)),
+                                   lineWidth: (glow ? 1.6 : 1) * thickness)
             }
         }
     }

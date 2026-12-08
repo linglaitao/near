@@ -10,9 +10,23 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
 
     private weak var installedWindow: UIWindow?
     private var pan: UIPanGestureRecognizer?
+    private var tap: UITapGestureRecognizer?
 
     var onMove: ((CGPoint) -> Void)?
     var onTap: ((CGPoint) -> Void)?
+
+    /// 聊天页离开时把两条手势和闭包一起摘掉。
+    /// 以前只摘了 pan，tap 一直留在 window 上：换页面后点哪儿都还会
+    /// 往 Live2D 发一条 pat，而且闭包强钉着 ChatView 的 bridge 和 store
+    func uninstall() {
+        if let p = pan, let w = installedWindow { w.removeGestureRecognizer(p) }
+        if let t = tap, let w = installedWindow { w.removeGestureRecognizer(t) }
+        pan = nil
+        tap = nil
+        installedWindow = nil
+        onMove = nil
+        onTap = nil
+    }
 
     func install() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
@@ -20,6 +34,9 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
         guard installedWindow !== win || pan == nil else { return }
 
         if let old = pan, let oldWin = installedWindow {
+            oldWin.removeGestureRecognizer(old)
+        }
+        if let old = tap, let oldWin = installedWindow {
             oldWin.removeGestureRecognizer(old)
         }
 
@@ -36,6 +53,7 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
         win.addGestureRecognizer(t)
 
         pan = p
+        tap = t
         installedWindow = win
     }
 

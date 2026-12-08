@@ -19,8 +19,9 @@ struct NearApp: App {
 
     var body: some Scene {
         WindowGroup {
+            // 不要在这里 ignoresSafeArea：RootView 里 TabView 得自己算安全区，
+            // 外层一压，浮动底栏会掉到 Home 指示条底下
             RootView()
-                .ignoresSafeArea()
         }
     }
 }

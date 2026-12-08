@@ -103,12 +103,29 @@ final class AppStore: ObservableObject {
 
     /// 会话列表：从磁盘读，列表页每次打开都刷一遍
     func reloadSessions() {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "zh_CN")
-        // 今天的只显示时分，更早的显示日期
-        fmt.dateFormat = Calendar.current.isDateInToday(Date()) ? "HH:mm" : "MM-dd"
+        sessions = Self.makeSessions(SessionStore.shared.all())
+    }
 
-        sessions = SessionStore.shared.all().map { st in
+    /// 列表行的时间怎么显示：今天给时分，更早给日期。
+    /// 以前是拿"现在"判一次，结果整列都用同一个格式 ——
+    /// 今天打开 App，上周的会话也显示成 HH:mm，列表上分不出哪天
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd"
+        return f
+    }()
+
+    private static func makeSessions(_ stored: [StoredSession]) -> [Session] {
+        stored.map { st in
+            let fmt = Calendar.current.isDateInToday(st.updatedAt) ? timeFmt : dateFmt
             var s = Session(name: st.name, time: fmt.string(from: st.updatedAt))
             s.sid = st.id
             s.updatedAt = st.updatedAt
@@ -165,10 +182,10 @@ final class AppStore: ObservableObject {
     @Published var modelTitle: String = "DeepSeek-V4.1-Flash"
 
     /// 从外面点「模型」「权限」这些，要真的落到那一页，不能总停在首页。
-    /// entry 决定落到哪，nonce 每次加一，用来把设置页重建一遍
-    /// —— SettingsView 的导航栈是 @State initialValue，光换 entry 它不认
-    @Published var settingsEntry: String = "home"
-    @Published var settingsNonce: Int = 0
+    /// 按 tab 分开存：两个 tab 共用一份的话，点完「模型」会把「角色」那页也重置掉，
+    /// 切回角色 tab 看到的不是角色页
+    @Published var settingsEntry: [AppTab: String] = [:]
+    @Published var settingsNonce: [AppTab: Int] = [:]
 
     // 通用设置值。以前只躺在内存里，重启就回默认，等于整页摆设。
     // 现在每个改动都落盘，跟角色设置一个待遇
@@ -187,8 +204,13 @@ final class AppStore: ObservableObject {
         loadRole()
         loadPrefs()
         faceMode = !role.fullBody
-        restoreLastSession()
-        reloadSessions()
+        // 会话只读一遍盘，恢复上次和列表都用这一份。
+        // 以前 restoreLastSession() 和 reloadSessions() 各扫一遍目录，冷启动要等两趟
+        let all = SessionStore.shared.all()
+        if let last = all.first {
+            openSession(last)
+        }
+        sessions = Self.makeSessions(all)
     }
 
     // MARK: - 通用设置存盘
@@ -215,6 +237,13 @@ final class AppStore: ObservableObject {
         let p = Prefs(toggles: toggles, picks: picks, numbers: numbers, texts: texts)
         guard let data = try? JSONEncoder().encode(p) else { return }
         UserDefaults.standard.set(data, forKey: Self.prefsKey)
+    }
+
+    /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
+    private func restoreLastSession() {
+        if let last = SessionStore.shared.all().first {
+            openSession(last)
+        }
     }
 
     /// 打开 App 先把上次那屏捞回来。捞不到就留个空的，跟以前一样
@@ -393,9 +422,12 @@ final class AppStore: ObservableObject {
             return
         }
 
-        Task { @MainActor in
+        // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
+        // for try await 还在跑，每来一个 token 继续往 items 里写 ——
+        // 用户看到的「已停」是假的，再发一条就是两个流同时写同一个 items
+        streamTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            guard busy else { return }
+            guard busy, !Task.isCancelled else { return }
             setState("thinking")
             pump(.state("thinking"))
 
@@ -412,6 +444,7 @@ final class AppStore: ObservableObject {
             do {
                 let stream = ChatService.shared.stream(history: history)
                 for try await piece in stream {
+                    if Task.isCancelled { break }
                     switch piece {
                     case .thinking(let t):
                         thinking += t
@@ -467,6 +500,11 @@ final class AppStore: ObservableObject {
         tickTask?.cancel()
         tickTask = nil
         busy = false
+        // 被打断时那条还没吐字的空气泡留在列表里很难看，收掉
+        if let last = items.last, case .msg(let m) = last,
+           m.role == .her, m.text.isEmpty, m.thinking.isEmpty {
+            items.removeLast()
+        }
         setState("idle")
         pump(.state("idle"))
     }
