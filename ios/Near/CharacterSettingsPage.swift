@@ -125,7 +125,8 @@ struct CharacterSettingsPage: View {
                                    get: { store.role.faceZoom },
                                    set: { store.role.faceZoom = $0 }
                                ),
-                               range: 2.8...6.5, unit: "×", decimals: 1)                    divider
+                               range: 2.8...6.5, unit: "×", decimals: 1)
+                    divider
                     sliderRow("圆圈大小",
                               value: Binding(
                                   get: { store.role.faceSize },
