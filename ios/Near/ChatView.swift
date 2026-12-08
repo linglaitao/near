@@ -152,6 +152,11 @@ struct ChatView: View {
         let boxH: CGFloat = isFace ? faceSide : stageH
         let radius: CGFloat = isFace ? faceSide / 2 : 0
 
+        // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
+        let shape: AnyShape = isFace
+            ? AnyShape(Circle())
+            : AnyShape(RoundedRectangle(cornerRadius: 0, style: .continuous))
+
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
             Live2DView(
@@ -170,14 +175,12 @@ struct ChatView: View {
             )
             .frame(width: side, height: boxH)
             .background(
-                RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous)
-                    .fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
+                shape.fill(isFace ? Color(hex: 0xEAF0F6) : Color.clear)
             )
-            .clipShape(RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous))
+            .clipShape(shape)
             .overlay(
-                RoundedRectangle(cornerRadius: radius, style: isFace ? .circular : .continuous)
-                    .strokeBorder(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
-                                  lineWidth: isFace ? 2.5 : 0)
+                shape.stroke(isFace ? Color(hex: 0xE1EAF5) : Color.clear,
+                             lineWidth: isFace ? 2.5 : 0)
             )
             .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
                     radius: isFace ? 12 : 0, x: 0, y: isFace ? 6 : 0)
@@ -543,6 +546,8 @@ struct ChatView: View {
                             Text("导入 DeepSeek 会话")
                                 .font(.system(size: 14))
                                 .foregroundColor(.white)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -558,6 +563,8 @@ struct ChatView: View {
                         Text("看看我今天有什么安排")
                             .font(.system(size: 14))
                             .foregroundColor(Palette.inkSoft)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
                             .background(GlassSurface(radius: 22, strength: 0.9))
@@ -642,7 +649,8 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
         // 通栏：内容留边，玻璃铺满整条，跟底下那块接成一片
         .background(
-            GlassSurface(radius: 22, thin: false, glow: inputFocused)
+            GlassSurface(radius: 22, thin: false, veil: 0.28, border: true,
+                         glow: inputFocused)
                 .allowsHitTesting(false)
         )
         .frame(maxHeight: .infinity, alignment: .bottom)
