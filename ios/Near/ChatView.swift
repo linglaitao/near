@@ -538,24 +538,45 @@ struct ChatView: View {
 
                 Spacer()
 
-                Button {
-                    openSettings("home")
-                } label: {
-                    ZStack {
-                        GlassSurface(radius: 15, strength: 0.8)
-                            .frame(width: 30, height: 30)
-                            .allowsHitTesting(false)
-                        HStack(spacing: 2.5) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Circle()
-                                    .fill(Color(hex: 0x9AA3AE))
-                                    .frame(width: 3, height: 3)
+                HStack(spacing: 8) {
+                    // 形态键挪到这儿了：底栏交给系统以后，那边加不进单独的圆
+                    Button {
+                        store.toggleFaceMode()
+                    } label: {
+                        ZStack {
+                            GlassSurface(radius: 15, strength: 0.8)
+                                .frame(width: 30, height: 30)
+                                .allowsHitTesting(false)
+                            Image(systemName: store.faceMode
+                                    ? "arrow.down.right.and.arrow.up.left"
+                                    : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundColor(store.faceMode ? Color(hex: 0x111418)
+                                                                : Color(hex: 0x6E7885))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .offset(y: 3)
+
+                    Button {
+                        openSettings("home")
+                    } label: {
+                        ZStack {
+                            GlassSurface(radius: 15, strength: 0.8)
+                                .frame(width: 30, height: 30)
+                                .allowsHitTesting(false)
+                            HStack(spacing: 2.5) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Circle()
+                                        .fill(Color(hex: 0x9AA3AE))
+                                        .frame(width: 3, height: 3)
+                                }
                             }
                         }
                     }
+                    .buttonStyle(.plain)
+                    .offset(y: 3)
                 }
-                .buttonStyle(.plain)
-                .offset(y: 3)
             }
             .padding(.horizontal, 18)
         }
@@ -567,83 +588,85 @@ struct ChatView: View {
     // MARK: - 输入条
 
     private var composer: some View {
-        VStack(spacing: 7) {
+        inputBar
+            // 跟系统的浮动底栏同宽：那个胶囊是居中的，左右各留这么多才压在同一条线上
+            .padding(.horizontal, 56)
+            .padding(.top, 8)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, composerBottom)
+            .offset(y: store.chromeHidden ? 140 : 0)
+            .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
+            .opacity(store.chromeHidden ? 0 : 1)
+    }
 
-            HStack(alignment: .bottom, spacing: 10) {
-                Button {
-                    showWorkspacePop = false
-                    store.sheetOpen = true
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
-                        showPlus = true
-                    }
-                } label: {
-                    ZStack {
-                        // 这块玻璃一直在，面板出现时由系统把它长成整块
-                        GlassSurface(radius: 15, thin: false,
-                                     glassID: "plusMorph", glassNS: plusNS)
-                            .frame(width: 30, height: 30)
-                            .allowsHitTesting(false)
-                        Image(systemName: showPlus ? "xmark" : "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(Color(hex: 0x6E7885))
-                    }
-                    .frame(width: 30, height: 30)
+    /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
+    private var inputBar: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Button {
+                showWorkspacePop = false
+                store.sheetOpen = true
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
+                    showPlus = true
                 }
-                .buttonStyle(.plain)
-
-                // 多行自适应：最多五行，再多就在里面滚
-                TextField("和她说点什么", text: $store.input, axis: .vertical)
-                    .font(.system(size: 16))
-                    .foregroundColor(Palette.ink)
-                    .lineLimit(1...5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .focused($inputFocused)
-                    .submitLabel(.send)
-                    .onSubmit { store.send() }
-                    .padding(.vertical, 7)
-
-                Button {
-                    if store.busy {
-                        store.cancel()
-                    } else {
-                        store.send()
-                    }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(store.busy ? Palette.fail : Color(hex: 0x111418))
-                            .frame(width: 34, height: 34)
-                            .shadow(
-                                color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
-                                radius: 6, x: 0, y: 4
-                            )
-                        Image(systemName: store.busy ? Icon.stop : Icon.send)
-                            .font(.system(size: store.busy ? 11 : 12, weight: .bold))
-                            .foregroundColor(.white)
-                    }
+            } label: {
+                ZStack {
+                    GlassSurface(radius: 17, thin: false,
+                                 glassID: "plusMorph", glassNS: plusNS)
+                        .frame(width: 34, height: 34)
+                        .allowsHitTesting(false)
+                    Image(systemName: showPlus ? "xmark" : "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(Color(hex: 0x6E7885))
                 }
-                .buttonStyle(.plain)
+                .frame(width: 34, height: 34)
             }
-            .padding(.leading, 18)
-            .padding(.trailing, 8)
-            .padding(.vertical, 5)
-            .frame(minHeight: 44)
+            .buttonStyle(.plain)
+
+            // 多行自适应：最多五行，再多就在里面滚
+            TextField("和她说点什么", text: $store.input, axis: .vertical)
+                .font(.system(size: 16))
+                .foregroundColor(Palette.ink)
+                .lineLimit(1...5)
+                .fixedSize(horizontal: false, vertical: true)
+                .focused($inputFocused)
+                .submitLabel(.send)
+                .onSubmit { store.send() }
+                .padding(.vertical, 4)
+
+            Button {
+                if store.busy {
+                    store.cancel()
+                } else {
+                    store.send()
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(store.busy ? Palette.fail : Color(hex: 0x111418))
+                        .frame(width: 34, height: 34)
+                        .shadow(
+                            color: (store.busy ? Palette.fail : Color(hex: 0x0A1423)).opacity(0.25),
+                            radius: 6, x: 0, y: 4
+                        )
+                    Image(systemName: store.busy ? Icon.stop : Icon.send)
+                        .font(.system(size: store.busy ? 11 : 12, weight: .bold))
+                        .foregroundColor(.white)
+                }
+                .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
         }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .frame(minHeight: 50)
         .animation(.easeOut(duration: 0.2), value: store.busy)
-        // 跟底栏同一条边：那边整体（胶囊 + 形态圆）是 17
-        .padding(.horizontal, 17)
-        .padding(.top, 8)
         // 椭圆胶囊，跟底栏一个厚度
         .background(
             GlassSurface(radius: 25, thin: false, glow: inputFocused,
                          veil: 0, border: true)
                 .allowsHitTesting(false)
         )
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, composerBottom)
-        .offset(y: store.chromeHidden ? 140 : 0)
-        .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
-        .opacity(store.chromeHidden ? 0 : 1)
     }
 
     // MARK: - 工作区选择
