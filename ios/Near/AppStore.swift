@@ -193,6 +193,9 @@ final class AppStore: ObservableObject {
         // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，直接喂给角色，不进 AI
         if handleDebugCommand(text) { return }
 
+        // 发消息时把沉下去的底栏叫回来
+        if chromeHidden { chromeHidden = false }
+
         isEmptySession = false
         items.append(.msg(ChatMessage(role: .me, text: text)))
         history.append(["role": "user", "content": text])

@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// 底部：一条玻璃胶囊（会话 / live2d 设置）+ 旁边一个独立的圆形按钮（切换大小模式）
-/// 就是抖音那种排法——胶囊是两个入口，切换形态那个单独浮着
+/// 底部：一条玻璃胶囊（会话 / live2d 设置 / 设置）+ 旁边一个独立的圆形按钮（切换大小模式）
 struct DockBar: View {
 
     @ObservedObject var store: AppStore
@@ -11,7 +10,6 @@ struct DockBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            // 胶囊：三个入口
             HStack(spacing: 0) {
                 tab(icon: "bubble.left", on: active == .chat) {
                     onChat()
@@ -29,18 +27,14 @@ struct DockBar: View {
                     .allowsHitTesting(false)
             )
 
-            // 单独的圆：切换大小模式
             Button {
+                if bringBackIfHidden() { return }
                 store.toggleFaceMode()
                 onChat()
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(Color.clear)
-                        .background(
-                            GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
-                                .allowsHitTesting(false)
-                        )
+                    GlassSurface(radius: Metrics.dockH / 2, strength: 1.15)
+                        .allowsHitTesting(false)
                     Image(systemName: store.faceMode
                             ? "arrow.down.right.and.arrow.up.left"
                             : "arrow.up.left.and.arrow.down.right")
@@ -48,14 +42,28 @@ struct DockBar: View {
                         .foregroundColor(active == .her ? Color(hex: 0x111418) : Color(hex: 0x6E7885))
                 }
                 .frame(width: Metrics.dockH, height: Metrics.dockH)
+                .contentShape(Circle())
             }
             .buttonStyle(GlassPressStyle())
         }
         .padding(.horizontal, Metrics.dockInset)
     }
 
+    /// 底栏沉下去的时候，第一下点击只是把它叫回来，不执行动作
+    @discardableResult
+    private func bringBackIfHidden() -> Bool {
+        guard store.chromeHidden else { return false }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+            store.chromeHidden = false
+        }
+        return true
+    }
+
     private func tab(icon: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            if bringBackIfHidden() { return }
+            action()
+        } label: {
             ZStack {
                 if on {
                     Circle()

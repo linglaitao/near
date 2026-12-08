@@ -55,7 +55,8 @@ struct RootView: View {
             .opacity(dockVisible ? (store.chromeHidden ? 0 : 1) : 0)
             .offset(y: dockVisible ? (store.chromeHidden ? 110 : 0) : 40)
             .scaleEffect(store.chromeHidden ? 0.95 : 1, anchor: .bottom)
-            .allowsHitTesting(dockVisible && !store.chromeHidden)
+            // 沉下去的时候仍然能点：点一下就把它们叫回来，别让人以为坏了
+            .allowsHitTesting(dockVisible)
             .animation(.easeInOut(duration: 0.24), value: dockVisible)
             .zIndex(10)
         }
