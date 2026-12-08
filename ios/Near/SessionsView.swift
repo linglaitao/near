@@ -84,7 +84,7 @@ struct SessionsView: View {
             }
         }
         .frame(height: 56)
-        .padding(.top, Screen.top)
+        .padding(.top, Screen.top + 6)
     }
 
     private var list: some View {

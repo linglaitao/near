@@ -104,7 +104,7 @@ struct SettingsView: View {
             }
         }
         .frame(height: 52)
-        .padding(.top, Screen.top)
+        .padding(.top, Screen.top + 6)
         .background(
             GlassSurface(radius: 0, strength: 0.8, showsHighlight: false)
                 .ignoresSafeArea(edges: .top)

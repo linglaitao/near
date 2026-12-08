@@ -21,7 +21,8 @@ enum Screen {
         if let i = window?.safeAreaInsets, i.top >= 44 {
             return i
         }
-        return UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        // 拿不到就按灵动岛最狠的那档兜底，宁可底下多让一点也不顶着岛
+        return UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0)
     }
 
     static var width: CGFloat { bounds.width }
@@ -207,7 +208,8 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, isFace ? Screen.top + faceTopInset : 0)
+        // 全身形态也往下让一点，别让她的头钻到灵动岛后面
+        .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
     }
 
     // MARK: - 滚动联动
@@ -457,7 +459,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 18)
         }
-        .padding(.top, Screen.top)
+        .padding(.top, Screen.top + 6)
         .frame(height: 46, alignment: .center)
         .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -817,7 +819,7 @@ struct ChatView: View {
                 }
             }
             .frame(height: 64)
-            .padding(.top, Screen.top)
+            .padding(.top, Screen.top + 6)
 
             ScrollView {
                 VStack(spacing: 12) {
