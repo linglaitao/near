@@ -41,18 +41,39 @@ final class ProbeEngine {
     private(set) var running = false
     private var cancelled = false
 
+    /// 状态是跨线程读写的：run 在全局队列里跑，stop 从主线程来。
+    /// 裸 var 在 Swift 6 是数据竞争，先上锁
+    private let stateLock = NSLock()
+
+    /// 并发上限。20 条 NWConnection 一起开会被 iOS 限流，
+    /// 一半连接直接 failed，端口就漏报了。5 条一批稳一点
+    private static let batch = 5
+
+    private var isCancelled: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return cancelled
+    }
+
     func stop() {
+        stateLock.lock()
         cancelled = true
         running = false
+        stateLock.unlock()
+    }
+
+    private func beginRun() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        if running { return false }
+        running = true
+        cancelled = false
+        return true
     }
 
     /// 主入口。onEvent 会在后台线程回调，用之前自己切主线程。
     func run(host: String,
              onEvent: @escaping (ProbeEvent) -> Void,
              onDone: @escaping (Int) -> Void) {
-        guard !running else { return }
-        running = true
-        cancelled = false
+        guard beginRun() else { return }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -60,7 +81,7 @@ final class ProbeEngine {
             // ---- 1. DNS ----
             onEvent(ProbeEvent(tag: "DNS \(host)", kind: .scout))
             let addrs = Self.resolve(host)
-            if self.cancelled { self.finish(onDone, 0); return }
+            if self.isCancelled { self.finish(onDone, 0); return }
 
             if addrs.isEmpty {
                 onEvent(ProbeEvent(tag: "DNS 解析失败", kind: .scout))
@@ -69,27 +90,32 @@ final class ProbeEngine {
             }
             onEvent(ProbeEvent(tag: "→ \(addrs.prefix(2).joined(separator: " "))", kind: .scout))
 
-            // ---- 2. 端口 ----
+            // ---- 2. 端口（分批，不一次全开） ----
             var open: [UInt16] = []
-            let group = DispatchGroup()
             let lock = NSLock()
 
-            for port in Self.ports {
-                if self.cancelled { break }
-                group.enter()
-                Self.probe(host: host, port: port, timeout: 1.6) { ok in
-                    if ok {
-                        lock.lock()
-                        open.append(port)
-                        lock.unlock()
-                        onEvent(ProbeEvent(tag: "\(port)/tcp open", kind: .probe))
+            var cursor = 0
+            while cursor < Self.ports.count {
+                if self.isCancelled { break }
+                let slice = Self.ports[cursor..<min(cursor + Self.batch, Self.ports.count)]
+                let group = DispatchGroup()
+                for port in slice {
+                    group.enter()
+                    Self.probe(host: host, port: port, timeout: 1.6) { ok in
+                        if ok {
+                            lock.lock()
+                            open.append(port)
+                            lock.unlock()
+                            onEvent(ProbeEvent(tag: "\(port)/tcp open", kind: .probe))
+                        }
+                        group.leave()
                     }
-                    group.leave()
                 }
+                group.wait()
+                cursor += Self.batch
             }
-            group.wait()
 
-            if self.cancelled { self.finish(onDone, open.count); return }
+            if self.isCancelled { self.finish(onDone, open.count); return }
 
             if open.isEmpty {
                 onEvent(ProbeEvent(tag: "端口全关 / 被挡", kind: .probe))
@@ -98,7 +124,7 @@ final class ProbeEngine {
             // ---- 3. 对 Web 端口抓头 ----
             let webPorts = open.filter { [80, 443, 8080, 8443].contains($0) }
             for p in webPorts.prefix(2) {
-                if self.cancelled { break }
+                if self.isCancelled { break }
                 let scheme = (p == 443 || p == 8443) ? "https" : "http"
                 if let banner = Self.httpBanner(host: host, port: p, scheme: scheme) {
                     onEvent(ProbeEvent(tag: "\(p) \(banner)", kind: .scout))
@@ -110,7 +136,9 @@ final class ProbeEngine {
     }
 
     private func finish(_ onDone: @escaping (Int) -> Void, _ count: Int) {
+        stateLock.lock()
         running = false
+        stateLock.unlock()
         onDone(count)
     }
 

@@ -45,7 +45,11 @@
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>本机引擎、局域网服务和攻击可视化探测要用到本地网络。不连就不工作。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>拍照发给在呢</string>
 	<key>NSPhotoLibraryUsageDescription</key>

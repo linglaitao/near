@@ -52,11 +52,15 @@ struct RootView: View {
                     Tab("会话", systemImage: "bubble.left", value: AppTab.chat) {
                         ChatView(store: store, openSettings: openSettings)
                     }
-                    Tab("live2d", systemImage: "slider.horizontal.3", value: AppTab.look) {
-                        SettingsView(store: store, entry: "character", close: { tab = .chat })
+                    Tab("角色", systemImage: "slider.horizontal.3", value: AppTab.look) {
+                        SettingsView(store: store, entry: store.settingsEntry,
+                                     close: { tab = .chat })
+                            .id(store.settingsNonce)
                     }
                     Tab("设置", systemImage: "gearshape", value: AppTab.more) {
-                        SettingsView(store: store, entry: "home", close: { tab = .chat })
+                        SettingsView(store: store, entry: store.settingsEntry,
+                                     close: { tab = .chat })
+                            .id(store.settingsNonce)
                     }
                     Tab("形态",
                         systemImage: store.faceMode
@@ -73,11 +77,15 @@ struct RootView: View {
                         .tabItem { Label("会话", systemImage: "bubble.left") }
                         .tag(AppTab.chat)
 
-                    SettingsView(store: store, entry: "character", close: { tab = .chat })
-                        .tabItem { Label("live2d", systemImage: "slider.horizontal.3") }
+                    SettingsView(store: store, entry: store.settingsEntry,
+                                 close: { tab = .chat })
+                        .id(store.settingsNonce)
+                        .tabItem { Label("角色", systemImage: "slider.horizontal.3") }
                         .tag(AppTab.look)
 
-                    SettingsView(store: store, entry: "home", close: { tab = .chat })
+                    SettingsView(store: store, entry: store.settingsEntry,
+                                 close: { tab = .chat })
+                        .id(store.settingsNonce)
                         .tabItem { Label("设置", systemImage: "gearshape") }
                         .tag(AppTab.more)
 
@@ -94,7 +102,10 @@ struct RootView: View {
     }
 
     private func openSettings(_ key: String) {
-        // 角色那页归 live2d 这个 tab，其余都进设置
+        // 角色那页归「角色」这个 tab，其余都进设置。
+        // 以前这里把 key 直接丢了，所以不管点什么都是首页 —— 点「模型」永远到不了模型页
+        store.settingsEntry = key
+        store.settingsNonce += 1
         tab = (key == "character") ? .look : .more
         store.showSessions = false
     }

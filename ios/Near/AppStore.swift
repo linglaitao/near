@@ -164,6 +164,12 @@ final class AppStore: ObservableObject {
     @Published var currentWorkspace: String = "默认工作区"
     @Published var modelTitle: String = "DeepSeek-V4.1-Flash"
 
+    /// 从外面点「模型」「权限」这些，要真的落到那一页，不能总停在首页。
+    /// entry 决定落到哪，nonce 每次加一，用来把设置页重建一遍
+    /// —— SettingsView 的导航栈是 @State initialValue，光换 entry 它不认
+    @Published var settingsEntry: String = "home"
+    @Published var settingsNonce: Int = 0
+
     // 通用设置值。以前只躺在内存里，重启就回默认，等于整页摆设。
     // 现在每个改动都落盘，跟角色设置一个待遇
     @Published var toggles: [String: Bool] = [:] { didSet { savePrefs() } }
