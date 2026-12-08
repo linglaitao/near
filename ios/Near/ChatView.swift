@@ -649,8 +649,8 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
         // 通栏：内容留边，玻璃铺满整条，跟底下那块接成一片
         .background(
-            GlassSurface(radius: 22, thin: false, veil: 0.28, border: true,
-                         glow: inputFocused)
+            GlassSurface(radius: 22, thin: false, glow: inputFocused,
+                         veil: 0.28, border: true)
                 .allowsHitTesting(false)
         )
         .frame(maxHeight: .infinity, alignment: .bottom)
