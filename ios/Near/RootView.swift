@@ -33,8 +33,18 @@ struct RootView: View {
         // 前后台要记着：只有真在后台才发通知，人在看着屏幕就别吵
         .onChange(of: phase) { p in
             AppVisibility.isForeground = (p == .active)
+            switch p {
+            case .background:
+                // 争取几十秒把会话写完，别让写入卡在被挂起的半路
+                BackgroundKeeper.shared.enterBackground()
+            default:
+                BackgroundKeeper.shared.enterForeground()
+            }
         }
-        .onAppear { AppVisibility.isForeground = (phase == .active) }
+        .onAppear {
+            AppVisibility.isForeground = (phase == .active)
+            BackgroundKeeper.shared.enterForeground()
+        }
         // 深链与快捷指令都落在这儿：near://settings/model、near://new、near://engine
         .onOpenURL { url in
             handle(url)
