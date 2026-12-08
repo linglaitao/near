@@ -88,3 +88,64 @@ workflows:
 
     artifacts:
       - ios/Near-unsigned.ipa
+
+  # 单独一条：在云端把 dsh-Go 的本机引擎编出来。
+  # 产出 DshNodeHost / DshFlock / DshRequireBuiltin 三个 framework + runtime.zip，
+  # 下回来嵌进 near 的 Frameworks/ 就能跑本机引擎。
+  # 跟 ios-unsigned 互不干扰，平时不用跑，引擎那边有更新了再手动触发一次。
+  engine-frameworks:
+    name: dsh engine frameworks
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+    scripts:
+      - name: 装 python3.12
+        script: |
+          set -e
+          # prepare-engine 要 python >= 3.11，macOS 自带的是 3.9
+          brew install python@3.12 || brew upgrade python@3.12 || true
+          export PATH="$(brew --prefix)/opt/python@3.12/bin:$PATH"
+          python3 --version
+          echo "$(brew --prefix)/opt/python@3.12/bin" >> "$CM_ENV"
+
+      - name: 拉 dsh-Go 源码
+        script: |
+          set -euo pipefail
+          rm -rf /tmp/dshgo /tmp/dshgo.tar.gz
+          curl -fL --retry 3 --retry-delay 3 -o /tmp/dshgo.tar.gz \
+            https://codeload.github.com/ccch1mneyyy/dsh-Go/tar.gz/refs/heads/main
+          ls -lh /tmp/dshgo.tar.gz
+          mkdir -p /tmp/dshgo
+          tar xzf /tmp/dshgo.tar.gz -C /tmp/dshgo
+          echo "---- 源码根 ----"
+          ls /tmp/dshgo
+          test -f /tmp/dshgo/dsh-Go-main/tooling/ios/prepare-engine.sh
+          echo "prepare-engine.sh 在"
+
+      - name: 准备引擎（下 Node、组 runtime.zip）
+        script: |
+          set -euo pipefail
+          export PATH="$(brew --prefix)/opt/python@3.12/bin:$PATH"
+          cd /tmp/dshgo/dsh-Go-main
+          bash tooling/ios/prepare-engine.sh
+          echo "---- Engine 产出 ----"
+          ls -la app/ios/Engine
+          du -sh app/ios/Engine
+
+      - name: 编三个 framework
+        script: |
+          set -euo pipefail
+          cd /tmp/dshgo/dsh-Go-main
+          rm -rf /tmp/engine-out && mkdir -p /tmp/engine-out
+          bash tooling/ios/build-engine-native.sh iphoneos /tmp/engine-out
+          echo "---- framework ----"
+          ls -R /tmp/engine-out
+          # runtime.zip 和三个 framework 一起收进来
+          cp app/ios/Engine/runtime.zip /tmp/engine-out/ 2>/dev/null || true
+          cd /tmp/engine-out && zip -qry engine-frameworks.zip .
+          ls -lh /tmp/engine-out/engine-frameworks.zip
+
+    artifacts:
+      - /tmp/engine-out/engine-frameworks.zip
+
