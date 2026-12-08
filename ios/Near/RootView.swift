@@ -23,6 +23,12 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.26), value: store.showSessions)
         .preferredColorScheme(.light)
+        // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
+        .onChange(of: tab) { newValue in
+            guard newValue == .her else { return }
+            store.toggleFaceMode()
+            tab = .chat
+        }
         // 这里不能再 ignoresSafeArea：要让 TabView 自己算安全区，底栏位置才对
     }
 
@@ -52,6 +58,14 @@ struct RootView: View {
                     Tab("设置", systemImage: "gearshape", value: AppTab.more) {
                         SettingsView(store: store, entry: "home", close: { tab = .chat })
                     }
+                    Tab("形态",
+                        systemImage: store.faceMode
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right",
+                        value: AppTab.her) {
+                        // 它不是一个页面：落上来就切形态，然后立刻回会话
+                        Color.clear
+                    }
                 }
             } else {
                 TabView(selection: $tab) {
@@ -66,6 +80,14 @@ struct RootView: View {
                     SettingsView(store: store, entry: "home", close: { tab = .chat })
                         .tabItem { Label("设置", systemImage: "gearshape") }
                         .tag(AppTab.more)
+
+                    Color.clear
+                        .tabItem {
+                            Label("形态", systemImage: store.faceMode
+                                    ? "arrow.down.right.and.arrow.up.left"
+                                    : "arrow.up.left.and.arrow.down.right")
+                        }
+                        .tag(AppTab.her)
                 }
             }
         }
