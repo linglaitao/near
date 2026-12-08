@@ -74,7 +74,6 @@ final class NearEngine: ObservableObject {
     private var engineBase: URL { support.appendingPathComponent("runtime", isDirectory: true) }
     private var agentsHome: URL { support.appendingPathComponent("agents", isDirectory: true) }
     private var cacheDir: URL { support.appendingPathComponent("cache", isDirectory: true) }
-    private var linuxTools: URL { support.appendingPathComponent("linux-tools", isDirectory: true) }
 
     /// guest 必须是 DshNodeHost 认的那套固定布局，它一进来就检查：
     ///
@@ -95,6 +94,11 @@ final class NearEngine: ObservableObject {
     private var guestRoot: URL { guestDir.appendingPathComponent("root", isDirectory: true) }
     private var dshHome: URL { guestRoot.appendingPathComponent(".dsh", isDirectory: true) }
     private var workspace: URL { guestRoot.appendingPathComponent("workspace", isDirectory: true) }
+    /// linux 数据也要落在 guest 里，跟 workspace 平级。
+    /// DshNodeHost 的原话是「Linux data must be separate from the runtime and host workspace」——
+    /// 之前放在 support/linux-tools（跟 guest 平级）它能打开，但过不去下一道检查，
+    /// 报 ERR_OHOS_LINUX_DIRECTORY
+    private var linuxTools: URL { guestRoot.appendingPathComponent("linux", isDirectory: true) }
 
     /// relocate.mjs 里有 `await fs.realpath(home) !== home` 这道检查，
     /// iOS 沙盒的 /var 是个指向 /private/var 的符号链接，不解析过去就会被判

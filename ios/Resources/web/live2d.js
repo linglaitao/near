@@ -44,6 +44,12 @@
   var lipIds = [];
   var mouthOpen = 0;
 
+  /// 被摸的反应：歪头 + 眯眼，慢慢回正。
+  /// 放在这一层是因为 react() 在 tap 的时候设、tickPose() 每帧衰减 ——
+  /// 两边不在同一个作用域里就不能塞进 startLoop
+  var touchLean = 0;      // -1 往左歪，1 往右歪
+  var touchSquint = 0;    // 0 睁着，1 眯成一条缝
+
   // 标准参数：头、身体、眼、眉、嘴、呼吸、头发。这些由程序层每帧自己写，
   // 动作结束时不能动它们，不然会把待机姿态一起打回原形
   var STANDARD_PARAM = /^(Param)?(Angle|BodyAngle|Eye|Brow|Mouth|Breath|Hair|Arm|Hand)|^(Angle|Position|Lean|EyeBall|ParamEyeBall)/i;
@@ -420,8 +426,21 @@
       react._t = setTimeout(function () { if (currentState === "idle") setEmotion("neutral"); }, 2600);
       return;
     }
-    if (part === "head") setEmotion("shy");
-    else setEmotion("happy");
+    if (part === "head") {
+      setEmotion("shy");
+      // 摸头的反应不能只是换个表情 —— 那张脸本来就靠表情在动，
+      // 换成害羞脸跟「被摸到痒」是两回事。要有动作：头往一边歪、眼睛眯起来，
+      // 然后自己慢慢回正，像被摸完把头摆回来
+      touchLean = (Math.random() < 0.5 ? -1 : 1) * 0.9;
+      touchSquint = 1;
+      clearTimeout(react._lean);
+      react._lean = setTimeout(function () {
+        touchSquint = 0;
+        touchLean *= 0.25;
+      }, 1300);
+    } else {
+      setEmotion("happy");
+    }
 
     // 有配对动作的角色（大鱼那个 TapBody）必须 enter → hold → exit 成对播。
     // characters.js 里写着「只播一半会多出一只手」，但这段逻辑一直没接上，
@@ -563,6 +582,11 @@
       var ax = gazeX * 26 + Math.sin(t * fr.x + ph.x) * 6 + nz * 3 + pose.headX;
       var ay = -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 5 + nz * 3.5 + nod + pose.headY + (ch.lookUp || 0);
       var az = lastZ * 1.8;
+
+      // 被摸完的歪头：慢慢回正，不是一下弹回去
+      touchLean += (0 - touchLean) * 0.022;
+      touchSquint += (0 - touchSquint) * 0.035;
+      az += touchLean * 9;
       var bx = gazeX * 9 + Math.sin(t * fr.body + ph.body) * 4 + pose.bodyX;
       var by = -gazeY * 3.2 + Math.sin(t * fr.body * 0.6) * 2 + (ch.bodyLean || 0);
       var bz = Math.sin(t * fr.body * 0.7 + ph.z) * 2.4;
@@ -588,7 +612,8 @@
       setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
       setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath * 1.25);
 
-      // 眨眼
+      // 眨眼。被摸的时候眼睛一起眯起来（touchSquint），跟眨眼叠着算
+      var squint = 1 - touchSquint * 0.55;
       if (now > nextBlink && !blinkDur) {
         blinkDur = rnd(90, 150);
         blinkStart = now;
@@ -598,14 +623,19 @@
         var p = (now - blinkStart) / blinkDur;
         if (p >= 1) {
           blinkDur = 0;
-          setP("ParamEyeLOpen", pose.eyeOpen);
-          setP("ParamEyeROpen", pose.eyeOpen);
+          setP("ParamEyeLOpen", pose.eyeOpen * squint);
+          setP("ParamEyeROpen", pose.eyeOpen * squint);
           nextBlink = now + (blinkDouble ? rnd(120, 220) : rnd(2400, 6400));
         } else {
           var o = (1 - Math.sin(Math.min(1, p) * Math.PI)) * Math.max(0.02, pose.eyeOpen);
-          setP("ParamEyeLOpen", o);
-          setP("ParamEyeROpen", o);
+          setP("ParamEyeLOpen", o * squint);
+          setP("ParamEyeROpen", o * squint);
         }
+      } else {
+        // 不眨眼的时候也得每帧写一次：眯眼是靠这个值叠出来的，
+        // 只在眨眼那两帧写的话，被摸完眼睛一直是睁着的
+        setP("ParamEyeLOpen", pose.eyeOpen * squint);
+        setP("ParamEyeROpen", pose.eyeOpen * squint);
       }
 
       // 缎带 / 马尾带动静（小鱼专有参数，没有就跳过）
