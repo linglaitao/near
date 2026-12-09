@@ -615,7 +615,7 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 48) }
 
-            RichText(m.text, role: m.role)
+            RichText(text: m.text, role: m.role)
                 .lineSpacing(5.6)
                 // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
                 // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
