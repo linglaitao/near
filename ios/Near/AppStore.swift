@@ -673,7 +673,11 @@ final class AppStore: ObservableObject {
         pendingEvents.append(event)
         guard !flushScheduled else { return }
         flushScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+        // 用 Task 睡，不用 `DispatchQueue.main.asyncAfter`：
+        // 项目里的并发规范是「不用 GCD，只用 Swift concurrency」。
+        // 80ms 之后在主线程收口，一帧内最多刷一次
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
             guard let self else { return }
             self.flushScheduled = false
             let batch = self.pendingEvents
@@ -699,9 +703,7 @@ final class AppStore: ObservableObject {
         if !collected.isEmpty {
             var next = items
             for item in collected { Self.upsert(item, into: &next, optimistic: &optimistic) }
-            if next.count != items.count || !collected.isEmpty {
-                items = next          // 一次赋值 = 一次通知
-            }
+            items = next          // 一次赋值 = 一次通知
         }
         applyRunState(state, elapsedMs: elapsedMs)
         let empty = items.isEmpty

@@ -796,8 +796,7 @@ struct ChatView: View {
 
     /// 气泡最大宽度。
     /// 以前是「屏宽减 48」：一句长回答直接顶到屏幕两边，一屏塞不下两条。
-    /// 现在收到屏宽的 70%（再封顶 300）—— 右侧总留得出一指宽，
-    /// 一眼能看出「这是谁说的、说完了」
+    /// 现在是屏宽的 82%（封顶 360）：右侧留得出一指宽，一行又能多搁几个字
     private var bubbleMaxWidth: CGFloat {
         // 70% 太窄：一行只放得下十来个字，看着一直在断行。放到 82%，
         // 长回答仍然留得出一指宽的空，短回答照样按内容收
@@ -1887,7 +1886,8 @@ struct ChatView: View {
         return redrawn.jpegData(compressionQuality: quality) ?? data
     }
 
-    private func handleFileResult(_ result: Result<[URL], Error>) {        guard case .success(let urls) = result, let url = urls.first else { return }
+    private func handleFileResult(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
         // 选进来的是沙盒外的文件，得先申请访问权限
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -2893,7 +2893,7 @@ struct RichText: View {
                     // 表格解析不出来（只有一根竖线的正文、或者根本不是表）就当正文，
                     // 别为了「有竖线」把一句正常的话塞进格子
                     // 不挂 `.frame(maxWidth: .infinity)`：那是「有几个字都占满」的意思。
-                    // 外层气泡封了 70% 屏宽当上限，这里再撑满，一句「哈喽」也会变成
+                    // 外层气泡已经封了 82% 屏宽当上限，这里再撑满，一句「哈喽」也会变成
                     // 一整条满宽的气泡。左对齐交给外面那个 VStack 就够了
                     Text(attributed(block.body))
                         .font(.system(.callout))
