@@ -62,6 +62,8 @@ struct ChatView: View {
     @State private var openThinking: Set<UUID> = []
     /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
     @State private var expandBody: Set<UUID> = []
+    /// 哪些工具组被点开了。默认全折叠成一行标题
+    @State private var openToolGroups: Set<UUID> = []
     /// 攻击可视化页面
     @State private var showMap = false
     /// 改会话名
@@ -489,9 +491,11 @@ struct ChatView: View {
             .allowsHitTesting(isFace)
 
             if isFace {
-                // 贴住圆的下沿，压进去一点，像挂在玻璃边上
+                // 贴住圆的下沿，压进去一点，像挂在玻璃边上。
+                // 状态文案**不在这儿**了 —— 「正在想 / 正在写」统一收到底部
+                // 那一条小字（statusDock），名牌只留名字，别一处状态两处显示
                 NamePill(title: store.sessionName,
-                         status: store.stateKey == "idle" ? "" : store.stateText,
+                         status: "",
                          working: store.busy)
                     .padding(.top, faceSide - 12)
                     .transition(.opacity)
@@ -554,15 +558,75 @@ struct ChatView: View {
 
     // MARK: - 消息流
 
-    /// 两条消息之间留多大空：同一个人连着发的靠紧，换人才拉开
-    private func gap(at index: Int) -> CGFloat {
-        guard index > 0, index < store.items.count else { return 4 }
-        if case .msg(let prev) = store.items[index - 1],
-           case .msg(let cur) = store.items[index],
-           prev.role == cur.role {
-            return 5
+    /// 一组工具调用。
+    ///
+    /// 为什么要收组：引擎一次能连着调七八个工具，以前一条一行平铺，
+    /// 一屏全是「bash · pwd && echo … 失败」这种原始命令行，又长又吵。
+    /// 现在连续的 `.tool` 收成一组，默认折成**一行**标题，点开才是明细。
+    ///
+    /// `id` 取组内第一条的 id：流式过程中新增的工具只会追加到组尾，
+    /// 首条不变 → 组身份稳定，展开状态不会被重启掉
+    private struct ToolGroup: Identifiable {
+        let id: UUID
+        let lines: [ToolLine]
+
+        var running: Int { lines.filter { $0.style == .running }.count }
+        var failed: Int { lines.filter { $0.style == .failed }.count }
+        var isRunning: Bool { running > 0 }
+    }
+
+    /// 渲染用的一行：消息一条一行，连续的工具调用合成一组
+    private enum ChatRow: Identifiable {
+        case msg(ChatMessage)
+        case tools(ToolGroup)
+
+        var id: UUID {
+            switch self {
+            case .msg(let m): return m.id
+            case .tools(let g): return g.id
+            }
         }
-        return 16
+    }
+
+    /// `store.items` 是扁平的事件流（`.msg` / `.tool` 交替），这里把
+    /// **连续**的 `.tool` 折成一组。消息一出现就断开 —— 所以「这一轮的工具」
+    /// 天然被夹在两条消息之间，正好就是一轮
+    private var rows: [ChatRow] {
+        var out: [ChatRow] = []
+        var bucket: [ToolLine] = []
+        func flush() {
+            guard let first = bucket.first else { return }
+            out.append(.tools(ToolGroup(id: first.id, lines: bucket)))
+            bucket = []
+        }
+        for item in store.items {
+            switch item {
+            case .msg(let m):
+                flush()
+                out.append(.msg(m))
+            case .tool(let t):
+                bucket.append(t)
+            }
+        }
+        flush()
+        return out
+    }
+
+    /// 两条之间留多大空：同一个人连着发的靠紧，换人拉开，
+    /// 工具组跟消息之间给一个「半口气」的距离（它是旁注，不是新的一段）
+    private func gap(at index: Int, in rows: [ChatRow]) -> CGFloat {
+        guard index > 0, index < rows.count else { return 4 }
+        let prev = rows[index - 1]
+        let cur = rows[index]
+        if case .msg(let a) = prev, case .msg(let b) = cur {
+            return a.role == b.role ? 5 : 16
+        }
+        switch (prev, cur) {
+        case (.tools(_), .tools(_)), (.msg(_), .tools(_)), (.tools(_), .msg(_)):
+            return 10
+        default:
+            return 16
+        }
     }
 
     private var messageLayer: some View {
@@ -596,17 +660,19 @@ struct ChatView: View {
                             historyHeader
                         }
 
-                        ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
-                            // 同一个人连着发的挨近点，换人才拉开 —— 一律 14 会散成一盘沙
+                        // 渲染按 rows 走（不是 items）：连续的工具调用在这里已经收成一组了。
+                        // rows 是计算属性，items 一变就重算
+                        let renderRows = rows
+                        ForEach(Array(renderRows.enumerated()), id: \.element.id) { idx, row in
                             Group {
-                                switch item {
+                                switch row {
                                 case .msg(let m):
                                     bubble(m)
-                                case .tool(let t):
-                                    toolRow(t)
+                                case .tools(let g):
+                                    toolGroupView(g)
                                 }
                             }
-                            .padding(.top, gap(at: idx))
+                            .padding(.top, gap(at: idx, in: renderRows))
                             .transition(
                                 .asymmetric(
                                     insertion: .opacity
@@ -1037,23 +1103,203 @@ struct ChatView: View {
         return ""
     }
 
-    private func toolRow(_ t: ToolLine) -> some View {
-        HStack(spacing: 6) {
-            Text(t.text)
-                .font(.system(.caption))
-                .foregroundStyle(Palette.dimFaint)
-                .lineLimit(1)
-                .truncationMode(.tail)
+    // MARK: - 工具调用（收成一组，默认折叠）
 
-            if t.style == .failed {
-                Text("失败")
-                    .font(.system(.caption))
-                    .foregroundStyle(Palette.failSoft)
+    /// 一组工具调用。**默认只有一行**：
+    ///   · 还在跑 —— 「正在跑命令 · <最能代表这一批的那个>」+ 转圈
+    ///   · 跑完了 —— 「跑了 8 个命令」；有失败的补「· 5 个失败」（整组一个提示，不逐条挂红）
+    /// 点开才逐条列明细；明细里工具名说人话、参数摘要一行截断（中间截，保住头和尾）
+    @ViewBuilder
+    private func toolGroupView(_ g: ToolGroup) -> some View {
+        let open = openToolGroups.contains(g.id)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.tap()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    if open { openToolGroups.remove(g.id) } else { openToolGroups.insert(g.id) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if g.isRunning {
+                        ProgressView()
+                            .scaleEffect(0.45)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: g.failed > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(g.failed > 0 ? Palette.failSoft : Palette.dimFaint)
+                    }
+
+                    Text(Self.groupTitle(g))
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(g.isRunning ? Palette.dimSoft : Palette.dimFaint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Palette.faint)
+
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if open {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(g.lines) { line in
+                        toolDetailRow(line)
+                    }
+                }
+                .padding(.leading, 4)
+                .padding(.top, 6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .frame(maxWidth: .infinity)
-        .opacity(t.style == .done ? 0.7 : 1)
-        .padding(.vertical, 1)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 明细里的一行。工具名说人话，摘要一行截断 ——
+    /// 以前是把整条命令行原样铺出来，一屏全是 `pwd && echo "--" && ls -la | head -20`
+    private func toolDetailRow(_ line: ToolLine) -> some View {
+        let parts = Self.splitToolText(line.text)
+
+        return HStack(spacing: 6) {
+            switch line.style {
+            case .running:
+                ProgressView()
+                    .scaleEffect(0.4)
+                    .frame(width: 9, height: 9)
+            case .done:
+                Image(systemName: "checkmark")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(Palette.dimFaint)
+            case .failed:
+                Image(systemName: "exclamationmark")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(Palette.failSoft)
+            }
+
+            Text(parts.name)
+                .font(.system(.caption2, weight: .medium))
+                .foregroundStyle(line.style == .failed ? Palette.failSoft : Palette.dimSoft)
+                .lineLimit(1)
+
+            if !parts.detail.isEmpty {
+                Text(parts.detail)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimFaint)
+                    .lineLimit(1)
+                    // 中间截断：命令的尾巴（目标文件名、参数）往往比开头更有信息
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .opacity(line.style == .done ? 0.8 : 1)
+    }
+
+    /// 组标题。三种形状：
+    ///   「正在跑命令 · 找他的原生工程」「跑了 8 个命令」「跑了 8 个命令 · 5 个失败」
+    private static func groupTitle(_ g: ToolGroup) -> String {
+        if g.isRunning {
+            // 代表这一批的那个：取最后一个还在跑的——最新的那步最能说明"现在在干嘛"
+            let rep = g.lines.last(where: { $0.style == .running })
+                .map { splitToolText($0.text).detail } ?? ""
+            let phrase = runningPhrase(g.lines)
+            if let phrase {
+                return rep.isEmpty ? phrase : "\(phrase) · \(rep)"
+            }
+            // 混着好几种工具：「正在跑 · xxx」读着最顺，别硬塞量词
+            return rep.isEmpty ? "正在跑 \(g.lines.count) 个工具" : "正在跑 · \(rep)"
+        }
+        var text = "跑了 \(g.lines.count) \(toolUnit(g.lines))"
+        if g.failed > 0 { text += " · \(g.failed) 个失败" }
+        return text
+    }
+
+    /// 「正在跑」那一档的动词短语：整组同类才给得出（「正在跑命令」「正在搜文件」），
+    /// 混着就返回 nil —— 否则会拼出「正在跑个命令」这种病句
+    private static func runningPhrase(_ lines: [ToolLine]) -> String? {
+        let phrases = Set(lines.map { phraseOf(rawToolName($0.text)) })
+        guard phrases.count == 1, let p = phrases.first, p != "正在跑" else { return nil }
+        return p
+    }
+
+    private static func phraseOf(_ raw: String) -> String {
+        let n = raw.lowercased()
+        if n.contains("bash") || n.contains("pwsh") || n.contains("shell") || n.contains("terminal") {
+            return "正在跑命令"
+        }
+        if n.contains("glob") || n.contains("grep") || n.contains("search") { return "正在搜文件" }
+        if n.contains("read") { return "正在读文件" }
+        if n.contains("write") || n.contains("edit") || n.contains("replace") { return "正在改文件" }
+        if n.contains("todo") { return "正在列计划" }
+        return "正在跑"
+    }
+
+    /// 数量单位。整组都是同一类工具时说「个命令」「次搜索」，混着就说「个工具」。
+    /// 注意这里必须看**原始**工具名 —— `splitToolText` 已经把名字翻成人话了，
+    /// 拿它去 `contains("bash")` 永远不中
+    private static func toolUnit(_ lines: [ToolLine]) -> String {
+        let units = Set(lines.map { unitOf(rawToolName($0.text)) })
+        return units.count == 1 ? (units.first ?? "个工具") : "个工具"
+    }
+
+    private static func unitOf(_ raw: String) -> String {
+        let n = raw.lowercased()
+        if n.contains("bash") || n.contains("pwsh") || n.contains("shell") || n.contains("terminal") {
+            return "个命令"
+        }
+        if n.contains("glob") || n.contains("grep") || n.contains("search") { return "次搜索" }
+        if n.contains("read") { return "次读取" }
+        // todo 要排在 write 前面：`todo_write` 里含 "write"
+        if n.contains("todo") { return "个计划" }
+        if n.contains("write") || n.contains("edit") || n.contains("replace") { return "次改动" }
+        return "个工具"
+    }
+
+    /// `名字 · 摘要` 里的**原始**名字（不翻译），判类别用
+    private static func rawToolName(_ text: String) -> String {
+        guard let r = text.range(of: " · ") else { return text }
+        return String(text[text.startIndex..<r.lowerBound])
+    }
+
+    /// `ToolLine.text` 是 `名字 · 参数摘要`（失败时尾部再拼一个原因）。
+    /// 只按**第一个**分隔符切开，摘要原样保留（它自己已经是一行截断过的）
+    static func splitToolText(_ text: String) -> (name: String, detail: String) {
+        guard let r = text.range(of: " · ") else {
+            return (humanToolName(text), "")
+        }
+        let name = String(text[text.startIndex..<r.lowerBound])
+        let detail = String(text[r.upperBound...])
+        return (humanToolName(name), detail)
+    }
+
+    /// 工具名 → 人话。认不出来的原样显示（宁可生面孔，也别编一个错的）
+    static func humanToolName(_ raw: String) -> String {
+        let n = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if n.isEmpty { return "工具" }
+        // 顺序有讲究：web_search 里也含 "search"，必须先认网页那一族
+        if n.contains("web_search") { return "搜网页" }
+        if n.contains("web_fetch") || n.contains("fetch") { return "抓网页" }
+        if n.contains("ask_user") { return "问你" }
+        if n.contains("bash") || n.contains("pwsh") || n.contains("terminal") || n.contains("shell") {
+            return "跑命令"
+        }
+        if n.contains("glob") || n.contains("grep") || n.contains("fs_search") { return "搜文件" }
+        if n.contains("read") { return "读文件" }
+        // todo 排在 write 前面：`todo_write` 里含 "write"
+        if n.contains("todo") { return "列计划" }
+        if n.contains("write") || n.contains("edit") || n.contains("replace") { return "改文件" }
+        if n.contains("subagent") { return "派分身" }
+        if n.contains("job") { return "后台任务" }
+        if n.contains("skill") { return "看技能" }
+        if n.contains("office") { return "处理文档" }
+        return raw
     }
 
     // MARK: - 空会话
@@ -1206,6 +1452,7 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 0) {
             attachmentStrip
+            statusDock
             connectionHint
             inputBar
                 .padding(.horizontal, 17)
@@ -1218,6 +1465,69 @@ struct ChatView: View {
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
+    }
+
+    /// 状态统一到底部这一条小字。
+    ///
+    /// 以前状态只挂在角色名牌下面（`NamePill`），一轮里「正在想 / 正在写」还会
+    /// 跟消息流里的工具行混在一起看。现在：**这里一条**，小字、淡色、单独一行；
+    /// 后台任务收成一枚小胶囊贴在右边，不再一行行列。
+    /// 跑完就整条收掉 —— 空闲时不该在输入条上多一行字
+    @ViewBuilder
+    private var statusDock: some View {
+        let line = Self.statusLine(store.stateKey, busy: store.busy, elapsed: store.elapsed)
+        let tasks = store.backgroundTasks
+
+        if line != nil || tasks > 0 {
+            HStack(spacing: 8) {
+                if let line {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .scaleEffect(0.45)
+                            .frame(width: 10, height: 10)
+                        Text(line)
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dimFaint)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                if tasks > 0 {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Palette.warn)
+                            .frame(width: 5, height: 5)
+                        Text("\(tasks) 个后台任务运行中")
+                            .font(.system(.caption2, weight: .medium))
+                            .foregroundStyle(Palette.dimSoft)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Palette.cardSoft))
+                    .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                }
+            }
+            .padding(.horizontal, 21)
+            .padding(.bottom, 6)
+            .transition(.opacity)
+        }
+    }
+
+    /// 状态文案。读的是 `stateKey` / `busy` / `elapsed` 三个**只读**字段 ——
+    /// 具体状态怎么推出来的归引擎事件那条线管，这边只管摆在哪、长什么样
+    private static func statusLine(_ key: String, busy: Bool, elapsed: Int) -> String? {
+        guard busy else { return nil }
+        let secs = elapsed > 0 ? "，用时 \(elapsed) 秒" : ""
+        switch key {
+        case "thinking": return "正在想\(secs)"
+        case "writing": return "正在写\(secs)"
+        case "incoming": return "在想怎么接\(secs)"
+        case "success", "fail": return nil
+        default: return "正在跑\(secs)"
+        }
     }
 
     /// 通道状态条。**只有不正常的时候才占位置** —— 通着的时候不该在输入条上多一行字。
