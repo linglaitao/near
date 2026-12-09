@@ -156,27 +156,25 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showSelectText) {
             NavigationStack {
-                ScrollView {
-                    SelectableTextView(text: selectingText)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .navigationTitle("选择文本")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("完成") {
-                            showSelectText = false
+                // 不要再套 ScrollView：UITextView 自己不开滚动时高度算不出来，
+                // 会被压成几行 —— 「文字显示不全」就是这么来的。
+                // 让它自己滚，占满整页
+                SelectableTextView(text: selectingText)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .navigationTitle("选择文本")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("完成") { showSelectText = false }
+                        }
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("全选复制") {
+                                UIPasteboard.general.string = selectingText
+                                showSelectText = false
+                            }
                         }
                     }
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button("全选复制") {
-                            UIPasteboard.general.string = selectingText
-                            showSelectText = false
-                        }
-                    }
-                }
             }
         }
         .onChange(of: showModePanel) { v in
@@ -1596,14 +1594,14 @@ struct SelectableTextView: UIViewRepresentable {
         let tv = UITextView()
         tv.isEditable = false
         tv.isSelectable = true
-        tv.isScrollEnabled = false
+        // 自己滚。关掉的话高度算不出来，内容会被截断（「显示不全」）
+        tv.isScrollEnabled = true
         tv.backgroundColor = .clear
-        tv.textContainerInset = .zero
+        tv.textContainerInset = .init(top: 8, left: 0, bottom: 24, right: 0)
         tv.textContainer.lineFragmentPadding = 0
         tv.font = UIFont.preferredFont(forTextStyle: .body)
         tv.adjustsFontForContentSizeCategory = true
         tv.text = text
-        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return tv
     }
 

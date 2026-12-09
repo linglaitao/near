@@ -747,6 +747,41 @@
     // 外面要手动推一帧的时候，两层都得走
     window.__tick = function () { try { tickPose(); } catch (e) {} tick(); };
     window.__notifyWord = function () { lastWordAt = performance.now(); };
+
+    // 调试探针：直接把「画上去的参数值」读出来。
+    // 光截图对比不算数 —— 待机动画自己也在动，看着有差异就以为跟手成了，
+    // 其实全是呼吸和眨眼。要比就比这几个数
+    window.__probe = function () {
+      var out = {};
+      ["ParamAngleX", "ParamAngleY", "ParamAngleZ",
+       "AngleX", "AngleY", "PositionX", "PositionZ",
+       "ParamEyeBallX", "ParamBodyAngleX"].forEach(function (n) {
+        var h = HANDLES[n];
+        if (h === null || h === undefined) { out[n] = null; return; }
+        try { out[n] = Math.round(core.getParameterValueById(h) * 100) / 100; }
+        catch (e) { out[n] = "err"; }
+      });
+      out.gazeTX = Math.round(gazeTX * 100) / 100;
+      out.gazeX = Math.round(gazeX * 100) / 100;
+      return out;
+    };
+
+    // 地址带 ?debug=1 就在左上角挂一行读数。
+    // 手机上光看「她动不动」分不清是跟手坏了还是待机动画，看数字最直接：
+    // 手指划的时候 gaze 那一列应该跟着变，不变就是触摸没进到 JS 里
+    if (location.search.indexOf("debug=1") >= 0) {
+      var dbg = document.createElement("div");
+      dbg.style.cssText = "position:fixed;left:8px;top:8px;z-index:99;pointer-events:none;" +
+        "font:11px/1.4 ui-monospace,Menlo,monospace;color:#123;background:rgba(255,255,255,.85);" +
+        "padding:5px 7px;border-radius:7px;white-space:pre";
+      document.body.appendChild(dbg);
+      setInterval(function () {
+        var p = window.__probe();
+        dbg.textContent = "gaze " + p.gazeTX +
+          "\nAngleX " + p.AngleX +
+          "\nBody " + p.ParamBodyAngleX;
+      }, 150);
+    }
   }
 
   /* ---------- 启动 ---------- */
