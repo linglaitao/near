@@ -259,6 +259,13 @@ final class NearEngine: ObservableObject {
                 // 这四样宿主会用 guest_root 和 cache_dir 自己算好再塞给 Node，
                 // 我们只要把目录建对，别在这插一手
                 env["TZ"] = TimeZone.current.identifier
+                // 引擎自己也要一把 key —— 不然一轮对话直接 MISSING_CREDENTIAL。
+                // 跟云端共用钥匙串里那把。名字带 KEY，宿主会把它记进 secrets_，
+                // 日志里出现时自动打码
+                let key = ChatService.shared.apiKey
+                if !key.isEmpty, !key.hasPrefix("__") {
+                    env["DEEPSEEK_API_KEY"] = key
+                }
 
                 try self.native?.begin(
                     runtime: self.real(inst.root).path,

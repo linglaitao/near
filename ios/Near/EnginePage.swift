@@ -5,6 +5,7 @@ import SwiftUI
 struct EnginePage: View {
 
     @ObservedObject private var engine = NearEngine.shared
+    @ObservedObject var store: AppStore
     var push: (String) -> Void
     var toast: (String) -> Void
 
@@ -246,7 +247,27 @@ struct EnginePage: View {
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             detail("Node 版本", engine.nodeVersion ?? "—")
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
-            detail("对话走", engine.phase == .running ? "本机引擎" : "云端 API")
+            detail("对话走", store.useLocalEngine && engine.phase == .running ? "本机引擎" : "云端 API")
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            // 真开关，不是摆设。打开之后聊天那条流改由 EngineChatService 走
+            // POST /api/session/prompt + WebSocket /api/remote.mux
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("对话交给本机引擎")
+                        .font(.system(.callout))
+                        .foregroundStyle(Palette.ink)
+                    Text(engine.phase == .running
+                         ? "引擎跑着，聊天直接走它，不再出网"
+                         : "引擎还没起来，先点上面的「启动」")
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                NearSwitch(on: $store.useLocalEngine)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
         }
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)

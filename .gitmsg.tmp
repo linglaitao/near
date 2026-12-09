@@ -1,0 +1,24 @@
+﻿原生聊天第一次真接上本机引擎（Typert RPC）
+
+协议不是猜的，是抓真实报文摸出来的：
+  一元  POST /api/<ns>/<method>，体 {type:client-request,rpcId,method,payload:{args:…}}
+  流    WebSocket /api/remote.mux，帧 open/item/end/cancel，按 streamId 多路复用
+  认证  GET /connect?token=…&interactions=answer → 302 + HttpOnly cookie
+wire 上没有 descriptor 也没有 codec，那些全在引擎那侧，这边只管把 JSON 摆对。
+
+新增 EngineChatService：
+- 握手、建会话（session/create）、订阅（session/observeEvent）、
+  发消息（session/prompt）、收 assistant/* 事件流
+- 事件里 text-delta → 正文，reasoning-delta → 思考过程
+- 引擎页加了个真开关「对话交给本机引擎」，AppStore 按它分流；
+  条件里带 phase == .running，免得引擎刚崩那几秒界面写云端、实际发引擎
+
+审查揪出来的两个致命点，都改了：
+1) WebSocket 帧类型反了。引擎收到 binary 直接 close(1003, text messages required)，
+   它自己发的也是 text 帧。上行改成 .string，下行两种都收
+2) assistant/message 的正文在 data.message.content 里，原来取的是 data.content，永远是空
+
+另外三处：cookie 过期（引擎重启端口复用）时清绑定重握、openSocket 只认 state == .running
+的 socket、取消时把 socket 关掉（不然挂起的 receive() 会一直挂着抢帧）
+
+顺便 toast 改成从底部弹 —— 顶上那块永远有角色在，怎么算都能糊住。

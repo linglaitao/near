@@ -147,7 +147,7 @@ struct SettingsView: View {
             } else if current == "engine" {
                 // 引擎这页要实时状态，走不了 SettingsData 那套静态行
                 ScrollView(.vertical, showsIndicators: false) {
-                    EnginePage(push: push, toast: showToast)
+                    EnginePage(store: store, push: push, toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
             } else {

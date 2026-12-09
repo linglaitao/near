@@ -166,6 +166,10 @@ final class AppStore: ObservableObject {
         didSet { schedulePersistRole() }
     }
     @Published var characterReady: Bool = false
+    /// 对话走本机引擎还是走云端 API。单开一个 key，不塞进 CharacterSettings
+    @Published var useLocalEngine: Bool = (UserDefaults.standard.object(forKey: "near.useLocalEngine") as? Bool) ?? false {
+        didSet { UserDefaults.standard.set(useLocalEngine, forKey: "near.useLocalEngine") }
+    }
     /// 角色整个显示/隐藏的开关。单开一个 key，不塞进 CharacterSettings ——
     /// 那个结构是 Codable 自动合成的，往里加字段的话，主人手机上已经存好的那
     /// 一份解不开，滑杆参数会全部掉回默认值
@@ -406,7 +410,14 @@ final class AppStore: ObservableObject {
         setState("incoming")
         pump(.state("incoming"))
 
-        guard ChatService.shared.isConfigured else {
+        // 走本机引擎就不看云端那把 key 了 —— 引擎自己有钥匙。
+        // 三个条件都要：开关打开、引擎报了地址和令牌、而且它真的在 running。
+        // 少最后一个的话，引擎刚崩、baseUrl 还没被轮询清掉那几秒，
+        // 界面写着「云端」，实际却往引擎发，然后直接「断了」
+        let viaEngine = useLocalEngine
+            && EngineChatService.shared.isAvailable
+            && NearEngine.shared.phase == .running
+        guard viaEngine || ChatService.shared.isConfigured else {
             // 没 key：老实说，不装成能聊
             let notice = ChatMessage(role: .her, text: "还没配 Key 呢，主人。把 Info.plist 里的 DSKey 填上我就能真说话了。")
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
@@ -436,7 +447,9 @@ final class AppStore: ObservableObject {
             var thinking = ""
             var lastWordPing = Date.distantPast
             do {
-                let stream = ChatService.shared.stream(history: history)
+                let stream = viaEngine
+                    ? EngineChatService.shared.stream(text: text, history: history)
+                    : ChatService.shared.stream(history: history)
                 for try await piece in stream {
                     if Task.isCancelled { break }
                     switch piece {

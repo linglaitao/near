@@ -105,13 +105,6 @@ struct ChatView: View {
     /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
     private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
 
-    /// 提示条落下来多高。圆脸的时候得从她下面开始，不然正好糊在脸上
-    private var toastTop: CGFloat {
-        store.faceMode
-            ? Screen.top + CGFloat(store.role.faceTop) + CGFloat(store.role.faceSize) + 14
-            : Screen.top + 68
-    }
-
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
@@ -194,7 +187,10 @@ struct ChatView: View {
         } message: {
             Text("长按会话名也能改，空白就当没填。")
         }
-        .overlay(alignment: .top) {
+        // 提示条从**底部**弹，不从顶上落。
+        // 顶上那块永远有东西抢：圆脸时她在，全身时她也在，怎么算都能糊住。
+        // 底下输入条上方那条缝是空的，谁也压不到
+        .overlay(alignment: .bottom) {
             if let t = toastText {
                 Text(t)
                     .font(.system(.caption, weight: .medium))
@@ -202,10 +198,8 @@ struct ChatView: View {
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
                     .background(Capsule().fill(Palette.ink.opacity(0.9)))
-                    // 圆脸形态下她占着顶上那块地方，toast 摆 68 就正好糊在她脸上
-                    // （「新会话 办好了」那条就是这么盖住她半张脸的）。挪到圆下面去
-                    .padding(.top, toastTop)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.bottom, composerGap + 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
                             withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { toastText = nil }
