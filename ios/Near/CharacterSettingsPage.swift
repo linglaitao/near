@@ -92,6 +92,9 @@ struct CharacterSettingsPage: View {
             // 外观调整
             group("外观调整") {
                 VStack(spacing: 0) {
+                    switchLine("显示角色", desc: "关掉就只剩聊天，Live2D 整个不加载",
+                               on: $store.showCharacter)
+                    divider
                     sliderRow("角色大小", value: $store.role.scale, range: 10...300, unit: "%")
                     divider
                     sliderRow("垂直位置", value: $store.role.offsetY, range: -200...450, unit: "%")

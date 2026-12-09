@@ -166,6 +166,12 @@ final class AppStore: ObservableObject {
         didSet { schedulePersistRole() }
     }
     @Published var characterReady: Bool = false
+    /// 角色整个显示/隐藏的开关。单开一个 key，不塞进 CharacterSettings ——
+    /// 那个结构是 Codable 自动合成的，往里加字段的话，主人手机上已经存好的那
+    /// 一份解不开，滑杆参数会全部掉回默认值
+    @Published var showCharacter: Bool = (UserDefaults.standard.object(forKey: "near.showCharacter") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(showCharacter, forKey: "near.showCharacter") }
+    }
     @Published var characterError: String? = nil
     @Published var command: CharacterCommand? = nil
     /// 从模型里读出来的可用动作 / 表情，调试指令拿它做匹配

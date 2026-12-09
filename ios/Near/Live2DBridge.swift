@@ -12,7 +12,8 @@ final class Live2DBridge: ObservableObject {
     /// p 是屏幕坐标（0..width / 0..height），会被换成 0..1000 的归一化值
     func gaze(_ p: CGPoint, in size: CGSize) {
         let now = CACurrentMediaTime()
-        guard now - lastSent > 0.03 else { return }
+        // 60 帧一帧一次。原来卡在 0.03（约 33 帧），手指快一点就一顿一顿的
+        guard now - lastSent > 0.016 else { return }
         lastSent = now
         guard let web = web else { return }
 

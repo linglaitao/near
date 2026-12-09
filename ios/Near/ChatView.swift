@@ -101,6 +101,10 @@ struct ChatView: View {
     /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
     private var composerBottom: CGFloat { 12 }
 
+    /// 消息区底部要空出来的高度，正好等于输入条那一条占的地方。
+    /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
+    private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
+
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
@@ -114,6 +118,9 @@ struct ChatView: View {
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
             t.onTap = { p in
+                // 点一下也当「看向这里」。只靠 pan 的话，手指按下去不动她一点反应都没有，
+                // 看着就像跟手坏了
+                bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
                 if store.faceMode {
                     let top = Screen.top + CGFloat(store.role.faceTop)
                     let side = CGFloat(store.role.faceSize)
@@ -223,8 +230,13 @@ struct ChatView: View {
             // 她浮在消息**上面**，靠下半身那道淡出把字让出来。
             // 反过来（消息压她）看着更糟：白气泡像刀一样把她从腰上切断，
             // 一条长回复就能把她整个下半身吃掉。截图里就是这样
-            characterLayer
-                .zIndex(2)
+            //
+            // 设置里关掉「显示角色」就整块不挂：不是 opacity 0 藏起来 ——
+            // 藏起来的 WKWebView 照样一秒跑 60 帧，白烧电
+            if store.showCharacter {
+                characterLayer
+                    .zIndex(2)
+            }
 
             messageLayer
                 .zIndex(1)
@@ -339,18 +351,20 @@ struct ChatView: View {
                 }
             )
             .frame(width: side, height: boxH)
-            // 圆脸上那层浅蓝灰底色先撤掉：方块很可能就是它没被裁住漏出来的
-            .mask(shape)
             .overlay(
                 shape.stroke(isFace ? Palette.borderCool : Color.clear,
                              lineWidth: isFace ? 2.5 : 0)
             )
             .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
                     radius: isFace ? 12 : 0, x: 0, y: isFace ? 6 : 0)
+            // 只留一层 mask。以前套了两层 —— 先 shape 再渐变 —— 而圆脸那层渐变
+            // 填的是纯黑（等于不裁），全身那层 shape 是圆角 0 的矩形（也等于不裁），
+            // 两层里各有一层是白叠的，却让 WebKit 每个合成帧多走一趟离屏。
+            // 这层还是个 UIView，离屏里刷不刷新靠不住，滚起来最容易掉帧
             .mask(
                 Group {
                     if isFace {
-                        Color.black
+                        Circle()
                     } else {
                         // 全身形态的身体占了大半屏，她要是实心站在上面，字就被整段盖掉。
                         // 淡出点往上提：腰以上保持清楚（那是她的脸和上半身），
@@ -496,9 +510,10 @@ struct ChatView: View {
                     //                 不然第一段字被脸啃掉一半（截图里就是这样）
                     //   有消息 + 全身 —— 她是背景板，消息从导航栏下面开始就行
                     .padding(.top, topInset)
-                    // 底部只留一点点。输入条自己悬在更下面（composerBottom），
-                    // 这一块**不许**再跟着键盘高度变 —— 那才是之前那片地震的来源
-                    .padding(.bottom, 12)
+                    // 底部要让出输入条那一整条的高度。
+                    // 输入条是浮在页面上的（composerBottom 12 + 顶 padding 8 + 输入条自身约 54），
+                    // 以前这里只留 12 —— 滚到最底下最后那条气泡还是被它盖住半截
+                    .padding(.bottom, composerGap)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -519,9 +534,11 @@ struct ChatView: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.12),
-                        // 提前开始淡：别让消息一路滚到输入条底下、透过玻璃糊成一片
-                        .init(color: .black, location: 0.78),
+                        .init(color: .black, location: 0.10),
+                        // 淡出只在最底那一点点上做。以前从 0.78 就开始淡，
+                        // 等于视口下四分之一永远半透明 —— 滚到最底下最后那条气泡
+                        // 还是模糊的，看着就像被输入条啃掉了
+                        .init(color: .black, location: 0.95),
                         .init(color: .clear, location: 1)
                     ],
                     startPoint: .top,
