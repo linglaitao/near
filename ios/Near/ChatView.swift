@@ -103,6 +103,16 @@ struct ChatView: View {
 
     /// 消息区底部要空出来的高度，正好等于输入条那一条占的地方。
     /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
+    /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
+    private var engineMode: Bool {
+        store.useLocalEngine && EngineChatService.shared.isAvailable && NearEngine.shared.phase == .running
+    }
+
+    /// 模型那一行显示什么。走引擎的时候 V3 / R1 是假的 —— 那两个是写死的云端模型名
+    private var modelLine: String {
+        engineMode ? "本机引擎" : ChatService.shared.displayName
+    }
+
     private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
 
     var body: some View {
@@ -1239,7 +1249,7 @@ struct ChatView: View {
                                 .font(.system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
-                            Text(ChatService.shared.displayName)
+                            Text(modelLine)
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                                 .lineLimit(1)
@@ -1255,18 +1265,29 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModels {
-                        ForEach(ModelChoice.all) { m in
-                            Button {
-                                Haptics.select()
-                                ChatService.shared.setModel(m.id)
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                    expandModels = false
+                        if engineMode {
+                            // 走引擎时这两项（V3 / R1）是写死的云端模型的，跟引擎无关。
+                            // 引擎的模型是它自己按 provider route 定的，得进引擎界面改
+                            Text("走本机引擎时模型由引擎自己决定，要换去「设置 → 引擎 → 打开引擎界面」里改。")
+                                .font(.system(.caption))
+                                .foregroundStyle(Palette.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                        } else {
+                            ForEach(ModelChoice.all) { m in
+                                Button {
+                                    Haptics.select()
+                                    ChatService.shared.setModel(m.id)
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                        expandModels = false
+                                    }
+                                } label: {
+                                    plusOption(name: m.name, sub: m.desc,
+                                               on: ChatService.shared.modelName == m.id)
                                 }
-                            } label: {
-                                plusOption(name: m.name, sub: m.desc,
-                                           on: ChatService.shared.modelName == m.id)
+                                .buttonStyle(RowPressStyle())
                             }
-                            .buttonStyle(RowPressStyle())
                         }
                     }
                 }
