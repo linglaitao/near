@@ -60,6 +60,8 @@ struct ChatView: View {
     @State private var showSelectText = false
     /// 哪几条消息的思考过程被展开了
     @State private var openThinking: Set<UUID> = []
+    /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
+    @State private var expandBody: Set<UUID> = []
     /// 攻击可视化页面
     @State private var showMap = false
     /// 改会话名
@@ -83,7 +85,9 @@ struct ChatView: View {
 
     /// 消息区顶部让出多少。
     /// 圆脸形态下那颗小圆是浮在最上层的一枚头像，消息必须从它下面开始，
-    /// 否则第一段字会被脸压掉一半
+    /// 否则第一段字会被脸压掉一半。
+    /// 全身形态：角色现在画在消息**下面**（字永远在上），这里留白是为了
+    /// 别把第一屏的字直接埋在她身上 —— 不是靠遮罩淡出来躲
     private var topInset: CGFloat {
         if store.isEmptySession {
             return store.faceMode
@@ -92,8 +96,8 @@ struct ChatView: View {
         }
         return store.faceMode
             ? Screen.top + CGFloat(store.role.faceSize) + 24
-            // 全身形态她浮在消息上面，消息得从她腰附近开始 ——
-            // 从最顶上起手的话，第一屏的字全埋在她头肩后面
+            // 全身形态：从她腰附近起手。她现在在消息下面，不会盖住字，
+            // 但第一屏的字要是压在她脸上，画面就乱了
             : Screen.top + stageH * 0.42
     }
 
@@ -204,6 +208,12 @@ struct ChatView: View {
             store.approvalNotice = nil
             withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
         }
+        // 提问卡的收场同理：撤回了 / 超时了 / 没送回去，都要说一声
+        .onChange(of: store.userQuestionNotice) { v in
+            guard let v, !v.isEmpty else { return }
+            store.userQuestionNotice = nil
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+        }
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
@@ -295,22 +305,28 @@ struct ChatView: View {
             AppBackground()
                 .zIndex(0)
 
-            // 她浮在消息**上面**，靠下半身那道淡出把字让出来。
-            // 反过来（消息压她）看着更糟：白气泡像刀一样把她从腰上切断，
-            // 一条长回复就能把她整个下半身吃掉。截图里就是这样
+            // **文字永远在上。**
             //
-            // 设置里关掉「显示角色」就整块不挂：不是 opacity 0 藏起来 ——
-            // 藏起来的 WKWebView 照样一秒跑 60 帧，白烧电
+            // 以前角色挂 zIndex 2、消息挂 1，等于赌「模型图下半身自带透明渐变」——
+            // 换模型、换大小、换透明度就压字，主人截图里字和角色直接叠在一起。
+            // 现在有消息时角色沉到消息**下面**：层级是硬的，任何模型、任何尺寸、
+            // 任何透明度都不可能盖住字。
+            //
+            // 空会话时反过来（角色 3）—— 那一屏没有消息，她要浮在标题前面
+            // 才是原来看惯的那个样子。
+            //
+            // 摸头 / 跟手不受影响：那两条手势挂在 window 上（GazeTracker），
+            // 不依赖视图层级
             if store.showCharacter {
                 characterLayer
-                    .zIndex(2)
+                    .zIndex(store.isEmptySession ? 3 : 1)
             }
 
             messageLayer
-                .zIndex(1)
+                .zIndex(2)
 
             if store.isEmptySession {
-                emptyHero.zIndex(1)
+                emptyHero.zIndex(2)
             }
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
@@ -356,6 +372,11 @@ struct ChatView: View {
             approvalLayer
                 .zIndex(30)
 
+            // 引擎的 `ask_user_question` 在等人答。优先级比审批再高一点：
+            // 不答它，引擎连审批都走不到
+            questionLayer
+                .zIndex(31)
+
             Group {
                 if showPlus {
                     plusSheet
@@ -370,6 +391,7 @@ struct ChatView: View {
             .zIndex(20)
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
     }
 
     private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
@@ -443,9 +465,10 @@ struct ChatView: View {
                     if isFace {
                         Circle()
                     } else {
-                        // 全身形态的身体占了大半屏，她要是实心站在上面，字就被整段盖掉。
-                        // 淡出点往上提：腰以上保持清楚（那是她的脸和上半身），
-                        // 腰以下很快透明，消息从她身后流过去
+                        // 全身形态的身体占了大半屏，实心站着会把画面压成一整块。
+                        // 腰以上保持清楚（那是她的脸和上半身），腰以下很快透明、融进背景。
+                        // 注意：**这层不是用来让字的** —— 角色已经画在消息下面了，
+                        // 字压不到她身上；这里纯是让她的下沿自然收进背景
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0),
@@ -616,21 +639,12 @@ struct ChatView: View {
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.10),
-                        // 淡出只在最底那一点点上做。以前从 0.78 就开始淡，
-                        // 等于视口下四分之一永远半透明 —— 滚到最底下最后那条气泡
-                        // 还是模糊的，看着就像被输入条啃掉了
-                        .init(color: .black, location: 0.95),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            // 这里原来挂了一条纵向 `LinearGradient` 遮罩，两头淡出。
+            // 那是「消息呈现不全」的另一半原因：
+            //   · 顶部 location 0 → 0.10 意味着最上面那一条**永远是半透明**的，
+            //     看着就像缺字 —— 顶部让位本来就有 `topInset` 的留白，不该再淡一遍
+            //   · 底部 0.95 → 1 让滚到最底的最后一条发虚，而底下早就让了 `composerGap`
+            // 遮罩整个摘掉：字的完整度优先，边缘让位交给 padding
             .onChange(of: store.items.count) { _ in
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
@@ -710,8 +724,41 @@ struct ChatView: View {
         }
     }
 
+    /// 气泡最大宽度。
+    /// 以前是「屏宽减 48」：一句长回答直接顶到屏幕两边，一屏塞不下两条。
+    /// 现在收到屏宽的 70%（再封顶 300）—— 右侧总留得出一指宽，
+    /// 一眼能看出「这是谁说的、说完了」
+    private var bubbleMaxWidth: CGFloat {
+        min(Screen.width * 0.70, 300)
+    }
+
+    /// 正文折叠的高度（约 12 行 + 内边距）
+    private static let bodyFoldHeight: CGFloat = 300
+    /// 折叠判定：callout 一行大约 18~20 个汉字
+    private static let charsPerLine = 20
+    private static let foldLineLimit = 12
+
+    /// 估一下这条正文会不会超过折叠高度。
+    ///
+    /// 不真量高度：气泡在 `LazyVStack` 里，量一次就是两趟布局，
+    /// 长列表滚动会跟着抖。按字数 + 换行数估算足够判断「该不该折」，
+    /// 折了之后 `frame(maxHeight:)` 才管实际裁切
+    private static func wouldOverflowBody(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        var lines = 0
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            lines += max(1, (raw.count + charsPerLine - 1) / charsPerLine)
+            if lines > foldLineLimit { return true }
+        }
+        return false
+    }
+
     private func bubble(_ m: ChatMessage) -> some View {
-        VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
+        let folded = !expandBody.contains(m.id)
+        let foldable = Self.wouldOverflowBody(m.text)
+        let fadeBase: Color = m.role == .me ? Palette.meBottom : Palette.card
+
+        return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
         if !m.thinking.isEmpty {
             thinkingBlock(m)
         }
@@ -723,9 +770,51 @@ struct ChatView: View {
         }
         if !m.text.isEmpty || m.images.isEmpty {
         HStack(alignment: .bottom, spacing: 0) {
-            if m.role == .me { Spacer(minLength: 48) }
+            if m.role == .me { Spacer(minLength: 18) }
 
-            RichText(text: m.text, role: m.role)
+            // 正文。超长的默认折到 12 行，底部给「展开全部」——
+            // 折叠只裁**显示**：contextMenu / 选择文本 / 复制 / 分享都还挂着，
+            // 表格和代码块也不改布局，只是没展开的那段看不到
+            VStack(alignment: .leading, spacing: 0) {
+                if foldable, folded {
+                    RichText(text: m.text, role: m.role)
+                        .frame(maxHeight: Self.bodyFoldHeight, alignment: .top)
+                        .clipped()
+                        .overlay(alignment: .bottom) {
+                            // 底部渐隐，让人看出来「下面还有」。用气泡自己的底色收尾，
+                            // 不然蓝气泡底下会压出一条白边
+                            LinearGradient(
+                                colors: [fadeBase.opacity(0), fadeBase],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 34)
+                            .allowsHitTesting(false)
+                        }
+                } else {
+                    RichText(text: m.text, role: m.role)
+                }
+
+                if foldable {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            if folded { expandBody.insert(m.id) } else { expandBody.remove(m.id) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(folded ? "展开全部" : "收起")
+                            Image(systemName: folded ? "chevron.down" : "chevron.up")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(m.role == .me ? Palette.ink.opacity(0.66) : Palette.blue)
+                        .padding(.top, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
                 .lineSpacing(5.6)
                 // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
                 // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
@@ -757,6 +846,8 @@ struct ChatView: View {
                         : Palette.shadow.opacity(0.05),
                     radius: 9, x: 0, y: 5
                 )
+                // 气泡自己封顶：不再靠「屏宽减 48」当上限
+                .frame(maxWidth: bubbleMaxWidth, alignment: m.role == .me ? .trailing : .leading)
                 .contextMenu {
                     Button {
                         UIPasteboard.general.string = m.text
@@ -828,8 +919,9 @@ struct ChatView: View {
                     }
                 }
 
-            if m.role == .her { Spacer(minLength: 48) }
+            if m.role == .her { Spacer(minLength: 18) }
         }
+        // 气泡宽度上限：单条消息不占满整屏宽
         .frame(maxWidth: .infinity)
         }
         }
@@ -840,7 +932,7 @@ struct ChatView: View {
     /// 在 ScrollView 里就是横向滚动的怪味
     private func pictureRow(_ m: ChatMessage) -> some View {
         HStack(spacing: 0) {
-            if m.role == .me { Spacer(minLength: 48) }
+            if m.role == .me { Spacer(minLength: 18) }
 
             VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 6) {
                 ForEach(Array(m.images.enumerated()), id: \.offset) { _, data in
@@ -871,55 +963,78 @@ struct ChatView: View {
                 }
             }
 
-            if m.role == .her { Spacer(minLength: 48) }
+            if m.role == .her { Spacer(minLength: 18) }
         }
         .frame(maxWidth: .infinity)
     }
 
-    /// 她的思考过程：一行细条，点开看全文。还没说完的时候转圈
+    /// 她的思考过程。
+    ///
+    /// 以前是「一行小字 + 一整块 `Palette.wash` 的正文」：折叠态跟正文一个
+    /// 视觉重量，展开又是一块实心灰底压住正文，读起来像第二段回答。
+    /// 现在分层：
+    ///   · 折叠 —— 一行淡字（正在想的时候后面还跟着**最新一行**，不用等它想完）
+    ///   · 展开 —— 左侧 2pt 细竖线 + 小一号淡字的旁注，长了自己滚，不撑到半屏
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let open = openThinking.contains(m.id)
         let running = store.busy && (store.items.last?.id == m.id)
+        let tail = Self.lastThinkingLine(m.thinking)
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                     if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if running {
                         ProgressView()
-                            .scaleEffect(0.55)
-                            .frame(width: 12, height: 12)
+                            .scaleEffect(0.5)
+                            .frame(width: 11, height: 11)
                     } else {
                         Image(systemName: "sparkles")
-                            .font(.system(.caption2))
+                            .font(.system(size: 9, weight: .medium))
                     }
-                    Text(running ? "正在想…" : "想过 \(m.thinking.count) 字")
-                        .font(.system(.caption))
+
+                    Text(running ? "正在想" : "想过 \(m.thinking.count) 字")
+                        .font(.system(.caption2))
+                        .tracking(0.2)
+
                     Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(.caption2, weight: .semibold))
+                        .font(.system(size: 8, weight: .semibold))
                 }
                 .foregroundStyle(Palette.dimFaint)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(GlassPressStyle())
+            .buttonStyle(.plain)
+
+            // 折叠 + 正在想：露**最新一行**出来。
+            // 从头部截断（`truncationMode(.head)`）—— 新写的字在末尾，
+            // 从尾巴截等于永远停在第一句
+            if !open, running, !tail.isEmpty {
+                Text(tail)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimFaint)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .transition(.opacity)
+            }
 
             if open {
-                Text(m.thinking)
-                    .font(.system(.footnote))
-                    .lineSpacing(4)
-                    .foregroundStyle(Palette.dim)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.wash)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                ThinkingBody(text: m.thinking, running: running)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 思考正文最后一行有内容的字（流式时就是正在写的那一行）
+    private static func lastThinkingLine(_ s: String) -> String {
+        for raw in s.split(separator: "\n", omittingEmptySubsequences: false).reversed() {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if !t.isEmpty { return t }
+        }
+        return ""
     }
 
     private func toolRow(_ t: ToolLine) -> some View {
@@ -1211,6 +1326,30 @@ struct ChatView: View {
             .padding(.bottom, composerGap + 10)
             .frame(maxHeight: .infinity, alignment: .bottom)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - 提问（ask_user_question）
+
+    /// 引擎的 `ask_user_question` 在等人答。
+    ///
+    /// 以前这条事件没人接：界面上只剩一行孤零零的 `ask_user_question`，
+    /// 引擎就一直等在那儿，点什么都没用。现在弹一张卡，答完把
+    /// `{answers:[{id, selected:[label 原文…]}]}` 真发回 `$events/result`
+    @ViewBuilder
+    private var questionLayer: some View {
+        if let q = store.userQuestion {
+            QuestionCard(
+                question: q,
+                answer: { answers in store.answerUserQuestion(answers) },
+                dismiss: { store.dismissUserQuestion() }
+            )
+            .padding(.horizontal, 18)
+            // 自填答案时键盘会起来，整张卡跟着抬上去，别被压住
+            .padding(.bottom, kbHeight > 0 ? kbHeight + 8 : composerGap + 10)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .id(q.id)
         }
     }
 
@@ -1837,6 +1976,415 @@ struct ChatView: View {
 }
 
 // MARK: - 气泡形状
+
+/// 思考正文展开后的样子：左侧一根 2pt 竖线，字比正文小一号、颜色淡 ——
+/// 读起来是旁注，不是第二段回答。
+///
+/// 高度自己量：短的时候贴着内容，长了封顶 200 自己滚。
+/// 不这么做的话 `ScrollView` 在竖直方向会吃掉所有可用高度，
+/// 一句「想过 12 字」也变成 200pt 的空白块
+private struct ThinkingBody: View {
+    let text: String
+    let running: Bool
+
+    @State private var contentHeight: CGFloat = 0
+
+    private var shown: CGFloat {
+        min(contentHeight <= 0 ? 54 : contentHeight, 200)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Capsule()
+                .fill(Palette.borderCool)
+                .frame(width: 2)
+                .frame(height: max(shown, 16))
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    Text(text)
+                        .font(.system(.caption))
+                        .lineSpacing(3.6)
+                        .foregroundStyle(Palette.dim)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.preference(key: ThinkHeightKey.self,
+                                                       value: g.size.height)
+                            }
+                        )
+                        .id("thinkEnd")
+                }
+                .frame(height: shown)
+                .onPreferenceChange(ThinkHeightKey.self) { h in
+                    if abs(h - contentHeight) > 1 { contentHeight = h }
+                }
+                .onChange(of: text) { _ in
+                    guard running else { return }
+                    withAnimation(.linear(duration: 0.12)) {
+                        proxy.scrollTo("thinkEnd", anchor: .bottom)
+                    }
+                }
+                .onAppear {
+                    guard running else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        proxy.scrollTo("thinkEnd", anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ThinkHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// 引擎提问的卡（`ask_user_question`）。
+///
+/// 两种形态，**答案编码一样**：
+///   · `intent.kind == "approval"` —— 审批形态，动作竖排。
+///     文案优先 `intent.display.question` 的本地化串；
+///     答案值仍然是 `approve` / `reject` / `always` 这几个 label 原文
+///   · 其余 —— 选项列表（`multiSelect` 可多选）；没有选项时给一个自填框
+///
+/// 多题一次列完、逐题选，最后一起提交 —— host 那边要求答案批**每题恰好一条**
+/// （`dsh-user-questions/src/index.ts` 的 `answer()`）。
+struct QuestionCard: View {
+    let question: EngineChatService.UserQuestion
+    let answer: ([EngineChatService.Answer]) -> Void
+    let dismiss: () -> Void
+
+    private typealias Q = EngineChatService.UserQuestion
+
+    /// 题 id → 已选 label 原文
+    @State private var picked: [String: Set<String>] = [:]
+    /// 题 id → 自填的答案
+    @State private var typed: [String: String] = [:]
+
+    private var approval: Q.Intent? { question.approvalIntent }
+
+    private func filled(_ item: Q.Item) -> Bool {
+        if !(picked[item.id] ?? []).isEmpty { return true }
+        return !(typed[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var unanswered: Int { question.items.filter { !filled($0) }.count }
+
+    private var canSubmit: Bool { unanswered < question.items.count }
+
+    private var submitTitle: String {
+        unanswered == 0 ? "提交回答" : "提交（\(unanswered) 题留空）"
+    }
+
+    private var subtitle: String? {
+        if let a = approval {
+            return (a.subject?.isEmpty == false) ? a.subject : nil
+        }
+        if question.items.count > 1 { return "\(question.items.count) 个问题" }
+        return question.items.first?.header
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            topLine
+
+            if approval != nil {
+                approvalBody
+                dismissButton
+            } else {
+                listBody
+                footer
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
+        )
+    }
+
+    private var topLine: some View {
+        HStack(spacing: 8) {
+            Image(systemName: approval == nil ? "questionmark.bubble.fill" : "hand.raised.fill")
+                .font(.system(.caption, weight: .semibold))
+                .foregroundStyle(approval == nil ? Palette.blue : Palette.warn)
+            Text(approval == nil ? "她在问你" : "要我动手吗")
+                .font(.system(.callout, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+            Spacer(minLength: 6)
+            if let s = subtitle {
+                Text(s)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.dim)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    // MARK: 审批形态
+
+    private var approvalBody: some View {
+        let item = question.items[0]
+        let intent = approval
+        let title = (intent?.question?.isEmpty == false) ? intent!.question! : item.question
+        let detail = (intent?.detail?.isEmpty == false) ? intent!.detail : item.detail
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(.callout))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let d = detail, !d.isEmpty {
+                Text(d)
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.ink.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 8) {
+                actionButton(intent?.approveText ?? "同意",
+                             value: intent?.approve ?? "同意", style: .strong)
+                if let always = intent?.always, !always.isEmpty {
+                    actionButton("永久允许", value: always, style: .plain)
+                }
+                actionButton("拒绝", value: intent?.reject ?? "拒绝", style: .danger)
+            }
+        }
+    }
+
+    private enum ActionStyle { case strong, plain, danger }
+
+    private func actionButton(_ title: String, value: String, style: ActionStyle) -> some View {
+        Button {
+            Haptics.select()
+            answer([EngineChatService.Answer(id: question.items[0].id,
+                                             selected: [value],
+                                             custom: nil)])
+        } label: {
+            Text(title)
+                .font(.system(.footnote, weight: style == .strong ? .semibold : .medium))
+                .foregroundStyle(style == .strong ? Color.white
+                                 : (style == .danger ? Palette.failDeep : Palette.inkSoft))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(
+                    Capsule().fill(style == .strong ? Palette.inkDeep
+                                     : (style == .danger ? Palette.failWash : Palette.cardSoft))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var dismissButton: some View {
+        Button {
+            Haptics.select()
+            dismiss()
+        } label: {
+            Text("撤回")
+                .font(.system(.footnote, weight: .medium))
+                .foregroundStyle(Palette.failDeep)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Palette.failWash))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 普通形态
+
+    /// 题目区。单题不套 ScrollView —— `ScrollView` 在竖直方向没有固有高度，
+    /// 一题也要占满限高，短问题会变成一张空荡荡的大卡。多题才限高自己滚
+    @ViewBuilder
+    private var listBody: some View {
+        if question.items.count <= 1 {
+            if let item = question.items.first {
+                itemBlock(item)
+            }
+        } else {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(question.items) { item in
+                        itemBlock(item)
+                    }
+                }
+                .padding(.trailing, 2)
+            }
+            // 题多的时候在卡里自己滚，不能把消息区顶到半屏
+            .frame(maxHeight: 250)
+        }
+    }
+
+    private func itemBlock(_ item: Q.Item) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let h = item.header, !h.isEmpty {
+                Text(h)
+                    .font(.system(.caption2, weight: .semibold))
+                    .foregroundStyle(Palette.tagText)
+            }
+
+            Text(item.question)
+                .font(.system(.callout, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let d = item.detail, !d.isEmpty {
+                Text(d)
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if item.options.isEmpty {
+                // 没有选项：只能自己写
+                TextField("自己写一个答案", text: binding(for: item.id), axis: .vertical)
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1...3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Palette.cardSoft)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Palette.line, lineWidth: 1)
+                    )
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(item.options) { opt in
+                        optionRow(item: item, option: opt)
+                    }
+                }
+
+                if item.multiSelect {
+                    Text("可以多选")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dimFaint)
+                }
+            }
+        }
+    }
+
+    private func optionRow(item: Q.Item, option: Q.Option) -> some View {
+        let on = (picked[item.id] ?? []).contains(option.label)
+
+        return Button {
+            Haptics.select()
+            var set = picked[item.id] ?? []
+            if item.multiSelect {
+                if on { set.remove(option.label) } else { set.insert(option.label) }
+            } else {
+                set = on ? [] : [option.label]
+            }
+            picked[item.id] = set
+        } label: {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: mark(on: on, multi: item.multiSelect))
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(on ? Palette.blue : Palette.chevron)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label)
+                        .font(.system(.footnote, weight: on ? .semibold : .regular))
+                        .foregroundStyle(Palette.ink)
+                        .multilineTextAlignment(.leading)
+
+                    if let d = option.description, !d.isEmpty {
+                        Text(d)
+                            .font(.system(.caption))
+                            .foregroundStyle(Palette.dim)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(on ? Palette.meTop.opacity(0.16) : Palette.cardSoft)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(on ? Palette.blue.opacity(0.55) : Palette.line, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func mark(on: Bool, multi: Bool) -> String {
+        if multi { return on ? "checkmark.square.fill" : "square" }
+        return on ? "largecircle.fill.circle" : "circle"
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button {
+                Haptics.select()
+                dismiss()
+            } label: {
+                Text("撤回")
+                    .font(.system(.footnote, weight: .medium))
+                    .foregroundStyle(Palette.failDeep)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Palette.failWash))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Haptics.select()
+                submit()
+            } label: {
+                Text(submitTitle)
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(canSubmit ? Palette.inkDeep : Palette.knobOff))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSubmit)
+        }
+    }
+
+    private func binding(for id: String) -> Binding<String> {
+        Binding(get: { typed[id] ?? "" }, set: { typed[id] = $0 })
+    }
+
+    /// 逐题组装，**每题都给一条**（没答的就是空 selected，等于跳过）。
+    /// `selected` 按选项原本的顺序排，不按点击顺序 —— 同一套答案发两次字节要一样
+    private func submit() {
+        var out: [EngineChatService.Answer] = []
+        for item in question.items {
+            let set = picked[item.id] ?? []
+            let text = (typed[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append(EngineChatService.Answer(
+                id: item.id,
+                selected: item.options.map(\.label).filter { set.contains($0) },
+                custom: text.isEmpty ? nil : text
+            ))
+        }
+        answer(out)
+    }
+}
 
 struct BubbleShape: Shape {
     var mine: Bool

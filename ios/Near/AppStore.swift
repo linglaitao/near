@@ -352,6 +352,11 @@ final class AppStore: ObservableObject {
     @Published var approvalNotice: String? = nil
     /// 没认出来的引擎事件，调试用。环形缓冲，最多 100 条
     @Published var unknownEvents: [EngineChatService.UnknownEvent] = []
+    /// 引擎在等一次提问的回答（`ask_user_question`）。不回它，引擎就永久卡着。
+    /// **纯展示容器**：这里只镜像 `EngineChatService` 上的那一条，不参与 `items` / `busy`
+    @Published var userQuestion: EngineChatService.UserQuestion? = nil
+    /// 提问卡怎么收场的（撤回 / 超时 / 送不回去）
+    @Published var userQuestionNotice: String? = nil
 
     private var history: [[String: String]] = []
     private var streamTask: Task<Void, Never>?
@@ -396,6 +401,14 @@ final class AppStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] e in self?.unknownEvents = e }
             .store(in: &engineSinks)
+        svc.$userQuestion
+            .receive(on: RunLoop.main)
+            .sink { [weak self] q in self?.userQuestion = q }
+            .store(in: &engineSinks)
+        svc.$userQuestionNotice
+            .receive(on: RunLoop.main)
+            .sink { [weak self] n in self?.userQuestionNotice = n }
+            .store(in: &engineSinks)
         NearEngine.shared.$phase
             .receive(on: RunLoop.main)
             .sink { phase in
@@ -411,6 +424,16 @@ final class AppStore: ObservableObject {
     /// 审批卡上的两个按钮。应答会真发回引擎（见 EngineChatService.answerApproval）
     func respondApproval(allow: Bool) {
         EngineChatService.shared.answerApproval(allow: allow)
+    }
+
+    /// 提问卡提交：整批答案一起送（见 EngineChatService.answerUserQuestions）
+    func answerUserQuestion(_ answers: [EngineChatService.Answer]) {
+        EngineChatService.shared.answerUserQuestions(answers)
+    }
+
+    /// 提问卡上的「撤回」：真的把 rejected 送回引擎，不是只把卡片收起来
+    func dismissUserQuestion() {
+        EngineChatService.shared.dismissUserQuestion()
     }
 
     /// 通道断着的时候给用户一个「再试一次」，别只能重启引擎

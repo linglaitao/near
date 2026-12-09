@@ -760,22 +760,32 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
         case "waterfall":
             let event = value["event"] as? String ?? ""
-            if event == "approval/request" {
+            switch event {
+            case "approval/request":
                 takeApproval(value)
-            } else {
-                // 别的 waterfall（比如 user-questions/request）同样会把引擎卡住。
-                // 这一轮不做，但至少要在调试面板里看得见它在等什么
+            case "user-questions/request":
+                // ask_user_question 卡在这儿等人答。以前它落进下面的 default，
+                // 引擎就一直等 —— 界面上是那行孤零零的工具名，点什么都点不了
+                takeUserQuestions(value)
+            default:
+                // 别的 waterfall 同样会把引擎卡住，至少要在调试面板里看得见它在等什么
                 recordUnknown("waterfall:\(event)", raw: value, note: "未处理的交互请求，引擎会一直等")
             }
 
         case "cancel":
-            // Host 撤回了之前那条 waterfall（超时 / 那个 agent 没了）
+            // Host 撤回了之前那条 waterfall（超时 / 那个 agent 没了）。
+            // 审批和提问共用这一条 —— 按 eventId 各自认领
             let eventId = value["eventId"] as? String ?? ""
             onMain { [weak self] in
                 guard let self else { return }
-                guard self.approval?.id == eventId else { return }
-                self.approval = nil
-                self.approvalNotice = "引擎撤回了这次确认，不用回了"
+                if self.approval?.id == eventId {
+                    self.approval = nil
+                    self.approvalNotice = "引擎撤回了这次确认，不用回了"
+                }
+                if self.userQuestion?.id == eventId {
+                    self.userQuestion = nil
+                    self.userQuestionNotice = "引擎把这个问题撤回了，不用答了"
+                }
             }
 
         case "emit":
@@ -927,6 +937,271 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
+    // MARK: - 用户提问（ask_user_question）
+
+    /// 引擎的 `ask_user_question` 在等人回答。**不回它就永久卡住** ——
+    /// 截图里那行孤零零的 `ask_user_question` 就是它，界面上什么都点不了。
+    ///
+    /// 协议（`引擎接口地图.md` §4.3，答案编码本轮用引擎自己的
+    /// `parseRemoteEventResult` 验过）：
+    ///   `$events` 上的 waterfall 帧，`event == "user-questions/request"`，
+    ///   `request.questions` 是数组，每题：
+    ///     `id` / `question` / `detail?` / `header?` /
+    ///     `options?: [{label, description?}]` / `multiSelect?` / `intent?`
+    /// 回话走一元 `POST /api/$events/result`，`outcome.value` 是：
+    ///   `{"answers":[{"id":…,"selected":[选项 label 原文…],"custom"?:…}]}`
+    ///   —— `selected` 填 label 原文，**不是序号**
+    struct UserQuestion: Identifiable, Equatable {
+        struct Option: Identifiable, Equatable {
+            var id: String { label }
+            let label: String
+            let description: String?
+        }
+
+        /// `intent` 只改**呈现方式**，答案编码一模一样。
+        /// `approval` 时按审批卡渲染（同意 / 拒绝 / 永久允许），
+        /// 文案优先用 `display.question` 的本地化串，
+        /// 按钮的答案值仍然是 `approve` / `reject` / `always` 这几个 label 原文
+        struct Intent: Equatable {
+            let kind: String
+            let approve: String
+            let reject: String?
+            let always: String?
+            let subject: String?
+            let question: String?
+            let detail: String?
+            let approveText: String?
+        }
+
+        struct Item: Identifiable, Equatable {
+            let id: String
+            let question: String
+            let detail: String?
+            let header: String?
+            let options: [Option]
+            let multiSelect: Bool
+            let intent: Intent?
+        }
+
+        /// wire 上的 `eventId`，回话时要带回去
+        let id: String
+        let clientId: String
+        let items: [Item]
+        /// `wait.timed == true` 是前台等待：客户端自己倒计时，
+        /// 到点用 `rejected` + `ASK_TIMED_OUT` 收场（host 把它映射成 pending，不是报错）
+        let timed: Bool
+        let arrivedAt: Date
+
+        /// 单题 + approval intent → 按审批卡渲染
+        var approvalIntent: Intent? {
+            guard items.count == 1, let i = items[0].intent, i.kind == "approval" else { return nil }
+            return i
+        }
+    }
+
+    @Published private(set) var userQuestion: UserQuestion?
+    /// 卡片的收场说明（撤回 / 超时 / 送不回去），跟 `approvalNotice` 一个用法
+    @Published private(set) var userQuestionNotice: String?
+
+    /// 没人答就别让引擎干等：跟审批卡一样 90 秒
+    private static let questionTimeoutSeconds: UInt64 = 90
+    private var questionTimer: Task<Void, Never>?
+
+    /// `display` 里的本地化串：`{en:…, zh:…, "zh-CN":…}` ——
+    /// 先挑中文，没有就退英文，再没有就随便挑一个非空的
+    private static func localized(_ dict: [String: Any]?) -> String? {
+        guard let dict else { return nil }
+        for key in ["zh-CN", "zh-Hans", "zh", "en"] {
+            if let s = dict[key] as? String, !s.isEmpty { return s }
+        }
+        for (_, v) in dict {
+            if let s = v as? String, !s.isEmpty { return s }
+        }
+        return nil
+    }
+
+    /// 把 `request.questions` 解成 UI 能画的东西。
+    /// 缺 `id` 或 `question` 的题直接丢掉 —— 回答案时 `id` 必须原样带回，
+    /// 丢了就没法回答，留着只会让「每题恰好答一次」的校验失败
+    private static func parseQuestions(_ request: [String: Any]) -> [UserQuestion.Item] {
+        let raws = request["questions"] as? [[String: Any]] ?? []
+        return raws.compactMap { raw -> UserQuestion.Item? in
+            guard let id = raw["id"] as? String, !id.isEmpty,
+                  let question = raw["question"] as? String else { return nil }
+            let options = (raw["options"] as? [[String: Any]] ?? []).compactMap { o -> UserQuestion.Option? in
+                guard let label = o["label"] as? String else { return nil }
+                return UserQuestion.Option(label: label,
+                                           description: o["description"] as? String)
+            }
+            var intent: UserQuestion.Intent?
+            if let i = raw["intent"] as? [String: Any], let kind = i["kind"] as? String {
+                let display = i["display"] as? [String: Any]
+                intent = UserQuestion.Intent(
+                    kind: kind,
+                    approve: i["approve"] as? String ?? "",
+                    reject: i["reject"] as? String,
+                    always: i["always"] as? String,
+                    subject: (i["subject"] as? [String: Any])?["name"] as? String,
+                    question: localized(display?["question"] as? [String: Any]),
+                    detail: localized(display?["detail"] as? [String: Any]),
+                    approveText: localized(display?["approve"] as? [String: Any])
+                )
+            }
+            return UserQuestion.Item(id: id,
+                                     question: question,
+                                     detail: raw["detail"] as? String,
+                                     header: raw["header"] as? String,
+                                     options: options,
+                                     multiSelect: raw["multiSelect"] as? Bool == true,
+                                     intent: intent)
+        }
+    }
+
+    /// 一条 `user-questions/request`。帧形状跟审批一模一样，
+    /// 只是 `request` 里装的是 `questions`（见 `引擎接口地图.md` §4.1）
+    private func takeUserQuestions(_ frame: [String: Any]) {
+        guard let clientId = eventsClientId, !clientId.isEmpty else {
+            recordUnknown("user-questions/request", raw: frame, note: "还没拿到 clientId，回不了话")
+            return
+        }
+        guard let eventId = frame["eventId"] as? String, !eventId.isEmpty else {
+            recordUnknown("user-questions/request", raw: frame, note: "没有 eventId，回不了话")
+            return
+        }
+        let request = frame["request"] as? [String: Any] ?? [:]
+        let items = Self.parseQuestions(request)
+        guard !items.isEmpty else {
+            recordUnknown("user-questions/request", raw: frame, note: "questions 解析出来是空的")
+            return
+        }
+        let wait = request["wait"] as? [String: Any]
+        let item = UserQuestion(id: eventId,
+                                clientId: clientId,
+                                items: items,
+                                timed: (wait?["timed"] as? Bool) == true,
+                                arrivedAt: Date())
+        onMain { [weak self] in
+            guard let self else { return }
+            self.userQuestion = item
+            self.userQuestionNotice = nil
+        }
+        armQuestionTimeout(item)
+    }
+
+    private func armQuestionTimeout(_ item: UserQuestion) {
+        questionTimer?.cancel()
+        questionTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.questionTimeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.expireUserQuestion(item)
+        }
+    }
+
+    /// 到点没人答：送 `rejected`（不是憋着）。
+    /// `ASK_TIMED_OUT` 是 host 认的码 —— `askTimed` 把它映射成
+    /// `{pending:true, callId}`，工具那边是「等超时」而不是「出错」
+    private func expireUserQuestion(_ item: UserQuestion) async {
+        guard userQuestion?.id == item.id else { return }
+        onMain { [weak self] in
+            guard let self else { return }
+            if self.userQuestion?.id == item.id { self.userQuestion = nil }
+            self.userQuestionNotice = "等太久没回答，已经按「撤回」送回去了"
+        }
+        await sendQuestionOutcome(
+            clientId: item.clientId,
+            eventId: item.id,
+            outcome: ["kind": "rejected",
+                      "error": ["name": "TimeoutError",
+                                "message": "ask_user_question timed out before the user answered",
+                                "code": "ASK_TIMED_OUT"]],
+            failureNote: "撤回没送回去"
+        )
+    }
+
+    /// 一条答案。`selected` 是选项 **label 原文**，跳过的题给空数组
+    struct Answer {
+        let id: String
+        let selected: [String]
+        let custom: String?
+    }
+
+    /// 用户答完了，一次把整批送回去。
+    /// host 那边（`dsh-user-questions/src/index.ts` 的 `answer()`）要求
+    /// **每题恰好出现一次**，所以这里按引擎给的题序逐题组装，不丢题
+    func answerUserQuestions(_ answers: [Answer]) {
+        guard let item = userQuestion else { return }
+        questionTimer?.cancel()
+        questionTimer = nil
+        onMain { [weak self] in
+            self?.userQuestion = nil
+            self?.userQuestionNotice = nil
+        }
+        var list: [[String: Any]] = []
+        for a in answers {
+            var one: [String: Any] = ["id": a.id, "selected": a.selected]
+            if let c = a.custom, !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                one["custom"] = c
+            }
+            list.append(one)
+        }
+        Task {
+            await sendQuestionOutcome(
+                clientId: item.clientId,
+                eventId: item.id,
+                outcome: ["kind": "result", "value": ["answers": list]],
+                failureNote: "答案没送回去"
+            )
+        }
+    }
+
+    /// 用户主动不要了（卡片上的「撤回」）。
+    /// 对 timed 的问题这是正常收场；对阻塞式的问题会变成一次工具错误 ——
+    /// 但总比让引擎一直等下去强
+    func dismissUserQuestion() {
+        guard let item = userQuestion else { return }
+        questionTimer?.cancel()
+        questionTimer = nil
+        onMain { [weak self] in
+            self?.userQuestion = nil
+            self?.userQuestionNotice = "这次提问已经撤回了"
+        }
+        Task {
+            await sendQuestionOutcome(
+                clientId: item.clientId,
+                eventId: item.id,
+                outcome: ["kind": "rejected",
+                          "error": ["name": "UserCancelled",
+                                    "message": "the user dismissed the question",
+                                    "code": "ASK_TIMED_OUT"]],
+                failureNote: "撤回没送回去"
+            )
+        }
+    }
+
+    /// `outcome` 的结构被 host 用 `exactKeys` 卡得很死：
+    /// 顶层只认 `clientId` / `eventId` / `outcome`，
+    /// `result` 只认 `kind`（+ 可选 `value`），`rejected` 只认 `kind` + `error`。
+    /// 多一个字段整条就被拒（实测过反例，见本轮清单）
+    private func sendQuestionOutcome(clientId: String,
+                                     eventId: String,
+                                     outcome: [String: Any],
+                                     failureNote: String) async {
+        guard let t = target else {
+            onMain { [weak self] in self?.userQuestionNotice = "引擎已经不在了，这次没送回去" }
+            return
+        }
+        do {
+            _ = try await rpc("$events/result", args: [
+                "clientId": clientId,
+                "eventId": eventId,
+                "outcome": outcome
+            ], base: t.base)
+        } catch {
+            let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+            onMain { [weak self] in self?.userQuestionNotice = "\(failureNote)：\(msg)" }
+        }
+    }
+
     // MARK: - 连接 / 重连
 
     /// 引擎起来之后把通道接上：socket + `$events` 流。
@@ -963,11 +1238,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         reconnectTask = nil
         approvalTimer?.cancel()
         approvalTimer = nil
+        questionTimer?.cancel()
+        questionTimer = nil
         idlePump?.cancel()
         idlePump = nil
         onMain { [weak self] in
             self?.approval = nil
             self?.approvalNotice = nil
+            self?.userQuestion = nil
         }
         setConnection(.offline)
         Task { await closeSocket() }
