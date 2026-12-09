@@ -92,7 +92,9 @@ struct ChatView: View {
         }
         return store.faceMode
             ? Screen.top + CGFloat(store.role.faceSize) + 24
-            : Screen.top + 56
+            // 全身形态她浮在消息上面，消息得从她腰附近开始 ——
+            // 从最顶上起手的话，第一屏的字全埋在她头肩后面
+            : Screen.top + stageH * 0.42
     }
 
     /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
@@ -218,15 +220,11 @@ struct ChatView: View {
             AppBackground()
                 .zIndex(0)
 
-            // 她的层序跟着形态走：
-            //   全身形态 —— 她是铺满整屏的背景板，字必须压在她前面，
-            //               不然整段整段被她的头发和裙子吃掉（截图里就是这样）
-            //   圆脸形态 —— 她是右上那颗小圆，本来就该浮在内容上面
-            //
-            // 用 zIndex 而不是把视图挪进挪出：换分支 SwiftUI 会把 Live2DView
-            // 销毁重建，WebView 一重载模型就白闪一下
+            // 她浮在消息**上面**，靠下半身那道淡出把字让出来。
+            // 反过来（消息压她）看着更糟：白气泡像刀一样把她从腰上切断，
+            // 一条长回复就能把她整个下半身吃掉。截图里就是这样
             characterLayer
-                .zIndex(store.faceMode ? 2 : 0)
+                .zIndex(2)
 
             messageLayer
                 .zIndex(1)
@@ -343,12 +341,15 @@ struct ChatView: View {
                     if isFace {
                         Color.black
                     } else {
+                        // 全身形态的身体占了大半屏，她要是实心站在上面，字就被整段盖掉。
+                        // 淡出点往上提：腰以上保持清楚（那是她的脸和上半身），
+                        // 腰以下很快透明，消息从她身后流过去
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0),
-                                .init(color: .black.opacity(0.96), location: 0.38),
-                                .init(color: .black.opacity(0.55), location: 0.66),
-                                .init(color: .clear, location: 0.98)
+                                .init(color: .black.opacity(0.94), location: 0.30),
+                                .init(color: .black.opacity(0.42), location: 0.52),
+                                .init(color: .clear, location: 0.74)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
