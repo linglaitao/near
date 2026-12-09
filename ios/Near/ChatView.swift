@@ -3385,42 +3385,72 @@ private struct ToolInspector: View {
 
     private var failed: Bool { line.style == .failed }
 
+    /// 路径太长就把容器前缀缩成 `~`（参考图里就是这么写的），
+    /// 别把中间那几十层 UUID 全铺出来
+    private func abbreviate(_ path: String) -> String {
+        if let r = path.range(of: "/Documents/") {
+            return "~" + path[r.lowerBound...]
+        }
+        return path
+    }
+
+    @ViewBuilder
+    private func section(title: String, text: String, danger: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(.caption2, weight: .medium))
+                .foregroundStyle(danger ? Palette.failSoft : Palette.dimFaint)
+
+            Text(text)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(danger ? Palette.failSoft : Palette.inkSoft)
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(danger ? Palette.failSoft.opacity(0.07) : Palette.wash)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // 工作目录：跟别家一样摆在最上面，先说"这条命令在哪儿跑的"
+                VStack(alignment: .leading, spacing: 14) {
+                    // ① 工作目录：先说"这条命令在哪儿跑的"
                     if !cwd.isEmpty {
                         HStack(spacing: 6) {
                             Image(systemName: "folder")
                                 .font(.system(size: 11))
-                                .foregroundStyle(Palette.dimFaint)
-                            Text(cwd)
+                            Text(abbreviate(cwd))
                                 .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Palette.dimFaint)
                                 .lineLimit(2)
                         }
+                        .foregroundStyle(Palette.dimFaint)
                     }
 
-                    // 原文：命令 + 输出都在 `detail` 里，等宽、能选、能滚
-                    Text(line.detail.isEmpty ? "（这条没留下原文）" : line.detail)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Palette.inkSoft)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(Palette.wash)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    // ② 跑的是什么
+                    if !line.command.isEmpty {
+                        section(title: "命令", text: "$ " + line.command, danger: false)
+                    }
 
-                    if failed {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                            Text("这条失败了")
-                                .font(.system(.caption, weight: .medium))
-                        }
-                        .foregroundStyle(Palette.failSoft)
+                    // ③ 回了什么。失败单独一块、换颜色 ——
+                    // 跟参考里「Error: …」那块一个意思：别让错误藏在输出末尾
+                    if !line.result.isEmpty {
+                        section(title: failed ? "错误" : "结果",
+                                text: line.result,
+                                danger: failed)
+                    }
+
+                    // 老路径兜底：两个新字段都空、只有 detail 的时候
+                    if line.command.isEmpty, line.result.isEmpty, !line.detail.isEmpty {
+                        section(title: "原文", text: line.detail, danger: failed)
+                    }
+
+                    if line.command.isEmpty, line.result.isEmpty, line.detail.isEmpty {
+                        Text("这条没留下原文")
+                            .font(.system(.footnote))
+                            .foregroundStyle(Palette.dimFaint)
                     }
                 }
                 .padding(18)

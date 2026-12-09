@@ -179,9 +179,12 @@ struct ToolLine: Identifiable, Equatable {
     /// 一行摘要（折叠时只看这个）
     var text: String
     var style: Style
-    /// **完整原文**：跑的那条命令 + 引擎回来的输出。
-    /// 摘要里命令是被截断的（「跑命令 pwd && echo "--" && ls -la | head…」），
-    /// 主人要看它到底干了什么、回了什么，只能摊开这个
+    /// **跑的是什么**：从 `arguments` 里挑出来的命令原文
+    var command: String = ""
+    /// **回了什么**：引擎给的结果或错误。跟命令分开存 ——
+    /// 拼在一起的话，主人看不出哪句是它跑的、哪句是它回的
+    var result: String = ""
+    /// 兼容老路径：两样都没有时兜底显示这个
     var detail: String = ""
 }
 

@@ -458,13 +458,13 @@ final class EngineEventReducer {
             // 同一个 callId 又来了（参数在分片里补全 / 重试）：原地刷新文字，
             // 状态不动（还在跑就还是 running）
             line.text = label
-            if !arguments.isEmpty { line.detail = Self.prettyArguments(arguments) }
+            if !arguments.isEmpty { line.command = Self.prettyArguments(arguments) }
             items[idx] = .tool(line)
             return line
         }
         let line = ToolLine(text: label,
                             style: .running,
-                            detail: Self.prettyArguments(arguments))
+                            command: Self.prettyArguments(arguments))
         toolAt[callId] = items.count
         items.append(.tool(line))
         return line
@@ -515,8 +515,7 @@ final class EngineEventReducer {
         line.style = failed ? .failed : .done
         if let reason = reason { line.text = line.text + " · " + reason }
 
-        // 输出原文也留着：折叠时看不见，摊开时要能给主人「它到底回了什么」。
-        // content 里除了 text 还可能是图片之类的 part，那些先跳过
+        // 回了什么，单独存：命令和结果在面板上要分两块，不能糊成一段
         let parts = message["content"] as? [[String: Any]] ?? []
         let output = parts.compactMap { part -> String? in
             guard (part["type"] as? String) == "text" else { return nil }
@@ -524,10 +523,10 @@ final class EngineEventReducer {
             return s.isEmpty ? nil : s
         }.joined(separator: "\n")
         if !output.isEmpty {
-            line.detail = line.detail.isEmpty ? output : line.detail + "\n\n" + output
+            line.result = line.result.isEmpty ? output : line.result + "\n" + output
         }
-        if failed, let reason = reason, !output.contains(reason) {
-            line.detail = line.detail.isEmpty ? reason : line.detail + "\n\n" + reason
+        if let reason = reason, !line.result.contains(reason) {
+            line.result = line.result.isEmpty ? reason : line.result + "\n" + reason
         }
 
         items[idx] = .tool(line)
