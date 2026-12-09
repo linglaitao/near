@@ -49,17 +49,31 @@ final class MapBridge: ObservableObject {
     }
 
     /// 推一条弧。`map.html` 的 `__event` 认 `{ tag, kind, from, to:{ip} }`，
-    /// 端点坐标由页面自己 lookup，查不到就不画（它不会编一个位置出来）
-    func arc(stage: AttackStage, target: String, tag: String, detail: String?) {
+    /// 端点坐标由页面自己 lookup，查不到就不画（它不会编一个位置出来）。
+    ///
+    /// `job` 是**同一条线的身份证**：同一条 job 的第二个阶段不会新开一条弧，
+    /// 而是在原来那条上追加颜色 —— 这样走完一次就是一条彩虹，不是一地碎线
+    func arc(stage: AttackStage, target: String, tag: String, detail: String?, job: String) {
         guard !target.isEmpty else { return }
         var payload: [String: Any] = [
             "kind": MapBridge.kind(for: stage),
             "tag": tag.isEmpty ? stage.label : tag,
             "to": ["ip": target]
         ]
+        if !job.isEmpty { payload["job"] = job }
         if let detail, !detail.isEmpty { payload["label"] = detail }
         guard JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        call("window.__event && window.__event(\(json))")
+    }
+
+    /// 收线：这条 job 的弧压暗、几秒后退场。
+    /// 不这么做的话，跑完一轮所有线都僵在球上，看着像卡死
+    func closeJob(_ job: String) {
+        guard !job.isEmpty else { return }
+        let payload: [String: Any] = ["close": job]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         call("window.__event && window.__event(\(json))")
     }

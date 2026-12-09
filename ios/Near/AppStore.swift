@@ -472,12 +472,16 @@ final class AppStore: ObservableObject {
         reducer.attackStream.onEvent = { [weak self] ev in
             Task { @MainActor in
                 self?.captions.apply(ev)
-                // 只有带 stage 的才算"推进了一步"，`think` / `tool_start` 不画线
+                // 带 stage 的推一步线；job_end 让这条线退场。
+                // 没有 stage 的（think / tool_start / warn）不碰地图
                 if let stage = ev.stage, let target = ev.target, !target.isEmpty {
                     MapBridge.shared?.arc(stage: stage,
                                           target: target,
                                           tag: ev.tool ?? "",
-                                          detail: ev.detail)
+                                          detail: ev.detail,
+                                          job: ev.job ?? "")
+                } else if ev.t == "job_end" {
+                    MapBridge.shared?.closeJob(ev.job ?? "")
                 }
             }
         }
