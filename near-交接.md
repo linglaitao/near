@@ -1,90 +1,92 @@
 # near 交接卡
 
-> 最近一次更新：`158915f` 这一轮。下次开工先看「现在在哪」和「下一步」两节。
+> 写给下一个接手的人（也是写给三天后的我）。先读这一页，再动手。
 
 ---
 
 ## 现在在哪
 
-**本机引擎跑通了。** 三道门全过，设置 → 引擎显示绿色「跑着」，`Node 24.22.1`，
-接口 `http://127.0.0.1:<port>`（端口每次随机）。
+**能用的**：本机引擎能起来、能聊、工具调用有卡片、图片真发得出去、markdown 表格真渲染、会话列表读引擎。
 
-三道门依次是（`host_core.cpp` 的 `Host::Start`，顺序检查，一次只报一条）：
+**代价**：工具那一半是废的（bash/glob/grep 全是虚拟桩），因为 iOS 分支没有真 Linux。
 
-1. `Relocation requires the fixed iOS guest layout`
-   → guest 必须是 `guest/root/{.dsh,.agents,workspace}`，HOME 以 `/root` 结尾，DSH_HOME 正好 `$HOME/.dsh`
-2. `Linux data must not be redirected by symlinks`
-   → linux 目录的 realpath 必须等于字面值（iOS 沙盒 `/var` → `/private/var`，要用 POSIX `realpath`）
-3. `Linux data must be separate from the runtime and host workspace`
-   → linux 目录要和 `runtime_root`、`guest_root` **互不包含**（互相 hasPrefix 都不行）
+---
 
-外加一条容易漏的：`$HOME/.agents` 必须存在（和 `.dsh`、`workspace` 一起查四条 layout 路径）；
-`env` 里**不能**传 `HOME` / `TMPDIR` / `DSH_HOME` / `DSH_AGENTS_HOME` —— 它们在 `ProtectedEnv()` 里，
-传进去直接抛 `ERR_OHOS_HOST_ENV`，这四样宿主自己按 `guest_root` 和 `cache_dir` 算。
+## 架构：两个主人，别搞混
 
-当前布局（`NearEngine.swift`）：
+这是最近才定下来的，**最容易重蹈覆辙的一条**：
+
+> **引擎相关的值不许有本地副本；App 偏好不许发往引擎。**
+
+| 归属 | 内容 | 存哪 | 谁说了算 |
+|---|---|---|---|
+| **引擎** | model / thinking / accessMode / 插件 / 记忆 / 权限 | 引擎 | 引擎（订阅回读） |
+| **App** | Live2D 模型、大小、透明度、位置、角色、主题、触感、语言 | 本地 UserDefaults | 本地（立即生效） |
+
+**判据一句话**：这个值，换个手机、换个引擎，它还该在吗？
+- 该在（模型、字号、角色）→ **本地**
+- 不该在（当前用哪个模型、权限开没开）→ **引擎**
+
+设置页要物理隔开：「引擎」组和「外观 / 角色」组用不同 section header。
+每个设置项在代码里标 `SettingSource`（`.engine` / `.local`），防止半年后自己把本地偏好接进引擎接口。
+
+**Live2D 表情**是特例：可以由引擎事件驱动（`tool.call.started` → 切"思考"表情），但**表情选择本身是本地状态**，不能写进 session。
+
+---
+
+## 已经打通的链路
+
+| 功能 | 怎么走的 | 关键位置 |
+|---|---|---|
+| 对话 | Typert RPC：`POST /api/session/prompt` + WebSocket `/api/remote.mux` | `EngineChatService.swift` |
+| 认证 | `GET /connect?token=…&interactions=answer` → 302 + HttpOnly cookie | 同上 |
+| 工具卡片 | `tool/call`（running）/ `tool/result`（done/failed），同 callId 认领替换 | `EngineChatService.onTool` → `AppStore` |
+| 图片 | `session/prompt` 的 `content` 里 `{"type":"image","mediaType","data":base64}`；mediaType 必须按魔数判断，不符会被 `IMAGE_TYPE_MISMATCH` 拒 | `EngineImage.from(data:name:)` |
+| 会话列表 | `POST /api/session/list`，标题在 `projections.values.title`（没标题时**键不存在**） | `EngineState.swift` |
+| 表格 | 按行切块，表格行单独渲染（3 列内格子、4 列以上退化成一行一条） | `ChatView.RichText` |
+
+**引擎那侧的关键参数**（`NearEngine.swift`）：
 
 ```
-support/runtime/tree/      ← runtime_root（RuntimeInstaller 解包到 tree/）
-support/linux/             ← linux，跟 guest 平级，互不包含
-support/cache/             ← 宿主自己会拆 ohos-process 和 node-compile-cache
-support/guest/root/        ← guest_root 下面这四样必须真实存在
-support/guest/root/.dsh/
-support/guest/root/.agents/
-support/guest/root/workspace/
+support/runtime/tree/         runtime_root（RuntimeInstaller 解包到 tree/）
+support/linux/                linux，必须和 runtime、guest 互不包含
+support/guest/root/           guest_root
+support/guest/root/{.dsh,.agents,workspace}   这四条必须真实存在
+env 只传 TZ + DEEPSEEK_API_KEY
+  HOME/TMPDIR/DSH_HOME/DSH_AGENTS_HOME 在 ProtectedEnv 里，传进去直接抛错
 ```
 
 ---
 
-## 这轮改了什么（`158915f`）
+## 没做的（按优先级）
 
-| 文件 | 改动 |
-|---|---|
-| `EngineWebView.swift` | **整个重写**。token 拼进 URL query（`dsh web` 认这个，它回 303 + `dsh-auth-*` HttpOnly cookie，之后全靠 cookie）；左上角返回玻璃圆；顶部细进度条；失败卡片 + 重试；`window.open`/`target=_blank` 在当前层打开 |
-| `ChatView.swift` | 跟手改走 `simultaneousGesture`；`bridge.web` 每次 `updateUIView` 重钉；toast 圆脸形态下落圆下面；消息区底部让出 `composerGap`；ScrollView 淡出从 78% 推到 95% |
-| `Live2DView.swift` | 补圆角改成按「尺寸/形态变没变」触发 + 代数作废旧排程 |
-| `Models.swift` | `offsetY` 拆成 `offsetYBig`/`offsetYSmall`；`CharacterSettings` 手写 `CodingKeys` + `init(from:)` 逐字段兜底 |
-| `AppStore.swift` | `showCharacter` 开关（独立 UserDefaults key）；`role` 落盘防抖 300ms |
-| `CharacterSettingsPage.swift` | 「显示角色」开关行；推配置防抖 120ms；删掉假的「记住上次」 |
-| `RootView.swift` | `onChange(of: tab)` 里改 tab 改成下一轮再改 |
-
----
-
-## 下一步（重要）
-
-**主人要的是：原生聊天页真的跟引擎说话。网页端只用来显示那些插件设置。**
-
-现状：`ChatService` 是标准 OpenAI `/chat/completions` 客户端，引擎对外是 **Typert RPC**
-（`/api` + InvocationDescriptor + codec + SSE），两边对不上。
-
-已经确认的事实：
-
-- 引擎跑的是 `dsh web`，**没有** OpenAI 兼容端点
-- `dsh-acp` / `dsh-acp-app` 存在，但 ACP 走 **stdio**，而 `host_core.cpp` 里 `web` 是硬编码的，
-  iOS 上起不了第二个 profile
-- 认证 = URL 带 token 换 cookie（已验证），之后带 cookie 访问
-- `GET /api` 是 404，真实 RPC 路径藏在打包后的前端里，`index.html` 一次 preload 五十多个插件模块
-- 前端金矿：`dsh-api-gateway/lib/client.browser.js`(84KB)、`dsh-client-connection`、
-  `dsh-api-session-controller/lib/types/*`（`session/prompt` 在这）
-
-两条候选路线：
-- **稳的**：App 里藏一个不可见的 WKWebView 加载引擎页面，在**页面上下文里**发 fetch ——
-  cookie、Origin fence 全自动带，省掉整个传输层
-- **干净的**：Swift 里写最小 RPC 客户端，复刻 descriptor + codec + SSE
+1. **设置项归属改造** —— model / thinking / accessMode 三个开关现在还是**本地状态**，点了没往引擎发，是"死开关"。要做成：读引擎 → 显示 → 改的时候发命令 → 回读
+2. **审批弹窗** —— 引擎遇到确认就永久卡住，体验上像死机。必须做
+3. **未知事件不丢** —— `EngineChatService` 里 `default: continue` 把不认识的事件扔了，调试时完全看不到缺口
+4. **连接态** —— 没有 `connected / reconnecting / offline`，断线了 UI 还一副能用的样子
+5. **会话历史** —— 点列表只钉了 `store.sessionId`，看不到历史消息（要 `session/observeEvent` 订阅 + `session/events` 分页）
+6. **列表不自动刷新** —— 没订阅，只在进页面时拉一次
+7. **模型清单** —— `refreshModels()` 是空壳，endpoint 未确认
+8. **置顶失效** —— 本地 `SessionStore` 按本地 sid 存，跟引擎 `sessionId` 对不上
+9. **guest（真 Linux）** —— `runtime/ios/guest/` 有 29 个文件，但缺 rootfs 和 App 里的安装入口。装上 bash/glob/grep 才真能用
+10. **本地装插件** —— `dsh plugin` 转发 pnpm，iOS 上 fork 不了子进程
 
 ---
 
-## 踩过的坑（省点时间）
+## 踩过的坑（省时间）
 
 | 坑 | 教训 |
 |---|---|
-| `Text(...)` 链上 `.foregroundStyle` 后面还挂着 `.tracking`/`.lineSpacing` | 这两个只有 `Text` 有，逼得 `foregroundStyle` 只能选 iOS 17 那个重载 → 必挂。修饰符顺序要让它落到链尾 |
-| `CodingKeys` 里留一个只给解码用的 `case` | 会要求能对上一条**存储属性**，计算属性不行，`Encodable` 合成直接被拒 |
-| `WKOpenPanelParameters` / `runOpenPanelWith` | **iOS 18.4 才有**。部署 16.0 写了就挂。iOS 上 `<input type=file>` 本来就走系统默认面板 |
-| `tools/swift-balance.js` | 开头是 `process.argv.slice(2)`，**不传参数等于空跑**，一直 exit 0。必须 `@files` 传进去 |
-| `1.0` 的判断 | 没有设备就别说「应该没问题」。分开写「验过的」和「从代码推的」 |
-| 构建 | 修完 bug 不验就打包等于空转。**打完包必须核对 build 记录里的 commit hash** |
-| `dsh web` 的 token | 在 URL 上，不在请求头。头部那份是给个别路由兜底的 |
+| **改 UTF-8 中文源码用 PowerShell 文本替换** | 5.1 默认按 GBK 读，中文变乱码、换行被吃。已经栽两次（`AppStore.swift`、`EngineChatService.swift`），只能回滚。**一律用 edit 工具** |
+| `Text(...)` 链上 `.foregroundStyle` 后接 `.tracking`/`.lineSpacing` | 这两个只有 `Text` 有，会把 `foregroundStyle` 逼到 iOS 17 重载 → 编译失败 |
+| `CodingKeys` 留只给解码用的 `case` | 要求能对上存储属性，计算属性不行，`Encodable` 合成直接被拒 |
+| `WKOpenPanelParameters` / `runOpenPanelWith` | **iOS 18.4 才有**，部署 16.0 写了就挂。iOS 上 `<input type=file>` 本来就走系统默认 |
+| WebSocket 发 binary | 引擎 `close(1003, "text messages required")`，必须 `.string` |
+| `core.getParameterIndex(不存在的名字)` | **不返回 -1**，会临时分配一个恒 0 的影子槽，写进去不报错也不生效 |
+| `getParameterValueById` 传索引 | 只认参数名，传索引每次返回 0 —— 我拿假数据改了三轮跟手 |
+| `beforeModelUpdate` 事件 | 真机 WKWebView 上可能不发；补写参数不能只挂这一条 |
+| `tools/swift-balance.js` | 开头是 `process.argv.slice(2)`，**不传参数等于空跑**，一直 exit 0 |
+| 多分身同仓库 | 各自只 `git add` 自己的文件，绝不 `git add -A` |
 
 ---
 
@@ -98,10 +100,13 @@ python    C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependenc
 token     ...\default-workspace\.codemagic.token
 buildId   ...\default-workspace\.codemagic.buildid
 盯梢      powershell -File tools\finish-build.ps1 -BuildId <id> -MaxMinutes 90
-构建      POST https://api.codemagic.io/builds  {"appId":"6b16e85ee2ebdad8c2ae2bfb","workflowId":"ios-unsigned","branch":"main"}
+构建      POST https://api.codemagic.io/builds
+          {"appId":"6b16e85ee2ebdad8c2ae2bfb","workflowId":"ios-unsigned","branch":"main"}
           走代理 -x http://127.0.0.1:7897
-dsh 源码  ...\default-workspace\_dshgo-full\dsh-Go-main
-引擎解包  ...\default-workspace\_dshrun\files（本机跑引擎用 _dshprobe 那套临时 HOME）
+调试网页  https://raw.githack.com/linglaitao/near/<commit>/ios/Resources/web/live2d.html?c=big&debug=1
+          （本地也可：near-repo/ios/Resources/web 下起 http.server 8899）
+探针      tools/param-probe.js（读参数值）、tools/gaze-probe.js（截图对比）
 ```
 
-**规矩：不许擅自打包。** 打完要把 commit hash 和 ipa 一起报。
+**规矩：不许擅自打包。** 打完必须核对 build 记录里的 commit hash 和 ipa 一起报。
+**每次改完往 `更新清单.md` 追加一条**（最新在最上面，标 commit 短 hash + 是否打包）。
