@@ -345,6 +345,19 @@
   // 按名字查一遍表；60fps 下就是一千多次字符串查找，模型里没有的参数还走异常路径。
   // 加载完一次性换成句柄，缺的置 null 后面直接跳过
   var HANDLES = {};
+  // 钩子状态。跟手坏掉时先看这三个数：mode（哪条钩子挂上了）、poseCalls（tickPose 真的在跑吗）、
+  // err（里面抛的异常 —— 以前被 catch 吞得一点痕迹都没有，只能靠猜）
+  var HOOK = { mode: null, poseCalls: 0, tickCalls: 0, err: null, writeFails: 0, last: null, errCount: 0 };
+  function hookErr(where, e) {
+    var msg = where + ": " + ((e && (e.stack || e.message)) || e);
+    HOOK.err = msg;
+    // 只念前三次：一帧抛一次的话，控制台会被刷成瀑布，反而看不见别的
+    if (HOOK.errCount++ < 3) { try { console.warn("[live2d] " + msg); } catch (x) {} }
+  }
+  // 探针要读的这几条：写完之后是什么、画到屏幕上是什么
+  var PROBE_NAMES = ["ParamAngleX", "ParamAngleY", "ParamAngleZ",
+    "AngleX", "AngleY", "PositionX", "PositionZ",
+    "ParamEyeBallX", "ParamBodyAngleX"];
 
   function cacheHandles() {
     // 名字表放在函数里，别放外面：这个函数在加载阶段就被调，
@@ -367,13 +380,19 @@
     // 嘴型参数名不固定（可能是 ParamMouthOpenY，也可能叫 ParamA），
     // 从 LipSync 组里读，读到的也一起换句柄
     (lipIds || []).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+    var count = 0;
+    try { count = core.getParameterCount(); } catch (e) { count = 0; }
     for (var i = 0; i < names.length; i++) {
       var n = names[i];
       var h = null;
       try {
         if (core && typeof core.getParameterIndex === "function") {
           var idx = core.getParameterIndex(n);
-          h = (typeof idx === "number" && idx >= 0) ? idx : null;
+          // CubismModel 对**模型里没有的参数名**不返回 -1，而是临时分配一个「影子槽」
+          // （_notExistParameterId），影子槽的值恒 0、写进去不报错、也不影响画面。
+          // 拿影子槽当句柄用，表现就是「参数好像写了、模型一点不动」。
+          // 所以只认真实索引：必须落在 parameters.count 之内
+          h = (typeof idx === "number" && idx >= 0 && (!count || idx < count)) ? idx : null;
         }
       } catch (e) { h = null; }
       HANDLES[n] = h;
@@ -383,15 +402,15 @@
   function setP(id, v) {
     var h = HANDLES[id];
     if (h === null || h === undefined) return;
-    // 按**索引**写，而且要用专门的 byIndex API。
-    // f234ecd 那次写成 setParameterValueById(index, v) —— 方法名里带 ById，
-    // 实际要的是 id handle，传 index 进去不抛异常、静默落到别处，
-    // 于是一路「写进去、读回来对、模型就是不转」。
-    // 也试过直接传参数名，Core 那层同样不认，所以走 byIndex 这一条
+    // 按**索引**写，用专门的 byIndex 接口。
+    // f234ecd 那次写成 setParameterValueById(index, v)：方法名里带 ById，要的是**参数名**，
+    // 传索引进去不抛异常、静默落到影子槽，于是一路「写进去、读回来对、模型就是不转」。
+    // 兜底那条也必须传名字（id），不能传句柄
     if (typeof core.setParameterValueByIndex === "function") {
       try { core.setParameterValueByIndex(h, v); return; } catch (e) {}
     }
-    try { core.setParameterValueById(h, v); } catch (e) {}
+    try { core.setParameterValueById(id, v); }
+    catch (e) { HOOK.writeFails++; }
   }
 
   var pose = { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 };
@@ -552,12 +571,15 @@
     var lastZ = 0;
     /// 物理跑完之后要补写的那批参数（物理把它们当输出覆盖了）
     var physEcho = null;
+    /// 帧序号：tick() 靠它保证一帧只补写一次
+    var frameSeq = 0, tickedFrame = -1;
 
     // 参数这一层必须写在物理之前。
     // 引擎一帧的顺序是：动作 → 存参数 → 表情 → 眨眼 → 物理 → Pose → beforeModelUpdate
     // 写在 beforeModelUpdate 里的值进不了物理，头发、裙子、身体都不跟着动——
     // 看着就是「只有头在晃」。所以要包住 physics.evaluate，在它里面先叠完再算物理
     function tickPose() {
+      HOOK.poseCalls++;
       if (!model || !core) return;
       var now = performance.now();
       var t = now / 1000;
@@ -692,6 +714,12 @@
 
     // 位置、隐藏部件、随机小动作——不碰参数，放物理之后没关系
     function tick() {
+      // 一帧只跑一次。物理之后的补写（跟手能不能动全靠它）不能只挂在
+      // beforeModelUpdate 上 —— 那个事件要是不发，参数就白写了，而且外面一点看不出来。
+      // 现在物理包装里调一次，beforeModelUpdate 再喊一次也会被这里挡掉
+      if (tickedFrame === frameSeq) return;
+      tickedFrame = frameSeq;
+      HOOK.tickCalls++;
       if (!model || !core) return;
       var now = performance.now();
 
@@ -735,69 +763,98 @@
           } catch (e) {}
         }
       }
-    }
 
-    // 钩子：物理之前叠参数，物理之后收位置
+      // 存一份「这一帧真正画出去的值」。帧与帧之间引擎会把参数恢复成保存值，
+      // 外面 probe 在帧间隙读模型，读到的常常是 0 —— 看着像没写进去，其实是读早了
+      var snap = HOOK.last || (HOOK.last = {});
+      for (var pi = 0; pi < PROBE_NAMES.length; pi++) {
+        var pn = PROBE_NAMES[pi], ph2 = HANDLES[pn];
+        if (ph2 === null || ph2 === undefined) { snap[pn] = null; continue; }
+        try { snap[pn] = Math.round(core.getParameterValueByIndex(ph2) * 100) / 100; }
+        catch (e) { snap[pn] = "err"; }
+      }
+      HOOK.last = snap;
+    }
+    // 钩子：物理之前叠参数，物理之后补写被物理覆盖的头部参数 + 收位置
     var wired = false;
     try {
       var im = model.internalModel;
       if (im.physics && typeof im.physics.evaluate === "function") {
         var origEval = im.physics.evaluate.bind(im.physics);
         im.physics.evaluate = function (m, dt) {
-          try { tickPose(); } catch (e) {}
-          return origEval(m, dt);
+          frameSeq++;
+          try { tickPose(); } catch (e) { hookErr("tickPose", e); }
+          var r = origEval(m, dt);
+          // 物理跑完：这类模型把 ParamAngle* / HipAngle* 声明成物理**输出**，
+          // 刚写进去的值被覆盖了。补写必须紧跟在物理后面、渲染之前 ——
+          // 只挂在 beforeModelUpdate 上的话，那个事件一不发，头就不转，而且没有报错
+          try { tick(); } catch (e) { hookErr("tick", e); }
+          return r;
         };
-        im.on("beforeModelUpdate", tick);
         wired = true;
+        HOOK.mode = "physics";
       }
-    } catch (e) {}
+    } catch (e) { hookErr("physics-hook", e); }
 
     // 兜底：拿不到 physics 就退回原来那一条路，参数和位置一起在帧尾补
     if (!wired) {
-      var legacy = function () { try { tickPose(); } catch (e) {} tick(); };
+      var legacy = function () {
+        frameSeq++;
+        try { tickPose(); } catch (e) { hookErr("tickPose", e); }
+        try { tick(); } catch (e) { hookErr("tick", e); }
+      };
       var hooked = false;
-      try { model.internalModel.on("beforeModelUpdate", legacy); hooked = true; } catch (e) {}
-      if (!hooked) app.ticker.add(legacy);
+      try { model.internalModel.on("beforeModelUpdate", legacy); hooked = true; HOOK.mode = "legacy-event"; } catch (e) {}
+      if (!hooked) { app.ticker.add(legacy); HOOK.mode = "legacy-ticker"; }
+    } else {
+      // 幂等，两边都挂上：哪条先跑都行，一帧只补一次
+      try { model.internalModel.on("beforeModelUpdate", tick); } catch (e) {}
     }
 
     // 外面要手动推一帧的时候，两层都得走
-    window.__tick = function () { try { tickPose(); } catch (e) {} tick(); };
+    window.__tick = function () {
+      frameSeq++;
+      try { tickPose(); } catch (e) { hookErr("tickPose", e); }
+      try { tick(); } catch (e) { hookErr("tick", e); }
+    };
     window.__notifyWord = function () { lastWordAt = performance.now(); };
 
     // 调试探针：直接把「画上去的参数值」读出来。
     // 光截图对比不算数 —— 待机动画自己也在动，看着有差异就以为跟手成了，
-    // 其实全是呼吸和眨眼。要比就比这几个数
+    // 其实全是呼吸和眨眼。要比就比这几个数。
+    //
+    // 注意读法：CubismModel 的 by-id 接口只认**参数名**，把索引传进去会被当成
+    // 「一个从没见过的不存在参数」，另建一个恒 0 的影子槽 —— 之前探针读出来一片 0、
+    // 于是把好好的跟手判成「没修好」，就是栽在这儿
     window.__probe = function () {
       var out = {};
-      ["ParamAngleX", "ParamAngleY", "ParamAngleZ",
-       "AngleX", "AngleY", "PositionX", "PositionZ",
-       "ParamEyeBallX", "ParamBodyAngleX"].forEach(function (n) {
-        var h = HANDLES[n];
-        if (h === null || h === undefined) { out[n] = null; return; }
-        try { out[n] = Math.round(core.getParameterValueById(h) * 100) / 100; }
-        catch (e) { out[n] = "err"; }
-      });
-    // 把一个模型认的所有参数名吐出来。参数写了、读回来也对，头就是不转 ——
-    // 那多半是这个模型的头压根不吃这个参数名。
-    // 用 core.parameters.ids（Cubism Core 里就是一张名字表）
-    window.__params = function () {
-      try {
-        var ids = (core.parameters && core.parameters.ids) || [];
-        return Array.prototype.slice.call(ids);
-      } catch (e) { return ["ERR:" + e.message]; }
-    };
-
-    out.gazeTX = Math.round(gazeTX * 100) / 100;
+      if (HOOK.last) {
+        // 优先给「上一帧渲染时用的值」。这是唯一不会被帧间恢复骗到的读数
+        Object.keys(HOOK.last).forEach(function (k) { out[k] = HOOK.last[k]; });
+      } else {
+        PROBE_NAMES.forEach(function (n) {
+          var h = HANDLES[n];
+          if (h === null || h === undefined) { out[n] = null; return; }
+          try { out[n] = Math.round(core.getParameterValueById(n) * 100) / 100; }
+          catch (e) { out[n] = "err"; }
+        });
+      }
+      out.gazeTX = Math.round(gazeTX * 100) / 100;
       out.gazeX = Math.round(gazeX * 100) / 100;
+      // 钩子自检：跟手不对时先看这两项 —— 挂上了哪条、tickPose 到底跑没跑
+      out.hook = HOOK.mode;
+      out.poseCalls = HOOK.poseCalls;
+      if (HOOK.err) out.hookErr = HOOK.err;
       return out;
     };
 
     // 把一个模型认的所有参数名吐出来。参数写了、读回来也对，头就是不转 ——
     // 那多半是这个模型的头压根不吃这个参数名。
-    // core.parameters.ids 在 Cubism Core 里就是一张名字表
+    // 参数名表在 core 底下的 Live2DCubismCore.Model.parameters.ids
     window.__params = function () {
       try {
-        var ids = (core.parameters && core.parameters.ids) || [];
+        var m2 = (typeof core.getModel === "function") ? core.getModel() : null;
+        var ids = (m2 && m2.parameters && m2.parameters.ids) || [];
         return Array.prototype.slice.call(ids);
       } catch (e) { return ["ERR:" + e.message]; }
     };
