@@ -3374,6 +3374,11 @@ private struct ToolInspector: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    /// 长参数默认收起来。`schedule` / `todo_write` 这类工具的参数就是
+    /// 一大坨 JSON，全铺出来主人只会看见满屏括号
+    @State private var showAllCommand = false
+    @State private var showAllResult = false
+
     private var title: String {
         ChatView.humanToolName(Self.toolName(from: line.text))
     }
@@ -3395,13 +3400,28 @@ private struct ToolInspector: View {
     }
 
     @ViewBuilder
-    private func section(title: String, text: String, danger: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(.caption2, weight: .medium))
-                .foregroundStyle(danger ? Palette.failSoft : Palette.dimFaint)
+    private func section(title: String,
+                         text: String,
+                         danger: Bool,
+                         expanded: Binding<Bool>) -> some View {
+        let rows = text.components(separatedBy: "\n")
+        let folded = rows.count > 8 && !expanded.wrappedValue
+        let shown = folded ? rows.prefix(8).joined(separator: "\n") : text
 
-            Text(text)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(.caption2, weight: .medium))
+                    .foregroundStyle(danger ? Palette.failSoft : Palette.dimFaint)
+                if rows.count > 8 {
+                    Text("\(rows.count) 行")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.faint)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Text(shown)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(danger ? Palette.failSoft : Palette.inkSoft)
                 .lineSpacing(3)
@@ -3410,6 +3430,24 @@ private struct ToolInspector: View {
                 .padding(12)
                 .background(danger ? Palette.failSoft.opacity(0.07) : Palette.wash)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            if rows.count > 8 {
+                Button {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        expanded.wrappedValue.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expanded.wrappedValue ? "收起" : "展开全部")
+                        Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(.caption2, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -3431,7 +3469,10 @@ private struct ToolInspector: View {
 
                     // ② 跑的是什么
                     if !line.command.isEmpty {
-                        section(title: "命令", text: "$ " + line.command, danger: false)
+                        section(title: "命令",
+                                text: line.command,
+                                danger: false,
+                                expanded: $showAllCommand)
                     }
 
                     // ③ 回了什么。失败单独一块、换颜色 ——
@@ -3439,12 +3480,16 @@ private struct ToolInspector: View {
                     if !line.result.isEmpty {
                         section(title: failed ? "错误" : "结果",
                                 text: line.result,
-                                danger: failed)
+                                danger: failed,
+                                expanded: $showAllResult)
                     }
 
                     // 老路径兜底：两个新字段都空、只有 detail 的时候
                     if line.command.isEmpty, line.result.isEmpty, !line.detail.isEmpty {
-                        section(title: "原文", text: line.detail, danger: failed)
+                        section(title: "原文",
+                                text: line.detail,
+                                danger: failed,
+                                expanded: $showAllResult)
                     }
 
                     if line.command.isEmpty, line.result.isEmpty, line.detail.isEmpty {
