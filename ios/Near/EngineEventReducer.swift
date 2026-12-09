@@ -453,12 +453,23 @@ final class EngineEventReducer {
         let fedByAttempt = assistantAt[key] != nil
 
         var text = ""
+        var thinking = ""
         for part in content {
             switch part["type"] as? String {
             case "text":
                 let s = part["text"] as? String ?? ""
                 if s.isEmpty { break }
                 text += fedByAttempt ? Self.stripAttackLines(s) : feedAttack(s, key: key)
+            case "reasoning":
+                // **推理内容在这儿，不在 `reasoning-delta` chunk 里。**
+                //
+                // 引擎把思考当成 content 里的**独立 part** 发：
+                //   {"type":"reasoning","text":"Still denied. So bash is blocked…"}
+                // 以前这个 switch 只有 text / tool-call 两个 case，
+                // reasoning 落到 `default: continue` 被直接扔掉 ——
+                // 所以「设了高思考深度却一个字都没有」，而引擎那边其实一直在发。
+                // 这张图里的「没认出来的 part · content/reasoning」就是证据
+                thinking += part["text"] as? String ?? ""
             case "tool-call":
                 let id = part["id"] as? String ?? ""
                 if !id.isEmpty {
@@ -471,15 +482,16 @@ final class EngineEventReducer {
                 continue
             }
         }
-        guard !text.isEmpty else { return nil }
+        guard !text.isEmpty || !thinking.isEmpty else { return nil }
 
         if let idx = assistantAt[key], idx < items.count, case .msg(var old) = items[idx] {
             // 已经由 attempt 拼出来了：两份取更全的那个
             old.text = Self.merge(old.text, text)
+            old.thinking = Self.merge(old.thinking, thinking)
             items[idx] = .msg(old)
             return old
         }
-        let msg = ChatMessage(role: .her, text: text, origin: .history)
+        let msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
         assistantAt[key] = items.count
         items.append(.msg(msg))
         return msg

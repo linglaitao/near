@@ -1601,6 +1601,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         if let s = part["text"] as? String, !s.isEmpty {
                             continuation.yield(.content(s))
                         }
+                    case "reasoning":
+                        // 同 `EngineEventReducer.appendWholeMessage`：
+                        // 思考是 content 里的独立 part，不是 chunk 里的 reasoning-delta。
+                        // 这条分支以前没有，整段推理就落进 default 被当成
+                        // 「没认出来的 part」记一笔然后丢掉
+                        if let s = part["text"] as? String, !s.isEmpty {
+                            continuation.yield(.thinking(s))
+                        }
                     case "tool-call":
                         startTool(callId: part["id"] as? String ?? "",
                                   name: part["name"] as? String ?? "",
