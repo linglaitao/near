@@ -81,6 +81,20 @@ struct ChatView: View {
     private var H: CGFloat { Screen.height }
     private var stageH: CGFloat { H * (store.isEmptySession ? 0.40 : 0.46) }
 
+    /// 消息区顶部让出多少。
+    /// 圆脸形态下那颗小圆是浮在最上层的一枚头像，消息必须从它下面开始，
+    /// 否则第一段字会被脸压掉一半
+    private var topInset: CGFloat {
+        if store.isEmptySession {
+            return store.faceMode
+                ? Screen.top + CGFloat(store.role.faceSize) + 24
+                : stageH * 0.76 + Screen.top * 0.3
+        }
+        return store.faceMode
+            ? Screen.top + CGFloat(store.role.faceSize) + 24
+            : Screen.top + 56
+    }
+
     /// 键盘弹起时输入条浮在键盘上，收起时落在胶囊上方
     private var composerBottom: CGFloat {
         kbHeight > 0
@@ -89,9 +103,12 @@ struct ChatView: View {
     }
 
     var body: some View {
-        // 玻璃容器统一放在 RootView 那一层：底栏在它外面，这里包了也白包
+        // 整页忽略容器安全区，铺满屏幕。
+        // 注意是 .container —— 键盘那一档得留着，不然任何东西都感知不到键盘。
+        // 输入条的位置还是自己算（composerBottom），因为底栏在 TabView 那一层，
+        // 用 safeAreaInset 会把浮动底栏整个盖掉
         pageContent
-            .ignoresSafeArea()
+            .ignoresSafeArea(.container)
         .onAppear {
             let t = GazeTracker.shared
             t.install()
@@ -256,6 +273,9 @@ struct ChatView: View {
             }
 
             topBar
+                .zIndex(10)
+
+            composer
                 .zIndex(10)
 
             Group {
@@ -462,13 +482,14 @@ struct ChatView: View {
                     // LazyVStack 里光给 transition 不一定会动，得挂个值盯着
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
-                    // 顶部那片留白只在「空会话」时给角色让位；有消息了就不该再占半屏。
-                    // 这一条以前是跟着键盘高度突变的（300 多变 8），进了动画事务就成了地震
-                    .padding(.top, store.isEmptySession
-                             ? (store.faceMode ? Screen.top + 190 : stageH * 0.76 + Screen.top * 0.3)
-                             : Screen.top + 56)
-                    // 输入条挂进了 safeAreaInset，底部不用再替它让位 —— 以前这里写着
-                    // 「键盘高 + 62」，跟 composer 自己的 padding 叠着算，等于算了两遍
+                    // 顶部那片留白：
+                    //   空会话 —— 给角色让出大半屏
+                    //   有消息 + 圆脸 —— 那颗小圆浮在顶上，消息必须从它下面开始，
+                    //                 不然第一段字被脸啃掉一半（截图里就是这样）
+                    //   有消息 + 全身 —— 她是背景板，消息从导航栏下面开始就行
+                    .padding(.top, topInset)
+                    // 底部只留一点点。输入条自己悬在更下面（composerBottom），
+                    // 这一块**不许**再跟着键盘高度变 —— 那才是之前那片地震的来源
                     .padding(.bottom, 12)
                 }
             }
@@ -512,12 +533,6 @@ struct ChatView: View {
             }
             .onTapGesture {
                 inputFocused = false
-            }
-            // 输入条交给系统管：safeAreaInset 会跟着键盘一起抬，动画曲线跟键盘同源，
-            // 不用我们自己量高度、自己算 padding、自己猜曲线。
-            // 之前那套手搓的（量 kbHeight → 两处 padding 插值）就是「地震」的来源
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                composer
             }
         }
         .frame(maxHeight: .infinity)
@@ -763,7 +778,9 @@ struct ChatView: View {
                 }
                 .buttonStyle(GlassPressStyle())
 
-                // 会话名就挂在返回旁边，长按能改名、能复制 ID
+                // 会话名就挂在返回旁边，长按能改名、能复制 ID。
+                // 圆脸形态下不显示：那颗圆脸下面已经挂着 NamePill，写的就是同一个名字，
+                // 顶上再摆一个就正好压在角色头上
                 Text(store.sessionName)
                     .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.ink)
@@ -778,6 +795,8 @@ struct ChatView: View {
                     .overlay(
                         Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7)
                     )
+                    .opacity(store.faceMode ? 0 : 1)
+                    .allowsHitTesting(!store.faceMode)
                     .onTapGesture { renameDraft = store.sessionName; showRename = true }
                     .contextMenu {
                         Button {
@@ -848,9 +867,10 @@ struct ChatView: View {
                 .padding(.horizontal, 17)
         }
         .padding(.top, 8)
-        .padding(.bottom, 8)
-        // 不再用 frame(maxHeight:.infinity, alignment:.bottom)：进了 safeAreaInset 之后
-        // 它就是底部那一条，系统会让它跟着键盘走
+        // 输入条自己跟键盘走。只有它动，消息区那边完全不参与键盘动画 ——
+        // 地震是「上千 pt 的 padding 在动画里插值」闹的，不是这个位移
+        .padding(.bottom, composerBottom)
+        .frame(maxHeight: .infinity, alignment: .bottom)
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
