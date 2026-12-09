@@ -1839,7 +1839,12 @@ struct ChatView: View {
             let pics = attachments.filter { $0.isImage }
             let docs = attachments.filter { !$0.isImage }
             store.pendingImages = pics.compactMap { a in
-                guard let d = a.imageData else { return nil }
+                guard let raw = a.imageData else { return nil }
+                // **发之前先压**。手机截图原图动辄三四兆，base64 之后还要再涨三成：
+                //   · 塞进 prompt → 引擎/模型那头直接拒（「服务器发出错误的响应」）
+                //   · 留在消息里 → 一条消息几兆，发几条内存就爆（闪退）
+                // 压到长边 1280、JPEG 0.72，一张截图通常落到两三百 KB，肉眼看不出
+                let d = Self.shrink(raw)
                 return EngineChatService.EngineImage.from(data: d, name: a.name)
             }
             if !docs.isEmpty {
@@ -1852,8 +1857,37 @@ struct ChatView: View {
         store.send()
     }
 
-    private func handleFileResult(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+    /// 发图前把尺寸和体积压下来。
+    ///
+    /// 两头的账都在这一个函数里：
+    ///   · 上游 —— 原图 base64 之后动辄四五兆，`session/prompt` 送过去
+    ///     引擎或模型那边会拒，界面上就是「断了：服务器发出错误的响应」
+    ///   · 本地 —— `ChatMessage.images` 存的是原始字节，一条消息几兆，
+    ///     发几张内存就顶到系统上限，App 被直接杀掉（闪退）
+    ///
+    /// 本来就小的图不动它（免得白白掉画质）
+    private static func shrink(_ data: Data,
+                               maxSide: CGFloat = 1280,
+                               quality: CGFloat = 0.72) -> Data {
+        guard data.count > 400_000 else { return data }
+        guard let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else {
+            return data
+        }
+        let w = img.size.width
+        let h = img.size.height
+        let scale = min(1, maxSide / max(w, h))
+        let target = CGSize(width: (w * scale).rounded(), height: (h * scale).rounded())
+
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 1
+        fmt.opaque = true                     // 截图没有透明通道，opaque 能再省一截
+        let redrawn = UIGraphicsImageRenderer(size: target, format: fmt).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return redrawn.jpegData(compressionQuality: quality) ?? data
+    }
+
+    private func handleFileResult(_ result: Result<[URL], Error>) {        guard case .success(let urls) = result, let url = urls.first else { return }
         // 选进来的是沙盒外的文件，得先申请访问权限
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
