@@ -3337,14 +3337,24 @@ private struct ThinkingInspector: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Palette.dimSoft)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Palette.wash))
+                    }
                 }
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
                         UIPasteboard.general.string = text
                         Haptics.tap()
                     } label: {
-                        Label("复制", systemImage: "doc.on.doc")
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.dimSoft)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Palette.wash))
                     }
                 }
             }
@@ -3419,14 +3429,24 @@ private struct ToolInspector: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Palette.dimSoft)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Palette.wash))
+                    }
                 }
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
                         UIPasteboard.general.string = line.detail
                         Haptics.tap()
                     } label: {
-                        Label("复制", systemImage: "doc.on.doc")
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.dimSoft)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Palette.wash))
                     }
                 }
             }
