@@ -64,8 +64,11 @@ struct ChatView: View {
     @State private var expandBody: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
-    /// 组展开之后，还要能再点开**单独某一条**看完整命令和输出
-    @State private var openToolLines: Set<UUID> = []
+    /// 点开某一条工具：弹一张独立面板看全文。
+    ///
+    /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
+    /// 而且上下文的阅读节奏全断了。独立面板关掉就回去，谁也不打扰谁
+    @State private var inspectTool: ToolLine? = nil
     /// 攻击可视化页面
     @State private var showMap = false
     /// 改会话名
@@ -161,6 +164,11 @@ struct ChatView: View {
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
             }
+        }
+        .sheet(item: $inspectTool) { line in
+            ToolInspector(line: line, cwd: store.currentWorkspace)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSelectText) {
             NavigationStack {
@@ -1179,15 +1187,13 @@ struct ChatView: View {
     private func toolDetailRow(_ line: ToolLine) -> some View {
         let parts = Self.splitToolText(line.text)
         let hasDetail = !line.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let expanded = openToolLines.contains(line.id)
+        let expanded = false
 
         return VStack(alignment: .leading, spacing: 5) {
             Button {
                 guard hasDetail else { return }
                 Haptics.tap()
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    if expanded { openToolLines.remove(line.id) } else { openToolLines.insert(line.id) }
-                }
+                inspectTool = line
             } label: {
                 HStack(spacing: 6) {
                     switch line.style {
@@ -1222,7 +1228,7 @@ struct ChatView: View {
                     Spacer(minLength: 0)
 
                     if hasDetail {
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.right")
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(Palette.faint)
                     }
@@ -1230,23 +1236,6 @@ struct ChatView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            if expanded {
-                // 等宽字、能选、能滚：这是原文，不是摘要，别做任何美化
-                ScrollView(.vertical, showsIndicators: true) {
-                    Text(line.detail)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(Palette.dimSoft)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 220)
-                .padding(9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Palette.wash)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
         }
         .opacity(line.style == .done ? 0.8 : 1)
     }
@@ -3302,6 +3291,88 @@ struct CameraPicker: UIViewControllerRepresentable {
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.dismiss()
+        }
+    }
+}
+
+// MARK: - 单条工具的详情面板
+
+/// 点开某一条工具时弹的面板。
+///
+/// 为什么不内联摊开：命令能几十行，摊在消息流里会把整页挤变形，
+/// 上下文的阅读节奏也全断了。独立面板关掉就回去，谁也不打扰谁。
+private struct ToolInspector: View {
+    let line: ToolLine
+    let cwd: String
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var title: String {
+        ChatView.humanToolName(Self.toolName(from: line.text))
+    }
+
+    /// 摘要那一行是「工具名 · 参数」，取第一段当名字
+    private static func toolName(from text: String) -> String {
+        text.components(separatedBy: " · ").first ?? text
+    }
+
+    private var failed: Bool { line.style == .failed }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // 工作目录：跟别家一样摆在最上面，先说"这条命令在哪儿跑的"
+                    if !cwd.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.dimFaint)
+                            Text(cwd)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Palette.dimFaint)
+                                .lineLimit(2)
+                        }
+                    }
+
+                    // 原文：命令 + 输出都在 `detail` 里，等宽、能选、能滚
+                    Text(line.detail.isEmpty ? "（这条没留下原文）" : line.detail)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Palette.inkSoft)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Palette.wash)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if failed {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                            Text("这条失败了")
+                                .font(.system(.caption, weight: .medium))
+                        }
+                        .foregroundStyle(Palette.failSoft)
+                    }
+                }
+                .padding(18)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        UIPasteboard.general.string = line.detail
+                        Haptics.tap()
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+                }
+            }
         }
     }
 }
