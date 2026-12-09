@@ -6,8 +6,31 @@ import QuartzCore
 /// 跟手这种每帧都要发的，绝不能走 store 的 @Published，不然整个聊天页会重绘到卡死。
 final class Live2DBridge: ObservableObject {
 
+    /// 给 MCP 那层用的全局句柄：AI 要换表情时得找到当前这个实例。
+    ///
+    /// 不是一个 `static var shared` 直接存实例，是因为这个 bridge 会被建**两次**：
+    /// `ChatView` 主界面一次、`CharacterSettingsPage` 的预览一次。单个变量就是
+    /// 「谁后建谁赢」—— 设置页一开就把主界面顶掉，设置页一关那个实例被释放，
+    /// 句柄跟着变 nil 而且**再也回不到主界面那个**，AI 从此指挥不动角色。
+    /// 改成一组弱槽位、取第一个活着的：主界面先注册，天然排在前面。
+    private final class Slot {
+        weak var bridge: Live2DBridge?
+        init(_ b: Live2DBridge) { bridge = b }
+    }
+    private static var slots: [Slot] = []
+
+    /// 当前挂着的 bridge（先注册的先算）
+    static var shared: Live2DBridge? {
+        slots.removeAll { $0.bridge == nil }
+        return slots.first?.bridge
+    }
+
     weak var web: WKWebView?
     private var lastSent: CFTimeInterval = 0
+
+    init() { Live2DBridge.slots.append(Slot(self)) }
+
+    deinit { Live2DBridge.slots.removeAll { $0.bridge == nil } }
 
     /// p 是屏幕坐标（0..width / 0..height），会被换成 0..1000 的归一化值
     func gaze(_ p: CGPoint, in size: CGSize) {
@@ -26,5 +49,16 @@ final class Live2DBridge: ObservableObject {
 
     func send(_ js: String) {
         web?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// 要结果的版本（MCP 那边用）。
+    /// `window.dshNear && dshNear.xxx()` 这种写法在 `dshNear` 不存在时是**静默短路**，
+    /// 不带回调就分不清「演了」和「什么都没发生」—— 而 AI 会拿这句话当真。
+    /// 所以这里把 JS 的返回值（网页侧这几个函数都 `return true/false`）交回调用方；
+    /// 网页还没加载好时 result 是 nil，调用方据此如实报错。
+    func send(_ js: String, done: @escaping (Any?) -> Void) {
+        guard let web = web else { done(nil); return }
+        // WebKit 保证 completion 回到主线程
+        web.evaluateJavaScript(js) { result, _ in done(result) }
     }
 }

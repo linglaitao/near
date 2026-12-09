@@ -348,6 +348,16 @@ struct ChatView: View {
             messageLayer
                 .zIndex(2)
 
+            // 攻击可视化的左下角字幕。没有事件时整块 opacity 0、不吃点击，
+            // 平时聊天完全看不见；有 `@@EV` 流进来才一条一条往上冒。
+            // 层级压在角色(3)之上 —— 字幕要是被她挡掉就没意义了；
+            // 但低于浮动底栏和面板那些 10 以上的
+            AttackCaptionsView(captions: store.captions)
+                .padding(.leading, 16)
+                .padding(.bottom, composerGap + 58)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .zIndex(4)
+
             if store.isEmptySession {
                 emptyHero.zIndex(2)
             }

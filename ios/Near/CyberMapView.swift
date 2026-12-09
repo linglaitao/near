@@ -5,12 +5,63 @@ import WebKit
 
 /// 拿着 WKWebView 的引用，让 SwiftUI 那边能往页面里塞 JS
 final class MapBridge: ObservableObject {
+    /// 同 `Live2DBridge.shared`：MCP 那层要指挥地图时得找到它。
+    /// 地图页只有一个（`CyberMapView` 里那个 `@StateObject`），所以这里不需要
+    /// Live2DBridge 那套「先注册先算」的槽位表，一个强引用就够 ——
+    /// `web` 本身是 weak，不会把 WKWebView 一起吊住
+    static var shared: MapBridge?
+
     weak var web: WKWebView?
+
+    init() { MapBridge.shared = self }
 
     func call(_ js: String) {
         DispatchQueue.main.async { [weak self] in
             self?.web?.evaluateJavaScript(js) { _, _ in }
         }
+    }
+
+    /// 要返回值的版本：`window.__snapshot()` 是个同步返回对象的函数，
+    /// WebKit 会把普通对象桥成 `[String: Any]`。页面没加载好时 result 为 nil
+    func call(_ js: String, done: @escaping (Any?) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            // 分开解包：`self?.web` 这种可选链在 web 本身是可选时会叠成两层，
+            // 一个 guard 只剥掉一层，后面调 evaluateJavaScript 就不是可选了
+            guard let bridge = self, let web = bridge.web else { done(nil); return }
+            web.evaluateJavaScript(js) { result, _ in done(result) }
+        }
+    }
+
+    /// 把一条攻击事件画成球面上的弧。
+    ///
+    /// `stage` → `map.html` 那套颜色键的映射就这一张表，两边必须一致
+    /// （`map.html` 的 COLORS：scout/probe/brute/load/hit/own/data）。
+    static func kind(for stage: AttackStage) -> String {
+        switch stage {
+        case .recon:    return "scout"
+        case .probe:    return "probe"
+        case .trial:    return "brute"
+        case .upload:   return "load"
+        case .hit:      return "hit"
+        case .takeover: return "own"
+        case .exfil:    return "data"
+        }
+    }
+
+    /// 推一条弧。`map.html` 的 `__event` 认 `{ tag, kind, from, to:{ip} }`，
+    /// 端点坐标由页面自己 lookup，查不到就不画（它不会编一个位置出来）
+    func arc(stage: AttackStage, target: String, tag: String, detail: String?) {
+        guard !target.isEmpty else { return }
+        var payload: [String: Any] = [
+            "kind": MapBridge.kind(for: stage),
+            "tag": tag.isEmpty ? stage.label : tag,
+            "to": ["ip": target]
+        ]
+        if let detail, !detail.isEmpty { payload["label"] = detail }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        call("window.__event && window.__event(\(json))")
     }
 }
 

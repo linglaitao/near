@@ -24,6 +24,7 @@ struct EnginePage: View {
             }
             detailCard
             connectionCard
+            chunkCountCard
             unknownEventCard
         }
         .padding(.horizontal, 16)
@@ -401,5 +402,70 @@ struct EnginePage: View {
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
+    }
+
+    /// 分片类型计数。
+    ///
+    /// 存在的理由只有一个：「设了高思考深度还是没有 reasoning」到底卡在哪一侧。
+    /// 这里把引擎实际发过来的分片按类型数出来 —— 正文几千片、思考 0 片，
+    /// 那就是引擎没吐，跟前端没关系；有数却没显示，才轮到查 reducer。
+    private var chunkCountCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("分片类型")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.dim)
+                Spacer()
+                if !store.chunkCounts.isEmpty {
+                    Button("清空") {
+                        EngineChatService.shared.clearChunkCounts()
+                        toast("清了")
+                    }
+                    .font(.system(.caption2, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+                }
+            }
+
+            if store.chunkCounts.isEmpty {
+                Text("这一轮还没收到分片")
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.hintGray)
+            } else {
+                ForEach(store.chunkCounts.sorted { $0.value > $1.value }, id: \.key) { kv in
+                    HStack(spacing: 6) {
+                        Text(kv.key)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(kv.key.hasPrefix("reasoning")
+                                             ? Palette.ink : Palette.dim)
+                        Spacer(minLength: 8)
+                        Text("\(kv.value)")
+                            .font(.system(.caption2, design: .monospaced, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                    }
+                }
+                Text(chunkVerdict)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.hintGray)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
+        )
+    }
+
+    /// 直接给一句人话结论，省得人对着一堆数字猜
+    private var chunkVerdict: String {
+        let r = store.chunkCounts["reasoning-delta"] ?? 0
+        let t = store.chunkCounts["text-delta"] ?? 0
+        if t == 0 && r == 0 { return "还没开始这一轮。" }
+        if r == 0 {
+            return "引擎一个 reasoning-delta 都没发（正文 \(t) 片）。思考不显示是引擎侧的事，不是前端把它丢了。"
+        }
+        return "引擎发了 \(r) 片 reasoning-delta。要是界面上还是看不到，那就是 reducer 那边没接住。"
     }
 }

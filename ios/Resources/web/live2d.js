@@ -393,13 +393,22 @@
     return true;
   }
 
-  // 读当前帧的这个参数（表情、眨眼都已经写过了，物理还没跑）
+  // 读当前帧的这个参数（表情、眨眼都已经写过了，物理还没跑）。
+  // 优先走**索引**：setP 那边用的是 setParameterValueByIndex，
+  // 这里按名字查表的话，每个情绪每帧要查八次名（脸红 / 嘴角 / 六根眉毛），
+  // 509 个参数的表上就是每秒二十多万次字符串比较，白烧。
   function getP(name) {
     var h = HANDLES[name];
     if (h === null || h === undefined) return null;
     try {
-      var v = core.getParameterValueById(name);
-      return (typeof v === "number" && isFinite(v)) ? v : null;
+      if (typeof core.getParameterValueByIndex === "function") {
+        var v = core.getParameterValueByIndex(h);
+        if (typeof v === "number" && isFinite(v)) return v;
+      }
+    } catch (e) {}
+    try {
+      var v2 = core.getParameterValueById(name);
+      return (typeof v2 === "number" && isFinite(v2)) ? v2 : null;
     } catch (e) { return null; }
   }
   // 叠加而不是覆盖：文件表情写得比我们狠，就听文件的

@@ -31,6 +31,13 @@ struct CharacterCommand: Equatable {
 }
 
 final class AppStore: ObservableObject {
+
+    /// 给 MCP 那层用的全局句柄（AI 要读这一屏的上下文、要切角色状态）。
+    ///
+    /// 这里是强引用：`AppStore` 全 App 只有一个（`RootView` 的 `@StateObject`），
+    /// 它本来就该活到进程结束，弱引用反而会让 MCP 那边在视图重建的缝隙里
+    /// 读到 nil 而误判「App 状态没就绪」
+    static var shared: AppStore?
     // MARK: 导航
     @Published var faceMode: Bool = false          // true = 小形态（圆脸）
     @Published var showSessions: Bool = false
@@ -64,6 +71,12 @@ final class AppStore: ObservableObject {
     /// 历史那边每次 `HistoryParser.parse` 新建一个，实时这边是这个长期实例。
     /// 两条路同一个解析器，结果必然一致
     private let reducer = EngineEventReducer()
+
+    /// 攻击可视化的左下角字幕。
+    /// 事件来源是 `reducer.attackStream` —— reducer 已经从正文里把 `@@EV` 行剥出来了，
+    /// 这边只负责"怎么显示"。构造不需要主线程（`CaptionQueue.init` 是 nonisolated），
+    /// 读写仍然只在主线程。
+    let captions = CaptionQueue()
 
     /// 乐观更新：已经画到屏幕上、但引擎还没回 `user/message` 的那几条。
     /// 键是那条气泡的本地 id。引擎的正式条目一到就把它顶掉 ——
@@ -430,6 +443,9 @@ final class AppStore: ObservableObject {
     @Published var approvalNotice: String? = nil
     /// 没认出来的引擎事件，调试用。环形缓冲，最多 100 条
     @Published var unknownEvents: [EngineChatService.UnknownEvent] = []
+
+    /// 引擎各类型分片到过几次。诊断「思考为什么不发」用（见 `EngineChatService.chunkCounts`）
+    @Published var chunkCounts: [String: Int] = [:]
     /// 引擎在等一次提问的回答（`ask_user_question`）。不回它，引擎就永久卡着。
     /// **纯展示容器**：这里只镜像 `EngineChatService` 上的那一条，不参与 `items` / `busy`
     @Published var userQuestion: EngineChatService.UserQuestion? = nil
@@ -442,8 +458,24 @@ final class AppStore: ObservableObject {
     private let roleKey = "near.role.settings.v2"
 
     init() {
+        AppStore.shared = self
         loadRole()
         loadPrefs()
+        // 引擎吐的 `@@EV` 行由 reducer 剥出来，这里分两路：
+        // 一路进左下角字幕，一路画到地球仪上。
+        // 回调来自流式解析，不在主线程 —— `CaptionQueue` 是 @MainActor，跳一下
+        reducer.attackStream.onEvent = { [weak self] ev in
+            Task { @MainActor in
+                self?.captions.apply(ev)
+                // 只有带 stage 的才算"推进了一步"，`think` / `tool_start` 不画线
+                if let stage = ev.stage, let target = ev.target, !target.isEmpty {
+                    MapBridge.shared?.arc(stage: stage,
+                                          target: target,
+                                          tag: ev.tool ?? "",
+                                          detail: ev.detail)
+                }
+            }
+        }
         bindEngineChannel()
         faceMode = !role.fullBody
         // **冷启动不再从本地磁盘恢复一屏对话**。
@@ -605,6 +637,12 @@ final class AppStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] e in
                 Task { @MainActor in self?.unknownEvents = e }
+            }
+            .store(in: &engineSinks)
+        svc.$chunkCounts
+            .receive(on: RunLoop.main)
+            .sink { [weak self] c in
+                Task { @MainActor in self?.chunkCounts = c }
             }
             .store(in: &engineSinks)
         svc.$userQuestion

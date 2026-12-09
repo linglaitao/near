@@ -115,6 +115,35 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     @Published private(set) var unknownEvents: [UnknownEvent] = []
 
+    /// 各类型分片到过几次。
+    ///
+    /// 「设了高思考深度还是没有 reasoning」这件事，光看界面分不出是
+    /// 引擎没发、还是发了前端没接。这张表直接给答案：
+    /// `text-delta` 上千而 `reasoning-delta` 是 0，那就是引擎侧没吐；
+    /// 反过来 `reasoning-delta` 有数、气泡里却没有，才轮到查前端。
+    @Published private(set) var chunkCounts: [String: Int] = [:]
+
+    /// 后台线程攒，别每片都往主线程派一次
+    private var chunkCountsRaw: [String: Int] = [:]
+    private var chunkCountsDirty = 0
+
+    func clearChunkCounts() {
+        chunkCountsRaw.removeAll()
+        chunkCountsDirty = 0
+        onMain { [weak self] in self?.chunkCounts = [:] }
+    }
+
+    /// 攒够一批再同步给界面。一片一个 `async` 会把主线程刷成瀑布，
+    /// 长回复一秒几十片，反而拖慢气泡
+    private func bumpChunkCount(_ type: String) {
+        chunkCountsRaw[type, default: 0] += 1
+        chunkCountsDirty += 1
+        guard chunkCountsDirty >= 24 else { return }
+        chunkCountsDirty = 0
+        let snapshot = chunkCountsRaw
+        onMain { [weak self] in self?.chunkCounts = snapshot }
+    }
+
     private static func jsonSummary(_ obj: [String: Any], limit: Int = 300) -> String {
         guard JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj),
@@ -1581,7 +1610,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     private func emitChunk(_ chunk: [String: Any],
                            into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation) {
-        switch chunk["type"] as? String {
+        let chunkType = chunk["type"] as? String ?? "(没有 type)"
+        bumpChunkCount(chunkType)
+        switch chunkType {
         case "text-delta":
             if let s = chunk["text"] as? String, !s.isEmpty { continuation.yield(.content(s)) }
         case "reasoning-delta":
