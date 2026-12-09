@@ -61,6 +61,10 @@ struct Live2DView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        // 每次刷新都把跟手通道重新钉到这个 WebView 上。
+        // 只在 makeUIView 里设一次的话，桥那边万一被清过（换形态、被回收）
+        // 后面就一直是 nil，gaze 全部落在空处 —— 表现就是「完全不跟手指」
+        bridge?.web = web
 
         // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
         // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失

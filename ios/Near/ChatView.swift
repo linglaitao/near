@@ -105,12 +105,30 @@ struct ChatView: View {
     /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
     private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
 
+    /// 提示条落下来多高。圆脸的时候得从她下面开始，不然正好糊在脸上
+    private var toastTop: CGFloat {
+        store.faceMode
+            ? Screen.top + CGFloat(store.role.faceTop) + CGFloat(store.role.faceSize) + 14
+            : Screen.top + 68
+    }
+
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
         // 攻击可视化那页的输入条之所以完美，就是因为它底部什么都没忽略、什么都没算
         pageContent
             .ignoresSafeArea(.container, edges: .top)
+            // 跟手走这一条：simultaneousGesture 是「和别人的手势一起识别」，
+            // 不会把滚动抢走（.gesture 才会抢，以前踩的就是那个坑）。
+            // GazeTracker 那套挂在 window 上的 pan 留着当后备，
+            // 但它是 UIKit 手势 + 场景查找，绕了一圈反而最可能拿不到手指
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { v in
+                        bridge.gaze(v.location,
+                                    in: CGSize(width: Screen.width, height: Screen.height))
+                    }
+            )
         .onAppear {
             let t = GazeTracker.shared
             t.install()
@@ -185,7 +203,9 @@ struct ChatView: View {
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
                     .background(Capsule().fill(Palette.ink.opacity(0.9)))
-                    .padding(.top, Screen.top + 68)
+                    // 圆脸形态下她占着顶上那块地方，toast 摆 68 就正好糊在她脸上
+                    // （「新会话 办好了」那条就是这么盖住她半张脸的）。挪到圆下面去
+                    .padding(.top, toastTop)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
