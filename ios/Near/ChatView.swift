@@ -180,6 +180,13 @@ struct ChatView: View {
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
         }
+        // 审批怎么收场的（超时 / 送不回去）要当场说出来 ——
+        // 卡片一收就没下文的话，用户只会觉得「刚那下点了没用」
+        .onChange(of: store.approvalNotice) { v in
+            guard let v, !v.isEmpty else { return }
+            store.approvalNotice = nil
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+        }
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
@@ -328,6 +335,10 @@ struct ChatView: View {
             composer
                 .zIndex(10)
 
+            // 引擎在等一句「行不行」。不弹出来它就永远卡着，界面上看着像死机
+            approvalLayer
+                .zIndex(30)
+
             Group {
                 if showPlus {
                     plusSheet
@@ -341,6 +352,7 @@ struct ChatView: View {
             }
             .zIndex(20)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
     }
 
     private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
@@ -929,6 +941,7 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 0) {
             attachmentStrip
+            connectionHint
             inputBar
                 .padding(.horizontal, 17)
         }
@@ -940,6 +953,120 @@ struct ChatView: View {
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
+    }
+
+    /// 通道状态条。**只有不正常的时候才占位置** —— 通着的时候不该在输入条上多一行字。
+    /// 以前没有这一层：断线了输入条照样一副能用的样子，点发送静默失败，看着像她不理人
+    @ViewBuilder
+    private var connectionHint: some View {
+        let link = store.engineConnection
+        if link.blocksSending {
+            HStack(spacing: 6) {
+                Image(systemName: link == .offline
+                      ? "bolt.horizontal.circle"
+                      : "arrow.triangle.2.circlepath")
+                    .font(.system(.caption2, weight: .semibold))
+
+                Text(link == .offline ? "已断开 · \(link.detail)" : "\(link.label)…")
+                    .font(.system(.caption2))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if link == .offline {
+                    Button("重连") {
+                        Haptics.select()
+                        store.reconnectEngineChannel()
+                    }
+                    .font(.system(.caption2, weight: .semibold))
+                    .foregroundStyle(Palette.blue)
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(link == .offline ? Palette.failDeep : Palette.warn)
+            .padding(.horizontal, 17)
+            .padding(.bottom, 6)
+            .transition(.opacity)
+        }
+    }
+
+    // MARK: - 审批
+
+    /// 引擎卡在审批上时弹的那张卡。两个按钮都是**真发回引擎**的
+    /// （一元 `POST /api/$events/result`，见 `EngineChatService.answerApproval`），
+    /// 不是只在界面上把卡片收起来
+    @ViewBuilder
+    private var approvalLayer: some View {
+        if let a = store.approval {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(.caption, weight: .semibold))
+                        .foregroundStyle(Palette.warn)
+                    Text("要我动手吗")
+                        .font(.system(.callout, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Spacer(minLength: 6)
+                    Text(a.toolName)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Palette.dim)
+                        .lineLimit(1)
+                }
+
+                if !a.reason.isEmpty {
+                    Text(a.reason)
+                        .font(.system(.footnote))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.select()
+                        store.respondApproval(allow: false)
+                    } label: {
+                        Text("拒绝")
+                            .font(.system(.footnote, weight: .medium))
+                            .foregroundStyle(Palette.failDeep)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Palette.failWash))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Haptics.select()
+                        store.respondApproval(allow: true)
+                    } label: {
+                        Text("同意")
+                            .font(.system(.footnote, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Palette.inkDeep))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.white)
+                    .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
+            )
+            .padding(.horizontal, 18)
+            .padding(.bottom, composerGap + 10)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    /// 通道断着的时候发送键按不动。忙的时候它是「停止」，不受影响
+    private var sendBlocked: Bool {
+        !store.busy && store.engineConnection.blocksSending
     }
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
@@ -988,7 +1115,7 @@ struct ChatView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(store.busy ? Palette.fail : Palette.iconDeep)
+                        .fill(store.busy ? Palette.fail : (sendBlocked ? Palette.dotGray : Palette.iconDeep))
                         .frame(width: 34, height: 34)
                         .shadow(
                             color: (store.busy ? Palette.fail : Palette.inkDeep).opacity(0.25),
@@ -1002,6 +1129,8 @@ struct ChatView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
+            // 通道断着就按不动 —— 按了也发不出去
+            .disabled(sendBlocked)
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)

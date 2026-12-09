@@ -206,15 +206,27 @@ final class AppStore: ObservableObject {
     @Published var numbers: [String: Double] = [:] { didSet { savePrefs() } }
     @Published var texts: [String: String] = [:] { didSet { savePrefs() } }
 
+    // MARK: 引擎通道 / 审批 / 调试
+    /// 跟引擎的通道现在什么状态。断着的时候输入条要说出来，别装能发
+    @Published var engineConnection: EngineChatService.ConnectionState = .offline
+    /// 引擎正在等一句话的确认。不回它，工具就永远卡在那儿
+    @Published var approval: EngineChatService.Approval? = nil
+    /// 审批怎么收场的（拒绝 / 超时 / 送不回去）。卡片收起之后要把原因说出来
+    @Published var approvalNotice: String? = nil
+    /// 没认出来的引擎事件，调试用。环形缓冲，最多 100 条
+    @Published var unknownEvents: [EngineChatService.UnknownEvent] = []
+
     private var history: [[String: String]] = []
     private var streamTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
+    private var engineSinks: Set<AnyCancellable> = []
 
     private let roleKey = "near.role.settings.v2"
 
     init() {
         loadRole()
         loadPrefs()
+        bindEngineChannel()
         faceMode = !role.fullBody
         // 会话只读一遍盘，恢复上次和列表都用这一份。
         // 以前 restoreLastSession() 和 reloadSessions() 各扫一遍目录，冷启动要等两趟
@@ -223,6 +235,50 @@ final class AppStore: ObservableObject {
             openSession(last)
         }
         sessions = Self.makeSessions(all)
+    }
+
+    // MARK: - 引擎通道
+
+    /// 把 EngineChatService 那几样状态镜像过来，界面只认 store。
+    /// 另外盯住引擎的 phase：起来了就把通道接上，停了就收干净
+    private func bindEngineChannel() {
+        let svc = EngineChatService.shared
+        svc.$connection
+            .receive(on: RunLoop.main)
+            .sink { [weak self] s in self?.engineConnection = s }
+            .store(in: &engineSinks)
+        svc.$approval
+            .receive(on: RunLoop.main)
+            .sink { [weak self] a in self?.approval = a }
+            .store(in: &engineSinks)
+        svc.$approvalNotice
+            .receive(on: RunLoop.main)
+            .sink { [weak self] n in self?.approvalNotice = n }
+            .store(in: &engineSinks)
+        svc.$unknownEvents
+            .receive(on: RunLoop.main)
+            .sink { [weak self] e in self?.unknownEvents = e }
+            .store(in: &engineSinks)
+        NearEngine.shared.$phase
+            .receive(on: RunLoop.main)
+            .sink { phase in
+                if phase == .running {
+                    EngineChatService.shared.connect()
+                } else if phase == .idle || phase == .error || phase == .notInstalled {
+                    EngineChatService.shared.disconnect()
+                }
+            }
+            .store(in: &engineSinks)
+    }
+
+    /// 审批卡上的两个按钮。应答会真发回引擎（见 EngineChatService.answerApproval）
+    func respondApproval(allow: Bool) {
+        EngineChatService.shared.answerApproval(allow: allow)
+    }
+
+    /// 通道断着的时候给用户一个「再试一次」，别只能重启引擎
+    func reconnectEngineChannel() {
+        EngineChatService.shared.retryConnect()
     }
 
     // MARK: - 通用设置存盘
@@ -420,6 +476,19 @@ final class AppStore: ObservableObject {
         guard EngineChatService.shared.isAvailable,
               NearEngine.shared.phase == .running else {
             let notice = ChatMessage(role: .her, text: "本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                items.append(.msg(notice))
+            }
+            finish(busy: false, state: "fail")
+            return
+        }
+
+        // 引擎活着但通道断了（重连中 / 连接失败）：别假装能发。
+        // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人
+        let link = EngineChatService.shared.connection
+        if link.blocksSending {
+            let notice = ChatMessage(role: .her,
+                                     text: "跟引擎的通道断着（\(link.label)）。\(link.detail)。")
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                 items.append(.msg(notice))
             }

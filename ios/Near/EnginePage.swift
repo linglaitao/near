@@ -23,6 +23,8 @@ struct EnginePage: View {
                 errorCard(err)
             }
             detailCard
+            connectionCard
+            unknownEventCard
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -292,5 +294,112 @@ struct EnginePage: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    // MARK: 通道 / 调试
+
+    /// 跟引擎的通道：WebSocket + `$events` 流。断着的时候这儿能看见，也能再试一次
+    private var connectionCard: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(linkTint)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("通道 · " + store.engineConnection.label)
+                    .font(.system(.subheadline, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                Text(store.engineConnection.detail)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("重连") {
+                EngineChatService.shared.retryConnect()
+                toast("在重连了")
+            }
+            .font(.system(.caption, weight: .medium))
+            .foregroundStyle(engine.phase == .running ? Palette.blue : Palette.dim.opacity(0.4))
+            .disabled(engine.phase != .running)
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
+        )
+    }
+
+    private var linkTint: Color {
+        switch store.engineConnection {
+        case .connected: return Palette.green
+        case .connecting, .reconnecting: return Palette.warn
+        case .offline: return Palette.dotGray
+        }
+    }
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    /// 没认出来的事件。以前 `EngineChatService` 里一句 `default: continue`
+    /// 就扔了，调试时完全看不到缺口；现在留最近 100 条在这儿
+    private var unknownEventCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("没认出来的事件")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.dim)
+                Spacer()
+                Text("\(store.unknownEvents.count) / \(EngineChatService.unknownEventLimit)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.hintGray)
+                if !store.unknownEvents.isEmpty {
+                    Button("清空") {
+                        EngineChatService.shared.clearUnknownEvents()
+                        toast("清了")
+                    }
+                    .font(.system(.caption2, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+                }
+            }
+
+            if store.unknownEvents.isEmpty {
+                Text("没有。引擎发过来的帧都认出来了")
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.hintGray)
+            } else {
+                // 最新的在最上面，只摆 20 条 —— 全摆出来会把这页撑成一堵墙
+                ForEach(Array(store.unknownEvents.prefix(20))) { e in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(e.type)
+                                .font(.system(.caption2, design: .monospaced, weight: .medium))
+                                .foregroundStyle(Palette.ink)
+                            Spacer()
+                            Text(Self.clock.string(from: e.at))
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(Palette.hintGray)
+                        }
+                        Text(e.summary)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(Palette.dim)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
+        )
     }
 }

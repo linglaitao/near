@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// 跟本机引擎说话：Typert RPC over HTTP + WebSocket。
 ///
@@ -17,7 +18,10 @@ import Foundation
 /// `@unchecked Sendable`：所有可变状态（socket / sessionId / boundBase）只在
 /// stream() 派生出来的那条 Task 上串行动，外面只读 isAvailable。
 /// 标上它，切到 strict concurrency 也不会把这里的捕获判成错误
-final class EngineChatService: @unchecked Sendable {
+///
+/// 现在也是 `ObservableObject`：`connection` / `approval` / `unknownEvents`
+/// 这三样是给 UI 看的，必须在主线程写，所以统一走 `onMain` 派发
+final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     static let shared = EngineChatService()
 
@@ -33,6 +37,134 @@ final class EngineChatService: @unchecked Sendable {
     }()
 
     private init() {}
+
+    // MARK: - 主线程派发
+
+    /// 给 `@Published` 写值用。这些状态全是给 SwiftUI 读的，
+    /// 从 stream() 那条 Task 上直接写就是后台线程改 UI 状态
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
+    // MARK: - 连接态（断线了 UI 不能再装能用）
+
+    /// 跟引擎的通道现在是什么状态。`connected` 才代表「现在能发」
+    enum ConnectionState: Equatable {
+        case offline
+        case connecting
+        case connected
+        case reconnecting(attempt: Int)
+
+        var isUsable: Bool { self == .connected }
+
+        /// 断着就别让用户点发送 —— 点了也发不出去，还看不出为什么
+        var blocksSending: Bool {
+            switch self {
+            case .connected, .connecting: return false
+            case .offline, .reconnecting: return true
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .offline: return "已断开"
+            case .connecting: return "连接中"
+            case .connected: return "已连接"
+            case .reconnecting: return "正在重连"
+            }
+        }
+
+        /// 给人和给输入条看的一句话。断开时要说清「为什么不能发」
+        var detail: String {
+            switch self {
+            case .offline:
+                return "跟引擎的通道没接上，先别发。去「设置 → 引擎」看它起没起来"
+            case .connecting:
+                return "正在跟引擎握手"
+            case .connected:
+                return "通道通着"
+            case .reconnecting(let n):
+                return "通道断了，第 \(n) 次重试中"
+            }
+        }
+    }
+
+    @Published private(set) var connection: ConnectionState = .offline
+
+    private func setConnection(_ s: ConnectionState) {
+        onMain { [weak self] in
+            guard let self else { return }
+            if self.connection != s { self.connection = s }
+        }
+    }
+
+    // MARK: - 未识别事件（环形缓冲，最多 100 条）
+
+    /// 一条没认出来的事件。调试时能看见「缺口」到底长什么样，
+    /// 而不是对着一个 `default: continue` 猜
+    struct UnknownEvent: Identifiable, Equatable {
+        let id = UUID()
+        let at: Date
+        let type: String
+        /// 原始 JSON 的截断摘要（太长会截到 300 字符）
+        let summary: String
+    }
+
+    /// 缓冲上限。涨到 100 就从头挤掉最老的，不无限涨
+    static let unknownEventLimit = 100
+
+    @Published private(set) var unknownEvents: [UnknownEvent] = []
+
+    private static func jsonSummary(_ obj: [String: Any], limit: Int = 300) -> String {
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: data, encoding: .utf8) else {
+            return "（这段 JSON 序列化不出来）"
+        }
+        return s.count <= limit ? s : String(s.prefix(limit)) + "…"
+    }
+
+    /// 记一条没认出来的东西。`note` 用来标它从哪条流来的
+    private func recordUnknown(_ type: String, raw: [String: Any], note: String? = nil) {
+        let kind = type.isEmpty ? "(没有 type)" : type
+        var summary = Self.jsonSummary(raw)
+        if let note, !note.isEmpty { summary = note + " · " + summary }
+        let record = UnknownEvent(at: Date(), type: kind, summary: summary)
+        onMain { [weak self] in
+            guard let self else { return }
+            self.unknownEvents.insert(record, at: 0)
+            if self.unknownEvents.count > Self.unknownEventLimit {
+                self.unknownEvents.removeLast(self.unknownEvents.count - Self.unknownEventLimit)
+            }
+        }
+    }
+
+    func clearUnknownEvents() {
+        onMain { [weak self] in self?.unknownEvents = [] }
+    }
+
+    // MARK: - 审批
+
+    /// 引擎在等一句「行不行」。不回它，工具就永远卡在那儿 ——
+    /// UI 上看着就是死机
+    struct Approval: Identifiable, Equatable {
+        /// 就是 wire 上的 `eventId`，回话时要带回去
+        let id: String
+        /// 这条事件流那一代的 `clientId`，回话时也要带
+        let clientId: String
+        let toolName: String
+        let callId: String?
+        /// 引擎给的人话（`displayReason` 的中文，没有就退回 reason）
+        let reason: String
+        let arrivedAt: Date
+    }
+
+    @Published private(set) var approval: Approval?
+    /// 审批怎么收场的：拒绝 / 超时 / 送不回去。UI 收起之后要把原因说出来
+    @Published private(set) var approvalNotice: String?
+
+    /// 审批没人应答时多久自己收场。引擎那侧会一直等，等到我们自己放弃
+    private static let approvalTimeoutSeconds: UInt64 = 90
 
     // MARK: - 工具调用旁路
 
@@ -278,6 +410,20 @@ final class EngineChatService: @unchecked Sendable {
     private var observeStreamId: String?
     private var observer: Task<Void, Never>?
 
+    /// 转发事件流（`$events`）的 streamId。审批只在这条流上出现 ——
+    /// `session/observeEvent` 那边是 surface 事件，审批不属于 surface
+    private var eventsStreamId: String?
+    /// `$events` 那一代的 clientId。回审批时引擎靠它认人
+    private var eventsClientId: String?
+    private var approvalTimer: Task<Void, Never>?
+    /// 断线重连出来的那条读循环（空闲期只吃 `$events` 帧）
+    private var idlePump: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    /// 重连最多试几次。次数用完就老实说「断开」，不再狂连
+    private static let reconnectLimit = 5
+    /// 一轮对话正在跑：这期间 socket 归它，重连别来抢
+    private var streaming = false
+
     /// 引擎起来没有
     private var target: (base: String, token: String)? {
         guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else { return nil }
@@ -430,14 +576,30 @@ final class EngineChatService: @unchecked Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    // 这一轮 socket 归我们，重连别来抢（收尾时 finishStream 会放开）
+                    streaming = true
                     resetTools()
-                    guard let t = target else { throw EngineChatError.notRunning }
+                    guard let t = target else {
+                        setConnection(.offline)
+                        throw EngineChatError.notRunning
+                    }
+                    setConnection(.connecting)
                     try await handshake(t)
                     let cwd = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
                     let sid = try await ensureSession(t, cwd: cwd, appSession: appSession)
 
+                    // 接管 socket：重连泵可能正占着它，先停掉再开
+                    stopIdlePump()
                     try await openSocket(t)
                     try await observe(t, sessionId: sid)
+                    // 审批走这条。它开不起来不该把整轮对话带走 ——
+                    // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
+                    do {
+                        try await openEventStream()
+                    } catch {
+                        recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
+                    }
+                    setConnection(.connected)
 
                     // 发消息
                     let reqId = UUID().uuidString
@@ -472,11 +634,18 @@ final class EngineChatService: @unchecked Sendable {
                     continuation.finish()
                 } catch EngineChatError.unauthorized {
                     // cookie 过期了（引擎重启但端口复用，base 没变，握手被短路跳过）。
-                    // 清掉绑定，下一轮重新握
+                    // 清掉绑定，下一轮重新握。重连交给 onTermination → finishStream，
+                    // 这里别自己开通道 —— 会跟还在跑的 readLoop 抢同一条 socket
                     self.boundBase = nil
                     self.sessionId = nil
+                    self.setConnection(.connecting)
                     continuation.finish(throwing: EngineChatError.unauthorized)
                 } catch {
+                    // 通道类的错才说「断了」。引擎回的业务错误（会话没了、参数不对）
+                    // 说明连接是好的，报断开只会误导
+                    if Self.isConnectionFailure(error) {
+                        self.setConnection(.reconnecting(attempt: 1))
+                    }
                     continuation.finish(throwing: error)
                 }
             }
@@ -485,9 +654,12 @@ final class EngineChatService: @unchecked Sendable {
                 // 不把 socket 关掉的话它会一直挂着，下一轮进来就有两个 readLoop
                 // 抢同一个 socket 的 receive()，消息会被随机吃掉
                 task.cancel()
-                Task { await self?.closeSocket() }
-                if case .cancelled = term {
-                    Task { await self?.interrupt() }
+                let interrupted = { if case .cancelled = term { return true }; return false }()
+                Task {
+                    await self?.closeSocket()
+                    if interrupted { await self?.interrupt() }
+                    // 这一轮完了，把空闲通道接回来：后台轮次的审批还得有人接
+                    self?.finishStream()
                 }
             }
         }
@@ -520,6 +692,342 @@ final class EngineChatService: @unchecked Sendable {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         observeStreamId = nil
+        eventsStreamId = nil
+        eventsClientId = nil
+    }
+
+    // MARK: - 转发事件流（审批从这儿来）
+
+    /// 订阅 Gateway 的**转发事件流**。
+    ///
+    /// 审批不走 `session/observeEvent`：那边是 surface 事件，而
+    /// `approval/request` 是 Gateway 自己转发的一条 waterfall。
+    /// 协议照 `dsh-api-gateway/src/stream-protocol.ts`：
+    ///   endpoint 是 `$events`（`REMOTE_EVENT_STREAM_ENDPOINT`），
+    ///   payload 必须**恰好** 一个空的 `args` 对象，多了少了都回
+    ///   `gateway/arguments-invalid`；
+    ///   回话走一元 `POST /api/$events/result`（`REMOTE_EVENT_RESULT_ENDPOINT`）。
+    /// 这条流要求 `interactions=answer` 的 peer —— 我们握手时带的就是它
+    private func openEventStream() async throws {
+        guard let socket = socket else { throw EngineChatError.socketClosed }
+        let streamId = "events-\(UUID().uuidString.prefix(8))"
+        eventsStreamId = streamId
+        eventsClientId = nil
+        let frame: [String: Any] = [
+            "type": "open",
+            "streamId": streamId,
+            "endpoint": "$events",
+            "payload": ["args": [String: Any]()]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: frame)
+        guard let text = String(data: data, encoding: .utf8) else { throw EngineChatError.badResponse }
+        try await socket.send(.string(text))
+    }
+
+    /// 一条 `$events` 流上的帧。结构（Host 那侧 `parseRemoteEventFrame` 校验得很死）：
+    ///   {type:"ready", clientId, host:{home}}
+    ///   {type:"emit", event, args:[…]}
+    ///   {type:"waterfall", event, eventId, agentId, request:{…}}
+    ///   {type:"cancel", eventId}
+    private func handleEventFrame(_ obj: [String: Any]) {
+        let kind = obj["type"] as? String ?? ""
+
+        if kind == "end" {
+            eventsStreamId = nil
+            eventsClientId = nil
+            return
+        }
+        if kind == "error" {
+            let err = obj["error"] as? [String: Any]
+            let code = err?["code"] as? String ?? ""
+            let msg = err?["message"] as? String ?? ""
+            // 这里是**真缺口**：事件流没开起来，审批就一定收不到。必须留痕
+            recordUnknown("$events/error", raw: obj, note: "\(code) \(msg)")
+            eventsStreamId = nil
+            eventsClientId = nil
+            return
+        }
+
+        guard kind == "item", let value = obj["value"] as? [String: Any] else {
+            recordUnknown("$events/\(kind)", raw: obj, note: "事件流上没见过的帧")
+            return
+        }
+
+        switch value["type"] as? String {
+        case "ready":
+            eventsClientId = value["clientId"] as? String
+            setConnection(.connected)
+
+        case "waterfall":
+            let event = value["event"] as? String ?? ""
+            if event == "approval/request" {
+                takeApproval(value)
+            } else {
+                // 别的 waterfall（比如 user-questions/request）同样会把引擎卡住。
+                // 这一轮不做，但至少要在调试面板里看得见它在等什么
+                recordUnknown("waterfall:\(event)", raw: value, note: "未处理的交互请求，引擎会一直等")
+            }
+
+        case "cancel":
+            // Host 撤回了之前那条 waterfall（超时 / 那个 agent 没了）
+            let eventId = value["eventId"] as? String ?? ""
+            onMain { [weak self] in
+                guard let self else { return }
+                guard self.approval?.id == eventId else { return }
+                self.approval = nil
+                self.approvalNotice = "引擎撤回了这次确认，不用回了"
+            }
+
+        case "emit":
+            // 普通通知（会话列表变化之类）。协议上是认识的，只是这一轮不处理，
+            // 不往未知缓冲里塞 —— 它刷得勤，会把真正的缺口挤掉
+            break
+
+        default:
+            recordUnknown("$events/item", raw: value, note: "事件流上没见过的 item")
+        }
+    }
+
+    /// 把一条 `approval/request` 收成 UI 能弹的东西。
+    /// request 里只有这几个字段（`agent` / `signal` 在传输时被剥掉了）：
+    ///   {"toolName":"pwsh","callId":"toolu_…","reason":"…",
+    ///    "displayReason":{"en":"…","zh":"…"}}
+    private func takeApproval(_ frame: [String: Any]) {
+        guard let clientId = eventsClientId, !clientId.isEmpty else {
+            // 还没收到 ready 就来 waterfall —— 不可能按协议发生，但别静默丢
+            recordUnknown("approval/request", raw: frame, note: "还没拿到 clientId，回不了话")
+            return
+        }
+        guard let eventId = frame["eventId"] as? String, !eventId.isEmpty else {
+            recordUnknown("approval/request", raw: frame, note: "没有 eventId，回不了话")
+            return
+        }
+        let request = frame["request"] as? [String: Any] ?? [:]
+        let display = request["displayReason"] as? [String: Any]
+        let shown = (display?["zh"] as? String)
+            ?? (display?["zh-CN"] as? String)
+            ?? (display?["en"] as? String)
+            ?? (request["reason"] as? String)
+            ?? ""
+
+        let item = Approval(id: eventId,
+                            clientId: clientId,
+                            toolName: request["toolName"] as? String ?? "工具",
+                            callId: request["callId"] as? String,
+                            reason: shown,
+                            arrivedAt: Date())
+        onMain { [weak self] in
+            guard let self else { return }
+            self.approval = item
+            self.approvalNotice = nil
+        }
+        armApprovalTimeout(item)
+    }
+
+    /// 没人应答也别让引擎干等：到点按 `unavailable` 收场，
+    /// 引擎那侧对它是 fail closed（等于拒绝），不会永久卡住
+    private func armApprovalTimeout(_ item: Approval) {
+        approvalTimer?.cancel()
+        approvalTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.approvalTimeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.expireApproval(item)
+        }
+    }
+
+    private func expireApproval(_ item: Approval) async {
+        guard approval?.id == item.id else { return }
+        onMain { [weak self] in
+            guard let self else { return }
+            if self.approval?.id == item.id { self.approval = nil }
+            self.approvalNotice = "等太久没确认，已经按「拒绝」送回去了"
+        }
+        await sendOutcome(item, value: "unavailable")
+    }
+
+    /// 用户点了「同意 / 拒绝」。应答**真的发回引擎**（一元 `$events/result`），
+    /// 不是只在界面上收起一张卡片
+    func answerApproval(allow: Bool) {
+        guard let item = approval else { return }
+        approvalTimer?.cancel()
+        approvalTimer = nil
+        onMain { [weak self] in
+            self?.approval = nil
+            self?.approvalNotice = nil
+        }
+        Task { await sendOutcome(item, value: allow ? "allowed-once" : "rejected") }
+    }
+
+    /// 把一条结果送回引擎。args 是 `RemoteEventResult`：
+    /// `{clientId, eventId, outcome:{kind:"result", value:"…"}}`。
+    /// value 只在这几种里：`allowed-once` / `rejected` / `cancelled` / `unavailable`
+    private func sendOutcome(_ item: Approval, value: String) async {
+        guard let t = target else {
+            onMain { [weak self] in self?.approvalNotice = "引擎已经不在了，这次确认没送回去" }
+            return
+        }
+        do {
+            _ = try await rpc("$events/result", args: [
+                "clientId": item.clientId,
+                "eventId": item.id,
+                "outcome": ["kind": "result", "value": value]
+            ], base: t.base)
+        } catch {
+            let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+            onMain { [weak self] in self?.approvalNotice = "确认没送回去：\(msg)" }
+        }
+    }
+
+    // MARK: - 连接 / 重连
+
+    /// 引擎起来之后把通道接上：socket + `$events` 流。
+    /// 对话轮次里会复用这条 socket（`stream()` 自己也会开）
+    func connect() {
+        guard target != nil else {
+            setConnection(.offline)
+            return
+        }
+        // 一轮对话正跑着就别插进来抢 socket；等它收尾由 finishStream 再接
+        if streaming { return }
+        // 只看 `connection == .connected` 是不够的：上一轮收尾会把 socket 关掉，
+        // 那时状态还是 .connected，可通道其实已经没了
+        if channelLive || reconnectTask != nil { return }
+        setConnection(.connecting)
+        scheduleReconnect()
+    }
+
+    /// 空闲通道是不是真活着（socket 在，而且有条读循环在吃它）
+    private var channelLive: Bool {
+        idlePump != nil && socket != nil
+    }
+
+    /// 一轮对话收尾：摘掉标记，再把空闲通道接回来 ——
+    /// 后台轮次（goal / 子智能体）的审批也得有人接，不然引擎那边一直卡着没人知道
+    private func finishStream() {
+        streaming = false
+        connect()
+    }
+
+    /// 引擎停了 / 出错了。把通道收干净，别留着一条半死的 socket
+    func disconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        approvalTimer?.cancel()
+        approvalTimer = nil
+        idlePump?.cancel()
+        idlePump = nil
+        onMain { [weak self] in
+            self?.approval = nil
+            self?.approvalNotice = nil
+        }
+        setConnection(.offline)
+        Task { await closeSocket() }
+    }
+
+    /// 隔空把连接推一下（给「重新连接」按钮用）
+    func retryConnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        connect()
+    }
+
+    /// 断线之后按 1 / 2 / 4 / 8 / 16 秒退避重连，最多 5 次。
+    /// 用完就置 `offline`，不再循环狂连 —— 狂连只会把日志刷满、把 CPU 烧掉
+    private func scheduleReconnect() {
+        guard reconnectTask == nil else { return }
+        reconnectTask = Task { [weak self] in
+            for attempt in 1...Self.reconnectLimit {
+                guard let self else { return }
+                if Task.isCancelled { return }
+                if attempt > 1 { self.setConnection(.reconnecting(attempt: attempt)) }
+                if await self.reconnectOnce() {
+                    self.onMain { self.reconnectTask = nil }
+                    self.startIdlePump()
+                    return
+                }
+                if Task.isCancelled { return }
+                let wait = UInt64(1 << min(4, attempt - 1)) * 1_000_000_000
+                try? await Task.sleep(nanoseconds: wait)
+            }
+            guard let self else { return }
+            self.setConnection(.offline)
+            self.onMain { self.reconnectTask = nil }
+        }
+    }
+
+    private func reconnectOnce() async -> Bool {
+        guard let t = target else { return false }
+        // 重新握手一次：引擎重启过、端口复用过，cookie 可能早过期了
+        boundBase = nil
+        do {
+            try await handshake(t)
+            stopIdlePump()
+            try await openSocket(t)
+            do {
+                try await openEventStream()
+            } catch {
+                recordUnknown("$events/open", raw: ["error": "\(error)"], note: "重连时事件流没开起来")
+            }
+            setConnection(.connected)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 重连成功后接着读 socket。空闲期只吃 `$events` 帧 ——
+    /// 不读的话收到的帧全堆在 socket 缓冲里
+    private func startIdlePump() {
+        idlePump?.cancel()
+        idlePump = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                guard let socket = self.socket else { return }
+                do {
+                    let message = try await socket.receive()
+                    let data: Data
+                    switch message {
+                    case .string(let s): data = Data(s.utf8)
+                    case .data(let d): data = d
+                    @unknown default: continue
+                    }
+                    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                    if let sid = obj["streamId"] as? String, sid == self.eventsStreamId {
+                        self.handleEventFrame(obj)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    self.setConnection(.reconnecting(attempt: 1))
+                    self.scheduleReconnect()
+                    return
+                }
+            }
+        }
+    }
+
+    /// 下一轮对话要接管这条 socket 了：先把空闲泵停掉。
+    /// **两个读循环抢同一个 `receive()`，消息会被随机吃掉** —— 所以必须先停再接管。
+    /// 只在泵真的在跑时才动 socket，正常路径（没重连过）不受影响
+    private func stopIdlePump() {
+        guard idlePump != nil else { return }
+        idlePump?.cancel()
+        idlePump = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        eventsStreamId = nil
+        eventsClientId = nil
+    }
+
+    /// 这个错算不算「通道断了」。引擎自己拒绝（remote / 参数非法）不算
+    private static func isConnectionFailure(_ error: Error) -> Bool {
+        if let e = error as? EngineChatError {
+            switch e {
+            case .socketClosed, .badResponse, .badBase: return true
+            case .http(let c): return c >= 500
+            default: return false
+            }
+        }
+        if error is URLError { return true }
+        return (error as NSError).domain == NSURLErrorDomain
     }
 
     /// 订阅某个会话的事件流：帧里带 assistant/* —— 正文就在那儿
@@ -561,6 +1069,20 @@ final class EngineChatService: @unchecked Sendable {
             }
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let kind = obj["type"] as? String ?? ""
+            let streamId = obj["streamId"] as? String
+
+            // 同一条 socket 上跑两条逻辑流：`$events`（审批 / 未处理交互）
+            // 和 `session/observeEvent`（正文）。以前只有一条，所以这里不判 streamId；
+            // 现在必须判 —— 不判的话审批帧会被当成正文扔进 default，
+            // 引擎就一直等一句永远送不回去的话，看着像死机
+            if let streamId, !streamId.isEmpty, streamId == eventsStreamId {
+                handleEventFrame(obj)
+                continue
+            }
+            if let streamId, !streamId.isEmpty, let mine = observeStreamId, streamId != mine {
+                recordUnknown("other-stream/\(kind)", raw: obj, note: "streamId \(streamId)")
+                continue
+            }
 
             if kind == "end" { break }
             if kind == "error" {
@@ -568,17 +1090,25 @@ final class EngineChatService: @unchecked Sendable {
                 throw EngineChatError.remote(e?["code"] as? String ?? "stream/error",
                                              e?["message"] as? String ?? "事件流出错")
             }
-            guard kind == "item", let value = obj["value"] as? [String: Any] else { continue }
+            guard kind == "item", let value = obj["value"] as? [String: Any] else {
+                recordUnknown("observe/\(kind)", raw: obj, note: "observeEvent 上没见过的帧")
+                continue
+            }
 
             switch value["type"] as? String {
             case "ready":
                 // 流已就位
+                setConnection(.connected)
                 continue
             case "event":
                 if let event = value["event"] as? [String: Any] {
                     if let done = handle(event: event, into: continuation) { if done { return } }
+                } else {
+                    recordUnknown("observe/event", raw: value, note: "event 里没有 event 对象")
                 }
             default:
+                recordUnknown("observe/item:\(value["type"] as? String ?? "?")",
+                              raw: value, note: "observeEvent 上没见过的 item")
                 continue
             }
         }
@@ -629,7 +1159,10 @@ final class EngineChatService: @unchecked Sendable {
                                   name: part["name"] as? String ?? "",
                                   arguments: part["arguments"] as? String ?? "")
                     default:
-                        break
+                        // 消息里没认出来的 part（新版本可能加东西）。以前直接 break，
+                        // 内容就这么凭空少了，也没人知道为什么
+                        recordUnknown("content/\(part["type"] as? String ?? "?")",
+                                      raw: part, note: "消息里没认出来的 part")
                     }
                 }
             }
@@ -677,6 +1210,9 @@ final class EngineChatService: @unchecked Sendable {
             return true
 
         default:
+            // 以前这里是 `return nil`，什么都不知道就扔了 —— 调试时完全看不到缺口。
+            // 现在进环形缓冲，设置页「引擎诊断」能翻
+            recordUnknown("session/\(type)", raw: event, note: "没认出来的会话事件")
             return nil
         }
     }
@@ -689,7 +1225,8 @@ final class EngineChatService: @unchecked Sendable {
         case "reasoning-delta":
             if let s = chunk["text"] as? String, !s.isEmpty { continuation.yield(.thinking(s)) }
         default:
-            break
+            // 没认出来的分片类型：可能是新版本加了东西，进缓冲留个证
+            recordUnknown("chunk:\(chunk["type"] as? String ?? "?")", raw: chunk, note: "没认出来的流分片")
         }
     }
 
