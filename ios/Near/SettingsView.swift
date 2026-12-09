@@ -132,10 +132,9 @@ struct SettingsView: View {
         }
         .frame(height: 52)
         .padding(.top, Screen.top + 6)
-        .background(
-            GlassSurface(radius: 0, strength: 0.8, showsHighlight: false)
-                .ignoresSafeArea(edges: .top)
-        )
+        // 这条横带以前是一块 radius: 0 的方角玻璃，压在纯色背景上什么都采不到，
+        // 只剩一道 20% 白的糊痕 —— 就是标题底下那条谁都说不清是什么的横线。
+        // 删掉之后内容直接滚到标题下面，靠页面自己的留白隔开就够
     }
 
     // MARK: - 内容
