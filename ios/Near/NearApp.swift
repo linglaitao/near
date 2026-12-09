@@ -21,17 +21,13 @@ struct NearApp: App {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             NearEngine.shared.install { _ in
                 NearEngine.shared.start { _ in
-                    // MCP 登记**默认不开**。
+                    // MCP 登记：**先自测，通了才登记**（`NearMCPRegister.sync` 里做）。
                     //
-                    // 实测装上之后一涉及工具的对话就报「断了：服务器发出错误的响应」
-                    // （`NSURLErrorBadServerResponse`：URLSession 认为引擎回的不是合法 HTTP），
-                    // 而纯聊天正常。怀疑是引擎去连这个自研 server 时把工具列表那条路带崩了 ——
-                    // 我们的 `/mcp` 只处理 POST，而 streamable-http 的客户端会先开一个 GET 流，
-                    // 那一侧不对，引擎的 MCP 状态机就可能卡在那儿。
-                    //
-                    // 先把登记关掉，保证聊天和工具都能用；等 server 把 GET 那条补上再开。
-                    // 想开：设置里把 `near.mcpRegister` 打开（或在调试时手动调一次 `sync`）
-                    guard UserDefaults.standard.bool(forKey: "near.mcpRegister") else { return }
+                    // 上一版我因为「一涉及工具就断」把登记默认关了 —— 后来查下来
+                    // server 的握手、工具列表、405 全是照规范写的，当时的判断没有证据。
+                    // 现在改成：端点能握手就登记，让 AI 真的能指挥角色；
+                    // 握手不过就什么也不做，引擎那边顶多是「没这个工具」，
+                    // 不会因为一个半坏的端点把整张工具列表带崩。
                     Task { @MainActor in
                         // 没 describe 过的话 `namespace("mcp-manager")` 是 nil，
                         // 登记会静默跳过 —— 先把设置拉一遍

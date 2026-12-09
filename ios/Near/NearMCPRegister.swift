@@ -14,10 +14,60 @@ enum NearMCPRegister {
     /// 登记用的名字。换名字等于新开一条，旧条目会留在用户的配置里
     static let serverName = "near-local"
 
+    /// **登记之前先自测一遍**：自己连自己的 `/mcp`，走一次真实的
+    /// `initialize` 握手。
+    ///
+    /// 为什么要这一道：上一版是「不管三七二十一先登记」，结果装上之后
+    /// 一涉及工具的对话就报「服务器发出错误的响应」。那次我怀疑是 MCP，
+    /// 但后来查下来 server 的 initialize / tools-list / 405 全是照规范写的 ——
+    /// 也就是说当时的判断没有证据，关掉它只是求个心安。
+    ///
+    /// 与其猜，不如让它自己证明：握手不通就不登记。
+    /// 引擎那边连一个不存在的 server 顶多是「没这个工具」，
+    /// 好过一个半坏的端点把整张工具列表带崩。
+    static func probe(port: UInt16) async -> String? {
+        guard port > 0 else { return "端口还没拿到" }
+        guard let url = URL(string: "http://127.0.0.1:\(port)/mcp") else { return "地址不合法" }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        let body: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": [
+                "protocolVersion": "2025-06-18",
+                "capabilities": [String: Any](),
+                "clientInfo": ["name": "near-selfcheck", "version": "1"]
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return "请求体序列化失败"
+        }
+        req.httpBody = data
+        guard let (respData, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return "连不上自己的 /mcp"
+        }
+        guard http.statusCode == 200 else { return "initialize 回了 HTTP \(http.statusCode)" }
+        guard let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              obj["result"] != nil else {
+            return "initialize 的响应里没有 result"
+        }
+        return nil   // nil = 通
+    }
+
     /// 登记（或就地更新）一条。失败只打日志，不弹窗、不挡启动
     static func sync(port: UInt16) async {
         guard port > 0 else {
             NSLog("[near-mcp] 端口还是 0，等下一轮再登记")
+            return
+        }
+        // 先握手，通了才登记
+        if let why = await probe(port: port) {
+            NSLog("[near-mcp] 自测没过（\(why)），这次不登记 —— 让引擎连一个不存在的端点，好过连一个半坏的")
             return
         }
         let settings = EngineSettings.shared
