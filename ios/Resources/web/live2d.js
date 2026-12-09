@@ -761,9 +761,29 @@
         try { out[n] = Math.round(core.getParameterValueById(h) * 100) / 100; }
         catch (e) { out[n] = "err"; }
       });
-      out.gazeTX = Math.round(gazeTX * 100) / 100;
+    // 把一个模型认的所有参数名吐出来。参数写了、读回来也对，头就是不转 ——
+    // 那多半是这个模型的头压根不吃这个参数名。
+    // 用 core.parameters.ids（Cubism Core 里就是一张名字表）
+    window.__params = function () {
+      try {
+        var ids = (core.parameters && core.parameters.ids) || [];
+        return Array.prototype.slice.call(ids);
+      } catch (e) { return ["ERR:" + e.message]; }
+    };
+
+    out.gazeTX = Math.round(gazeTX * 100) / 100;
       out.gazeX = Math.round(gazeX * 100) / 100;
       return out;
+    };
+
+    // 把一个模型认的所有参数名吐出来。参数写了、读回来也对，头就是不转 ——
+    // 那多半是这个模型的头压根不吃这个参数名。
+    // core.parameters.ids 在 Cubism Core 里就是一张名字表
+    window.__params = function () {
+      try {
+        var ids = (core.parameters && core.parameters.ids) || [];
+        return Array.prototype.slice.call(ids);
+      } catch (e) { return ["ERR:" + e.message]; }
     };
 
     // 地址带 ?debug=1 就在左上角挂一行读数。

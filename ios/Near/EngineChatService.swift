@@ -88,7 +88,8 @@ final class EngineChatService: @unchecked Sendable {
         }
 
         boundBase = t.base
-        sessionId = nil
+        // 别在这儿把 sessionId 清掉。清了就会重新 create，
+        // 引擎那边每重启一次就多一条空会话 —— 网页端一看全是新的
         await closeSocket()
     }
 
@@ -141,15 +142,25 @@ final class EngineChatService: @unchecked Sendable {
 
     // MARK: - 会话
 
-    /// 引擎那头要有会话才有地方落消息。同一个 cwd 复用一个
+    /// 引擎那边那条会话的 id。**落盘存着** ——
+    /// 以前只放在内存里，引擎一重启就丢，于是每次都 session/create，
+    /// App 这边看着还是同一个会话，引擎网页端却多出一条全新的空会话
+    private let sessionKey = "near.engine.sessionId"
+
+    /// 引擎那头要有会话才有地方落消息。优先复用已经有的那一条
     private func ensureSession(_ t: (base: String, token: String), cwd: String) async throws -> String {
-        if let s = sessionId { return s }
+        if let s = sessionId, !s.isEmpty { return s }
+        if let saved = UserDefaults.standard.string(forKey: sessionKey), !saved.isEmpty {
+            sessionId = saved
+            return saved
+        }
         do {
             let value = try await rpc("session/create",
                                       args: ["request": ["cwd": cwd]],
                                       base: t.base)
             if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
                 sessionId = sid
+                UserDefaults.standard.set(sid, forKey: sessionKey)
                 return sid
             }
         } catch EngineChatError.remote(let code, _) where code == "gateway/arguments-invalid" {
@@ -157,6 +168,7 @@ final class EngineChatService: @unchecked Sendable {
             let value = try await rpc("session/create", args: ["request": [:]], base: t.base)
             if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
                 sessionId = sid
+                UserDefaults.standard.set(sid, forKey: sessionKey)
                 return sid
             }
         }
@@ -180,15 +192,28 @@ final class EngineChatService: @unchecked Sendable {
 
                     // 发消息
                     let reqId = UUID().uuidString
-                    _ = try await rpc("session/prompt", args: [
-                        "request": [
-                            "kind": "user",
-                            "requestId": reqId,
-                            "sessionId": sid,
-                            "mode": "queue",
-                            "content": [["type": "text", "text": text]]
-                        ]
-                    ], base: t.base)
+                    func postPrompt(_ sid: String) async throws {
+                        _ = try await rpc("session/prompt", args: [
+                            "request": [
+                                "kind": "user",
+                                "requestId": reqId,
+                                "sessionId": sid,
+                                "mode": "queue",
+                                "content": [["type": "text", "text": text]]
+                            ]
+                        ], base: t.base)
+                    }
+                    do {
+                        try await postPrompt(sid)
+                    } catch {
+                        // 存下来的那条会话可能已经不在引擎里了（重装运行时、清了数据）。
+                        // 丢掉它、重建一条，再发一次 —— 不然这里会一直失败，
+                        // 而且用户看到的是「发的消息没反应」
+                        sessionId = nil
+                        UserDefaults.standard.removeObject(forKey: sessionKey)
+                        let fresh = try await ensureSession(t, cwd: cwd)
+                        try await postPrompt(fresh)
+                    }
 
                     // 收流
                     try await readLoop(continuation)
