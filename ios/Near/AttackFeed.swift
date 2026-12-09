@@ -179,9 +179,12 @@ final class AttackStream {
         buffer += chunk
 
         var out = ""
-        while let nl = buffer.firstIndex(of: "\n") {
-            let line = String(buffer[buffer.startIndex..<nl])
-            buffer = String(buffer[buffer.index(after: nl)...])
+        // 扫过去，别边扫边切。以前每切一行就 `String(buffer[...])` 重建整个剩余串，
+        // 几千行的长回复是 O(n²)：打字过程中会明显一顿一顿（正文和 @@EV 混排时行特别多）
+        var consumed = buffer.startIndex
+        while let nl = buffer[consumed...].firstIndex(of: "\n") {
+            let line = String(buffer[consumed..<nl])
+            consumed = buffer.index(after: nl)
             lineCount += 1
             let kept = take(line)
             if kept.isEmpty && line.contains(Self.marker) {
@@ -189,6 +192,10 @@ final class AttackStream {
                 continue
             }
             out += kept + "\n"
+        }
+        // 循环走完才重建一次剩余缓冲
+        if consumed > buffer.startIndex {
+            buffer = String(buffer[consumed...])
         }
 
         // 尾巴：没有换行的那半行。它能是正文的一半，也能是 `@@EV {…}` 的一半，
