@@ -56,8 +56,8 @@ struct ChatView: View {
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
-    /// 点了「选择文本」才临时打开，平时关着，不然长按会被系统抢走
-    @State private var textSelectable = false
+    @State private var selectingText = ""
+    @State private var showSelectText = false
     /// 哪几条消息的思考过程被展开了
     @State private var openThinking: Set<UUID> = []
     /// 攻击可视化页面
@@ -142,6 +142,31 @@ struct ChatView: View {
                 guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
+            }
+        }
+        .sheet(isPresented: $showSelectText) {
+            NavigationStack {
+                ScrollView {
+                    SelectableTextView(text: selectingText)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .navigationTitle("选择文本")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("完成") {
+                            showSelectText = false
+                        }
+                    }
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("全选复制") {
+                            UIPasteboard.general.string = selectingText
+                            showSelectText = false
+                        }
+                    }
+                }
             }
         }
         .onChange(of: showModePanel) { v in
@@ -536,16 +561,6 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
-            // 平时关着：开了之后长按会被系统抢去做「复制／查询」，我们自己的菜单就弹不出来。
-            // 长按菜单里点「选择文本」才临时打开，点一下空白处收回去。
-            .modifier(TextSelectable(on: textSelectable))
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if textSelectable {
-                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { textSelectable = false }
-                    }
-                }
-            )
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
@@ -633,12 +648,13 @@ struct ChatView: View {
                     }
 
                     Button {
-                        // 打开之后长按文字就能拖选、能调出系统的拷贝气泡。
-                        // 必须延迟一下：菜单关掉的那一下手指抬起会触发外面的
-                        // TapGesture，立刻把开关又关回去，等于点了没用
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { textSelectable = true }
-                        }
+                        // 不再玩「临时打开 textSelection」那一套了。
+                        // textSelection 一开，长按会被系统抢走；可 contextMenu 还挂在同一个
+                        // 气泡上，长按永远是自定义菜单先弹 —— 两件事同一个手势，本来就排不开。
+                        // 改成把这段话单独摊到一个可选的页面里，用 UITextView，
+                        // 拖选、拷贝、查询全是系统原生那一套，不跟菜单抢
+                        selectingText = m.text
+                        showSelectText = true
                     } label: {
                         Label("选择文本", systemImage: "text.cursor")
                     }
@@ -1547,16 +1563,33 @@ struct BubbleShape: Shape {
 
 /// 可切换的文本选择：.enabled 和 .disabled 是两个不同类型，三元表达式推不出来，
 /// 只能铺成 builder 的两个分支。
-struct TextSelectable: ViewModifier {
-    let on: Bool
+/// 一个真的能选的文本视图。
+///
+/// 为什么要桥 UITextView：SwiftUI 的 `Text` 只有 `.textSelection(.enabled)` 一条路，
+/// 而它一打开就会把长按抢去做系统选择 —— 可同一个气泡上还挂着 `contextMenu`，
+/// 长按永远先弹自定义菜单，两件事抢同一个手势，本来就排不开。
+/// 把文字摊到一个独立的页面里用 UITextView，拖选 / 拷贝 / 查询全是系统原生那套，
+/// 不跟任何菜单抢
+struct SelectableTextView: UIViewRepresentable {
+    let text: String
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if on {
-            content.textSelection(.enabled)
-        } else {
-            content.textSelection(.disabled)
-        }
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.font = UIFont.preferredFont(forTextStyle: .body)
+        tv.adjustsFontForContentSizeCategory = true
+        tv.text = text
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        if tv.text != text { tv.text = text }
     }
 }
 
