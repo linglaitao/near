@@ -64,7 +64,15 @@
         if (STANDARD_PARAM.test(id)) continue;
         var def = core.getParameterDefaultValue(i);
         var cur = core.getParameterValue(i);
-        if (Math.abs(def - cur) > 0.001) core.setParameterValueById(i, def);
+        // 这里读的是 getParameterValue(i)（按索引），写也必须用 byIndex，
+        // 不然又是一处「按名写、按索引读」的错位
+        if (Math.abs(def - cur) > 0.001) {
+          if (typeof core.setParameterValueByIndex === "function") {
+            core.setParameterValueByIndex(i, def);
+          } else {
+            core.setParameterValueById(id, def);
+          }
+        }
       }
     } catch (e) {}
   }
@@ -375,6 +383,14 @@
   function setP(id, v) {
     var h = HANDLES[id];
     if (h === null || h === undefined) return;
+    // 按**索引**写，而且要用专门的 byIndex API。
+    // f234ecd 那次写成 setParameterValueById(index, v) —— 方法名里带 ById，
+    // 实际要的是 id handle，传 index 进去不抛异常、静默落到别处，
+    // 于是一路「写进去、读回来对、模型就是不转」。
+    // 也试过直接传参数名，Core 那层同样不认，所以走 byIndex 这一条
+    if (typeof core.setParameterValueByIndex === "function") {
+      try { core.setParameterValueByIndex(h, v); return; } catch (e) {}
+    }
     try { core.setParameterValueById(h, v); } catch (e) {}
   }
 

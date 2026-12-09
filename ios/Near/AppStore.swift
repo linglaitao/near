@@ -448,7 +448,7 @@ final class AppStore: ObservableObject {
             var lastWordPing = Date.distantPast
             do {
                 let stream = viaEngine
-                    ? EngineChatService.shared.stream(text: text, history: history)
+                    ? EngineChatService.shared.stream(text: text, history: history, appSession: sessionId)
                     : ChatService.shared.stream(history: history)
                 for try await piece in stream {
                     if Task.isCancelled { break }

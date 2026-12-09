@@ -142,15 +142,21 @@ final class EngineChatService: @unchecked Sendable {
 
     // MARK: - 会话
 
-    /// 引擎那边那条会话的 id。**落盘存着** ——
-    /// 以前只放在内存里，引擎一重启就丢，于是每次都 session/create，
-    /// App 这边看着还是同一个会话，引擎网页端却多出一条全新的空会话
-    private let sessionKey = "near.engine.sessionId"
+    /// 引擎那边那条会话的 id。**按 App 的会话分开存** ——
+    /// 以前全局只有一条，切了 App 的会话消息还是全进引擎那一条，
+    /// 网页端看着就永远是一个会话。现在一条对一条：
+    /// App 里开新会话 → 引擎里也新建一条；点哪条就是哪条
+    private func sessionKey(_ appSession: String) -> String {
+        "near.engine.sessionId.\(appSession)"
+    }
 
-    /// 引擎那头要有会话才有地方落消息。优先复用已经有的那一条
-    private func ensureSession(_ t: (base: String, token: String), cwd: String) async throws -> String {
+    /// 引擎那头要有会话才有地方落消息。优先复用这条 App 会话对应的那一条
+    private func ensureSession(_ t: (base: String, token: String),
+                               cwd: String,
+                               appSession: String) async throws -> String {
         if let s = sessionId, !s.isEmpty { return s }
-        if let saved = UserDefaults.standard.string(forKey: sessionKey), !saved.isEmpty {
+        let key = sessionKey(appSession)
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
             sessionId = saved
             return saved
         }
@@ -160,7 +166,7 @@ final class EngineChatService: @unchecked Sendable {
                                       base: t.base)
             if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
                 sessionId = sid
-                UserDefaults.standard.set(sid, forKey: sessionKey)
+                UserDefaults.standard.set(sid, forKey: key)
                 return sid
             }
         } catch EngineChatError.remote(let code, _) where code == "gateway/arguments-invalid" {
@@ -168,7 +174,7 @@ final class EngineChatService: @unchecked Sendable {
             let value = try await rpc("session/create", args: ["request": [:]], base: t.base)
             if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
                 sessionId = sid
-                UserDefaults.standard.set(sid, forKey: sessionKey)
+                UserDefaults.standard.set(sid, forKey: key)
                 return sid
             }
         }
@@ -178,14 +184,15 @@ final class EngineChatService: @unchecked Sendable {
     // MARK: - 流
 
     func stream(text: String,
-                history: [[String: String]]) -> AsyncThrowingStream<ChatService.Piece, any Error> {
+                history: [[String: String]],
+                appSession: String) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     guard let t = target else { throw EngineChatError.notRunning }
                     try await handshake(t)
                     let cwd = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
-                    let sid = try await ensureSession(t, cwd: cwd)
+                    let sid = try await ensureSession(t, cwd: cwd, appSession: appSession)
 
                     try await openSocket(t)
                     try await observe(t, sessionId: sid)
@@ -210,8 +217,8 @@ final class EngineChatService: @unchecked Sendable {
                         // 丢掉它、重建一条，再发一次 —— 不然这里会一直失败，
                         // 而且用户看到的是「发的消息没反应」
                         sessionId = nil
-                        UserDefaults.standard.removeObject(forKey: sessionKey)
-                        let fresh = try await ensureSession(t, cwd: cwd)
+                        UserDefaults.standard.removeObject(forKey: sessionKey(appSession))
+                        let fresh = try await ensureSession(t, cwd: cwd, appSession: appSession)
                         try await postPrompt(fresh)
                     }
 
