@@ -2850,10 +2850,12 @@ struct RichText: View {
                 } else {
                     // 表格解析不出来（只有一根竖线的正文、或者根本不是表）就当正文，
                     // 别为了「有竖线」把一句正常的话塞进格子
+                    // 不挂 `.frame(maxWidth: .infinity)`：那是「有几个字都占满」的意思。
+                    // 外层气泡封了 70% 屏宽当上限，这里再撑满，一句「哈喽」也会变成
+                    // 一整条满宽的气泡。左对齐交给外面那个 VStack 就够了
                     Text(attributed(block.body))
                         .font(.system(.callout))
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
