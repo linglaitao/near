@@ -621,18 +621,28 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             return saved
         }
 
-        // **不传 cwd**，让引擎用它自己的默认工作区。
+        // **必须显式传引擎自己的 workspace**，不能留空。
         //
-        // 之前这里传过 iOS 的 `Documents`，也传过 `guest/root/workspace` 的宿主机路径 ——
-        // 两种都错：引擎那边是个虚拟文件系统，它认的是 `/root/workspace` 这种**它自己
-        // 视角**的路径，宿主机路径塞进去它既建不出会话、`prompt` 也就无从谈起。
-        // 表现就是界面上那句「断了：服务器发出错误的响应」，而且引擎网页端
-        // 连那句话都看不到 —— 请求压根没进去。
+        // 实测装上去以后（`9a132be` 之前那版）是这样：
+        //   跑 12 个工具，8 个失败 ——
+        //     跑命令   → EACCES「工作目录不在授权工作区内」
+        //     改文件   → FS_PERMISSION_DENIED
+        //     搜文件   → SEARCH_FAILED
+        //   只有 read / 搜网页 能用
+        //   `working_directory` 显示会话落在
+        //   `/private/var/mobile/Containers/…/3333801E-…`（App 容器里一个 UUID 目录）
         //
-        // 工作目录不传，引擎按 profile 的默认值落；要换目录走 `working_directory` 工具，
-        // 那条路它是自己的语义，不会错。
+        // 原因：虚拟 shell 有一份「授权工作区」白名单，构造时写进去的是
+        // `guest/root/workspace`（见 `NearEngine.workspacePath` 那段注释）。
+        // 会话 cwd 不在白名单里，**所有走 shell 和 fs 的工具一律被拒**，
+        // 纯聊天不受影响（它不碰 shell），所以看着像"能用一半"。
+        //
+        // 传空 = 让引擎用它自己的默认值 = 那个 UUID 目录 = 全挂。
         _ = cwd
-        let value = try await rpc("session/create", args: ["request": [:]], base: t.base)
+        let workspace = NearEngine.shared.workspacePath
+        let value = try await rpc("session/create",
+                                  args: ["request": ["cwd": workspace]],
+                                  base: t.base)
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
             sessionId = sid
             UserDefaults.standard.set(sid, forKey: key)
