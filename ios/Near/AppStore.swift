@@ -200,7 +200,7 @@ final class AppStore: ObservableObject {
             await loadHistoryPage(reset: true)
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
-            refreshPermissionMode()
+            await refreshPermissionMode()
         }
     }
 
@@ -354,7 +354,8 @@ final class AppStore: ObservableObject {
     @Published var currentMode: AgentMode = AgentMode.engineUnknown {
         didSet {
             guard !applyingPermissionFromEngine else { return }
-            pushPermissionPreset(currentMode)
+            let picked = currentMode
+            Task { @MainActor in self.pushPermissionPreset(picked) }
         }
     }
 
@@ -456,41 +457,61 @@ final class AppStore: ObservableObject {
     private func bindEngineFacts() {
         let settings = EngineSettings.shared
         // 模型名：`llm-deepseek.models` 里 id → name
+        //
+        // 每个 sink 都往 `Task { @MainActor in … }` 里跳一下：
+        // `AppStore` 现在是 `@MainActor`（它整个就是 UI store），而 Combine 的
+        // sink 闭包是非隔离的。`.receive(on: RunLoop.main)` 只保证"跑在主线程"，
+        // 编译器不认它是 MainActor 上下文，所以得自己跳
         settings.$namespaces
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshModelTitle() }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshModelTitle() }
+            }
             .store(in: &engineSinks)
         settings.$loading
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshModelTitle() }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshModelTitle() }
+            }
             .store(in: &engineSinks)
 
         // 权限档：catalog（引擎有哪些档）+ 会话投影（这一屏现在是哪一档）
         EnginePermission.shared.$presets
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshPermissionMode() }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshPermissionMode() }
+            }
             .store(in: &engineSinks)
         EnginePermission.shared.$currentValue
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshPermissionMode() }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshPermissionMode() }
+            }
             .store(in: &engineSinks)
 
         // 工作目录：会话投影 `values.workingDirectory`
         EnginePermission.shared.$workingDirectory
             .receive(on: RunLoop.main)
             .sink { [weak self] path in
-                guard let self, let path, !path.isEmpty else { return }
-                self.workspaceEditAllowed = true
-                self.currentWorkspace = path
-                self.workspaceEditAllowed = false
+                Task { @MainActor in
+                    guard let self, let p = path, !p.isEmpty else { return }
+                    self.workspaceEditAllowed = true
+                    self.currentWorkspace = p
+                    self.workspaceEditAllowed = false
+                }
             }
             .store(in: &engineSinks)
 
-        refreshModelTitle()
-        refreshPermissionMode()
+        Task { @MainActor in
+            self.refreshModelTitle()
+            self.refreshPermissionMode()
+        }
     }
 
-    /// 模型显示名。拿不到就明说，不编
+    /// 模型显示名。拿不到就明说，不编。
+    /// 真值住在 `EngineSettings`（`@MainActor`），所以这里也得隔离 ——
+    /// 调用点一律从 `Task { @MainActor in … }` 里进
+    @MainActor
     func refreshModelTitle() {
         let settings = EngineSettings.shared
         let title: String
@@ -511,6 +532,7 @@ final class AppStore: ObservableObject {
     /// 静态文案，引擎根本没有对应的接口。现在这一条完全由引擎给：
     ///   `permissionPresets/catalog` 说明有哪些档
     ///   会话投影 `permissions.currentValue` 说明这一屏现在是哪一档
+    @MainActor
     func refreshPermissionMode() {
         let mode = EnginePermission.shared.mode
         guard currentMode.name != mode.name else { return }
@@ -523,6 +545,7 @@ final class AppStore: ObservableObject {
     ///
     /// `ChatView` 里 `store.currentMode = mode` 会走到这儿（didSet），
     /// 由它把命令发回引擎 —— 这就是"点了要发生"的那一半
+    @MainActor
     private func pushPermissionPreset(_ mode: AgentMode) {
         guard !mode.value.isEmpty else { return }
         guard mode.value != EnginePermission.shared.currentValue else { return }
@@ -543,43 +566,55 @@ final class AppStore: ObservableObject {
         let svc = EngineChatService.shared
         svc.$connection
             .receive(on: RunLoop.main)
-            .sink { [weak self] s in self?.engineConnection = s }
+            .sink { [weak self] s in
+                Task { @MainActor in self?.engineConnection = s }
+            }
             .store(in: &engineSinks)
         svc.$approval
             .receive(on: RunLoop.main)
-            .sink { [weak self] a in self?.approval = a }
+            .sink { [weak self] a in
+                Task { @MainActor in self?.approval = a }
+            }
             .store(in: &engineSinks)
         svc.$approvalNotice
             .receive(on: RunLoop.main)
-            .sink { [weak self] n in self?.approvalNotice = n }
+            .sink { [weak self] n in
+                Task { @MainActor in self?.approvalNotice = n }
+            }
             .store(in: &engineSinks)
         svc.$unknownEvents
             .receive(on: RunLoop.main)
-            .sink { [weak self] e in self?.unknownEvents = e }
+            .sink { [weak self] e in
+                Task { @MainActor in self?.unknownEvents = e }
+            }
             .store(in: &engineSinks)
         svc.$userQuestion
             .receive(on: RunLoop.main)
-            .sink { [weak self] q in self?.userQuestion = q }
+            .sink { [weak self] q in
+                Task { @MainActor in self?.userQuestion = q }
+            }
             .store(in: &engineSinks)
         svc.$userQuestionNotice
             .receive(on: RunLoop.main)
-            .sink { [weak self] n in self?.userQuestionNotice = n }
+            .sink { [weak self] n in
+                Task { @MainActor in self?.userQuestionNotice = n }
+            }
             .store(in: &engineSinks)
         NearEngine.shared.$phase
             .receive(on: RunLoop.main)
             .sink { [weak self] phase in
-                if phase == .running {
-                    EngineChatService.shared.connect()
-                    // 引擎起来了才是拉真值的时候：模型清单 + 权限档。
-                    // 之前这两样都是写死的假数据，界线就在这儿
-                    Task { @MainActor in
+                Task { @MainActor in
+                    if phase == .running {
+                        EngineChatService.shared.connect()
+                        // 引擎起来了才是拉真值的时候：模型清单 + 权限档。
+                        // 之前这两样都是写死的假数据，界线就在这儿
                         await EngineSettings.shared.refresh()
                         await EnginePermission.shared.refreshCatalog()
                         self?.refreshModelTitle()
                         self?.refreshPermissionMode()
+                    } else if phase == .idle || phase == .error || phase == .notInstalled {
+                        EngineChatService.shared.disconnect()
                     }
-                } else if phase == .idle || phase == .error || phase == .notInstalled {
-                    EngineChatService.shared.disconnect()
                 }
             }
             .store(in: &engineSinks)

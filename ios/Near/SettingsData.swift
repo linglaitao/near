@@ -151,8 +151,9 @@ enum SettingsData {
 
     static let addChannelPage = SettingPage(title: "添加渠道", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "引擎不支持", kind: .readonly(value: "只能只读"), value: "只能只读",
-                       desc: "第三方服务商在 llm-pi-ai.providers，结构太深，App 只做只读摘要 + 原始 JSON；要加去网页端")
+            SettingRow(label: "引擎不支持", kind: .readonly(value: "只能只读"),
+                       desc: "第三方服务商在 llm-pi-ai.providers，结构太深，App 只做只读摘要 + 原始 JSON；要加去网页端",
+                       value: "只能只读")
         ])
     ])
 
