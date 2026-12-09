@@ -1615,7 +1615,7 @@ struct SelectableTextView: UIViewRepresentable {
 /// 以前就是一句 `Text(m.text)`，于是引擎回来的 markdown **原样显示**：
 /// `**加粗**` 带着星号，表格是一堆 `|---|---|`，正文里全是符号。
 /// 这里分两路：
-///   · 含表格行的 —— 按等宽排、能横向滚。不硬解表格，但至少对齐、不糊成一团
+///   · 表格行 —— 解析成真的表格（`MarkdownTable`），竖排格子、正常换行、不横滚
 ///   · 其余 —— 交给 `AttributedString(markdown:)` 处理行内样式（粗体 / 斜体 / 行内代码 / 链接）
 /// 只用 inline 语法，块级（标题、列表、表格）交给上面那条分支，避免解析出奇怪的空行
 struct RichText: View {
@@ -1632,7 +1632,7 @@ struct RichText: View {
         var inTable = false
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
-            let isTable = line.trimmingCharacters(in: .whitespaces).hasPrefix("|")
+            let isTable = MarkdownTableModel.looksLikeRow(line)
             if isTable != inTable {
                 if !buf.isEmpty {
                     out.append((inTable, buf.joined(separator: "\n")))
@@ -1656,23 +1656,342 @@ struct RichText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                if block.table {
-                    // 表格按等宽排、能横滚。不硬解成格子（那得写一个真正的表格渲染器），
-                    // 但至少对齐、不把正文也拖下水
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(block.body)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if block.table, let model = MarkdownTableModel.parse(block.body) {
+                    MarkdownTable(model: model)
                 } else {
+                    // 表格解析不出来（只有一根竖线的正文、或者根本不是表）就当正文，
+                    // 别为了「有竖线」把一句正常的话塞进格子
                     Text(attributed(block.body))
                         .font(.system(.callout))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Markdown 表格
+
+/// 列的对齐标记：`---` / `---:` / `:---` / `:---:`
+private enum TableAlign {
+    case leading, center, trailing
+}
+
+/// 一张解析好的表。
+///
+/// 解析的边界情况都在这一个地方收拾：
+///   · 首尾竖线可有可无（`| a | b |` 和 `a | b` 都认）
+///   · `\|` 是单元格里的字面竖线，不当分隔符；只把 `\|` 还原成 `|`，
+///     其它反斜杠转义（`\*`、`\_`）原样留给行内 markdown 去还原
+///   · 行尾的 `|` 如果是 `\|` 结尾就不剥（那是内容）
+///   · 短行按最长列数补空串，不补的话各行的均分宽度会各算各的，竖线对不齐
+private struct MarkdownTableModel {
+    let header: [String]
+    let rows: [[String]]
+    let aligns: [TableAlign]
+    let columnCount: Int
+
+    func align(_ i: Int) -> TableAlign {
+        i < aligns.count ? aligns[i] : .leading
+    }
+
+    /// 这一行像不像表格行。有前导 `|` 直接算；
+    /// 没前导的（GFM 允许 `a | b`）要求至少出现一个**未转义**的竖线
+    static func looksLikeRow(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return false }
+        if t.hasPrefix("|") { return true }
+        var bars = 0
+        var escaped = false
+        for ch in t {
+            if escaped { escaped = false; continue }
+            if ch == "\\" { escaped = true; continue }
+            if ch == "|" { bars += 1 }
+        }
+        return bars >= 1
+    }
+
+    static func parse(_ raw: String) -> MarkdownTableModel? {
+        let lines = raw
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String($0) }
+            .filter { looksLikeRow($0) }
+        guard !lines.isEmpty else { return nil }
+
+        let split = lines.map { splitRow($0) }
+        var header: [String]
+        var body: [[String]]
+        var aligns: [TableAlign] = []
+
+        if split.count >= 2, split[1].allSatisfy(isSeparator) {
+            // 标准写法：表头 + `|---|---|` + 数据
+            aligns = split[1].map(alignOf)
+            header = split[0]
+            body = Array(split.dropFirst(2))
+        } else if split[0].allSatisfy(isSeparator) {
+            // 有人直接从分隔行开始写：表头留空，别把 `---` 当数据
+            aligns = split[0].map(alignOf)
+            header = split[0].map { _ in "" }
+            body = Array(split.dropFirst())
+        } else {
+            // 引擎偶尔漏掉分隔行：首行按表头处理，至少不丢结构。
+            // 但「A | B」两行两列这种，正文里本来就常见，宁可当句子 ——
+            // 要求多一行数据、或者至少三列，才认成表
+            guard split.count >= 3 || split[0].count >= 3 else { return nil }
+            header = split[0]
+            body = Array(split.dropFirst())
+        }
+
+        // 只有一行、又没有分隔行 —— 更像正文里带竖线的一句话，不当表
+        guard !(body.isEmpty && aligns.isEmpty) else { return nil }
+
+        let cols = ([header.count] + body.map { $0.count }).max() ?? 0
+        // 单列只在写了分隔行时才认 —— 否则正文里「一行一个竖线」的句子会被塞进表
+        guard cols >= 2 || !aligns.isEmpty else { return nil }
+
+        func pad(_ arr: [String], _ n: Int) -> [String] {
+            n > arr.count ? arr + Array(repeating: "", count: n - arr.count) : arr
+        }
+
+        return MarkdownTableModel(
+            header: pad(header, cols),
+            rows: body.map { pad($0, cols) },
+            aligns: aligns,
+            columnCount: cols
+        )
+    }
+
+    /// 按未转义的 `|` 切格子
+    private static func splitRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        // 行尾竖线可有可无；但 `\|` 结尾是内容里的竖线，不能当边界剥掉
+        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+
+        var cells: [String] = []
+        var cur = ""
+        var escaped = false
+        for ch in s {
+            if escaped {
+                if ch == "|" {
+                    cur.append("|")
+                } else {
+                    // 其它转义原样留着，交给行内 markdown
+                    cur.append("\\")
+                    cur.append(ch)
+                }
+                escaped = false
+                continue
+            }
+            if ch == "\\" { escaped = true; continue }
+            if ch == "|" {
+                cells.append(cur)
+                cur = ""
+                continue
+            }
+            cur.append(ch)
+        }
+        if escaped { cur.append("\\") }
+        cells.append(cur)
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// 分隔格：`---` / `:--` / `--:` / `:-:`，对齐标记剥掉后必须剩下纯横线
+    private static func isSeparator(_ cell: String) -> Bool {
+        var s = cell.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty else { return false }
+        if s.hasPrefix(":") { s.removeFirst() }
+        if s.hasSuffix(":") { s.removeLast() }
+        guard !s.isEmpty else { return false }
+        return s.allSatisfy { $0 == "-" }
+    }
+
+    private static func alignOf(_ cell: String) -> TableAlign {
+        let s = cell.trimmingCharacters(in: .whitespaces)
+        let left = s.hasPrefix(":")
+        let right = s.hasSuffix(":")
+        if left && right { return .center }
+        if right { return .trailing }
+        return .leading
+    }
+}
+
+/// 一张真的表。
+///
+/// 宽度靠「每格 `.frame(maxWidth: .infinity)` 均分」对齐：所有格子是同一种
+/// flexible 尺寸，HStack 就会平分成等宽列，各行之间自然竖着对齐 —— 不用
+/// `Grid`（它的列宽由内容撑，内容一长照样溢出屏），也就不要横向滚动了。
+/// 列太多时（≥4）每列被压得太窄，退回「一行一条」的字段列表。
+private struct MarkdownTable: View {
+    let model: MarkdownTableModel
+
+    private let radius: CGFloat = 12
+
+    /// 表头整行都空（`|---|---|` 直接开头的畸形表）就不画那一行，
+    /// 不然顶上会多一条没字的淡色横条
+    private var showsHeader: Bool {
+        !model.header.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    var body: some View {
+        if useStacked {
+            stacked
+        } else {
+            gridded
+        }
+    }
+
+    /// 什么时候不按格子排。两条：
+    ///   · 列数 ≥ 4 —— 手机上一屏三等分都嫌窄，四列只剩不到 60pt
+    ///   · 三列但格子偏长 —— 均分后每格只有六七个字，中文会一字一行，
+    ///     不如直接摊成「一行一条」，仍然不横滚
+    private var useStacked: Bool {
+        if model.columnCount >= 4 { return true }
+        return model.columnCount == 3 && longestCell > 12
+    }
+
+    private var longestCell: Int {
+        (model.header + model.rows.flatMap { $0 }).map(\.count).max() ?? 0
+    }
+
+    // MARK: 常规表（≤3 列）
+
+    private var gridded: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsHeader { row(model.header, isHeader: true) }
+            ForEach(Array(model.rows.enumerated()), id: \.offset) { idx, cells in
+                if showsHeader || idx > 0 { divider }
+                row(cells, isHeader: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(Palette.cardSoft)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Palette.hairline.opacity(0.12), lineWidth: 0.8)
+        )
+    }
+
+    private func row(_ cells: [String], isHeader: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ForEach(0..<model.columnCount, id: \.self) { i in
+                cell(i < cells.count ? cells[i] : "",
+                     isHeader: isHeader,
+                     align: model.align(i))
+                    .frame(maxWidth: .infinity, alignment: swiftAlign(model.align(i)))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        // 表头淡底。压在 cardSoft 上面，只借一点灰蓝，不抢正文
+        .background(isHeader ? Palette.hairline.opacity(0.10) : Color.clear)
+    }
+
+    // MARK: 列多时的紧凑排法（一行一条）
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(model.rows.enumerated()), id: \.offset) { idx, cells in
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(0..<model.columnCount, id: \.self) { i in
+                        field(i < cells.count ? cells[i] : "",
+                              label: i < model.header.count ? model.header[i] : "")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if idx < model.rows.count - 1 { divider }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(Palette.cardSoft)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Palette.hairline.opacity(0.12), lineWidth: 0.8)
+        )
+    }
+
+    /// 一条「表头小字 + 值」
+    private func field(_ value: String, label: String) -> some View {
+        let l = label.trimmingCharacters(in: .whitespaces)
+        let v = value.trimmingCharacters(in: .whitespaces)
+        return VStack(alignment: .leading, spacing: 1.5) {
+            if !l.isEmpty {
+                Text(inline(l))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Palette.dim)
+            }
+            if v.isEmpty {
+                Text(verbatim: "—")
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.dim)
+            } else {
+                Text(inline(v))
+                    .font(.system(.footnote))
+                    .foregroundStyle(Palette.inkSoft)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 零件
+
+    /// 单个格子。字号比正文（callout）小一档，行内 markdown 照常渲染
+    private func cell(_ raw: String, isHeader: Bool, align: TableAlign) -> some View {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        return Group {
+            if s.isEmpty {
+                // 空单元格补一个破折号，行高才不会塌，也看得出这里是空的
+                Text(verbatim: "—")
+                    .foregroundStyle(Palette.dim)
+            } else {
+                Text(inline(s))
+                    .foregroundStyle(isHeader ? Palette.ink : Palette.inkSoft)
+            }
+        }
+        .font(.system(.footnote, weight: isHeader ? .semibold : .regular))
+        .multilineTextAlignment(textAlign(align))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(Palette.hairline.opacity(0.12))
+            .frame(height: 0.8)
+    }
+
+    private func inline(_ s: String) -> AttributedString {
+        (try? AttributedString(
+            markdown: s,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(s)
+    }
+
+    private func swiftAlign(_ a: TableAlign) -> Alignment {
+        switch a {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    private func textAlign(_ a: TableAlign) -> TextAlignment {
+        switch a {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
         }
     }
 }
