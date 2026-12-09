@@ -211,10 +211,9 @@ struct ChatView: View {
         } message: {
             Text("长按会话名也能改，空白就当没填。")
         }
-        // 提示条从**底部**弹，不从顶上落。
-        // 顶上那块永远有东西抢：圆脸时她在，全身时她也在，怎么算都能糊住。
-        // 底下输入条上方那条缝是空的，谁也压不到
-        .overlay(alignment: .bottom) {
+        // 提示条落在她脸那一带。主人说这样正好 —— 之前我以为糊住她是毛病，
+        // 挪到底部，他反而说「这样就行啊我要的就是这样」。留着
+        .overlay(alignment: .top) {
             if let t = toastText {
                 Text(t)
                     .font(.system(.caption, weight: .medium))
@@ -222,8 +221,8 @@ struct ChatView: View {
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
                     .background(Capsule().fill(Palette.ink.opacity(0.9)))
-                    .padding(.bottom, composerGap + 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.top, Screen.top + 68)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
                             withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { toastText = nil }
