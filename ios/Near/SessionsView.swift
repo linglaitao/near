@@ -3,6 +3,8 @@ import SwiftUI
 struct SessionsView: View {
 
     @ObservedObject var store: AppStore
+    /// 会话列表改成读引擎 —— 引擎是唯一事实源，本地那份不再当账本
+    @EnvironmentObject private var engine: EngineState
     var openSettings: (String) -> Void
     var close: () -> Void
 
@@ -12,7 +14,7 @@ struct SessionsView: View {
     @State private var sortBy = 0
     @State private var search = ""
     @State private var pickedWS = "默认工作区"
-    @State private var pickedMode = "无限制模式"
+    @State private var pickedMode = "标准模式"
     @State private var newModel = "flash"
     @State private var wsExpanded = false
     @State private var modeExpanded = false
@@ -21,21 +23,43 @@ struct SessionsView: View {
 
     private static let collapsedCount = 8
 
-    /// 搜过的、排过序的列表。以前 sortBy 只在菜单里改，列表压根没动过
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f
+    }()
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM-dd"; return f
+    }()
+
+    private static func timeText(_ d: Date?) -> String {
+        guard let d = d else { return "" }
+        return (Calendar.current.isDateInToday(d) ? timeFmt : dateFmt).string(from: d)
+    }
+
+    /// 引擎的行 → 列表用的 Session。只映射字段，不自己造名字：
+    /// 引擎没标题就显示「（无标题会话）」，别编一个「新会话」出来
+    private var engineSessions: [Session] {
+        engine.sessions.map { row in
+            var s = Session(name: row.displayTitle,
+                            time: Self.timeText(row.updatedDate))
+            s.sid = row.id
+            s.updatedAt = row.updatedDate ?? .distantPast
+            return s
+        }
+    }
+
+    /// 搜过的、排过序的列表。
+    /// 数据源换成引擎了 —— 以前读的是本地 SessionStore，跟引擎各记各的账，
+    /// 所以列表里全叫「新会话」，引擎那边明明有标题
     private var visibleSessions: [Session] {
-        var out = store.sessions
+        var out = engineSessions
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
-            out = out.filter {
-                $0.name.lowercased().contains(q) || $0.preview.lowercased().contains(q)
-            }
+            out = out.filter { $0.name.lowercased().contains(q) }
         }
-        out.sort { a, b in
-            // 置顶永远压在最上面，跟排序方式无关
-            if a.pinned != b.pinned { return a.pinned }
-            if sortBy == 1 { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
-            return a.updatedAt > b.updatedAt
+        if sortBy == 1 {
+            out.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
+        // sortBy == 0 不排 —— 引擎那头已经按 updatedAt 从新到旧给了
         return out
     }
 
@@ -62,7 +86,7 @@ struct SessionsView: View {
         }
         .ignoresSafeArea()
         // 每次打开都从磁盘刷一遍，不然删了、改了还是旧列表
-        .onAppear { store.reloadSessions() }
+        .task { await engine.refreshSessions() }
     }
 
     private var navBar: some View {
@@ -147,7 +171,11 @@ struct SessionsView: View {
                 } else {
                     ForEach(shownSessions) { s in
                         Button {
-                            store.selectSession(s)
+                            // 点进去先钉住引擎那条会话的 id。
+                            // store.selectSession(s) 走的是本地 SessionStore.load(sid)，
+                            // 引擎的 session-… 在本地磁盘上根本不存在，点了什么都不会发生。
+                            // 「读历史消息」得等 session/observeEvent 那条流做完，属于下一轮
+                            store.sessionId = s.sid
                             store.showSessions = false
                         } label: {
                             HStack(spacing: 10) {

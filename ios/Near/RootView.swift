@@ -18,6 +18,7 @@ struct RootView: View {
             // 会话列表还是全屏盖上来，它不属于任何一个 tab
             if store.showSessions {
                 SessionsView(store: store, openSettings: openSettings, close: closeSessions)
+                    .environmentObject(EngineState.shared)
                     .transition(.move(edge: .leading))
                     .zIndex(5)
             }
