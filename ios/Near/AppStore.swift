@@ -393,7 +393,9 @@ final class AppStore: ObservableObject {
 
     /// 当前工作目录。真值来自会话投影 `values.workingDirectory`（实测有这个字段），
     /// 不是一个写死的「默认工作区」
-    @Published var currentWorkspace: String = "引擎没给" {
+    /// 当前工作目录。真值来自会话投影 `values.workingDirectory`（实测有这个字段），
+    /// 没读到就空串 —— 界面上显示「默认工作区」，不要写「引擎没给」
+    @Published var currentWorkspace: String = "" {
         didSet {
             // 引擎没有「切工作区」的对外接口（`workspace` 命名空间只有
             // workspaceController / directoryPickerController，这一轮没验到列举与切换），

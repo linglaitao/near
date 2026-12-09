@@ -1377,10 +1377,13 @@ struct ChatView: View {
                 .foregroundStyle(Palette.iconDeep)
 
             HStack(spacing: 10) {
-                pill(icon: "folder", text: store.currentWorkspace) {
+                // 工作目录没读到的时候别写「引擎没给」—— 那不像人话，
+                // 而且让人以为引擎坏了。写「默认工作区」，它本来就是这个意思
+                pill(icon: "folder",
+                     text: store.currentWorkspace.isEmpty ? "默认工作区" : store.currentWorkspace) {
                     showWorkspacePicker = true
                 }
-                pill(icon: "square.grid.2x2", text: store.currentMode.name) {
+                pill(icon: "square.grid.2x2", text: store.currentMode.shortName) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }

@@ -279,7 +279,7 @@ struct AgentMode: Identifiable, Equatable {
     var id: String { value }
 
     /// 引擎还没给出档位时占位。**不是一档权限**，界面上不该当成可选项
-    static let engineUnknown = AgentMode(value: "", name: "引擎没给", desc: nil)
+    static let engineUnknown = AgentMode(value: "", name: "档位未读到", desc: nil)
 
     /// 引擎给的全部档位。
     ///
@@ -291,6 +291,23 @@ struct AgentMode: Identifiable, Equatable {
     /// **不再有那四个假选项**（标准 / PTC / 极简 / 创造）：引擎根本没有对应接口，
     /// 摆出来就是四个点了不发生的开关
     static var all: [AgentMode] { AgentModeCatalog.shared.presets }
+
+    /// 胶囊里显示的那个词。
+    ///
+    /// 引擎给的 `name` 是英文 id（`workspace-write`），而 `desc` 是「工作区可写：能改当前工作区…」
+    /// 一整句 —— 两个都不适合塞进那个小胶囊。这里按 `value` 给一个短名字，
+    /// 跟 `describe` 里的中文保持一套说法
+    var shortName: String {
+        switch value {
+        case "read-only": return "只读"
+        case "workspace-write": return "工作区可写"
+        case "danger-full-access": return "完全访问"
+        default:
+            // 引擎加了新档位：不编中文，照它给的 name 显示；
+            // 连 name 都没有才退回占位
+            return name.isEmpty ? "档位未读到" : name
+        }
+    }
 
     /// 引擎只给 `value` + `name`，没有中文说明。人话在这儿补：
     /// 三档的语义是引擎定的（沙箱模式 × 审批策略的组合），这里只是翻译

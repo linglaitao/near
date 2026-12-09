@@ -951,8 +951,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // `/var/mobile/…/Documents` 上，引擎那边查不到这个目录，
         // 第一句话就回 `working-directory: directory does not exist`。
         // 界面上正是「断了：working-directory: directory does not exist…」
+        //
+        // `keys` 先转成 Array 再遍历：边枚举边删，哪怕底层是快照也不该赌
         let d = UserDefaults.standard
-        for k in d.dictionaryRepresentation().keys where k.hasPrefix(Self.sessionKeyPrefix) {
+        let keys = Array(d.dictionaryRepresentation().keys)
+        for k in keys where k.hasPrefix(Self.sessionKeyPrefix) {
             d.removeObject(forKey: k)
         }
     }
