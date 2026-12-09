@@ -21,9 +21,17 @@ struct NearApp: App {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             NearEngine.shared.install { _ in
                 NearEngine.shared.start { _ in
-                    // 引擎一起来就把 MCP 端点登记进去。
-                    // 顺序不能反：引擎启动时才读 mcp-manager 那份配置，
-                    // 早登记的它看不见，晚于这一轮又得等下次启动
+                    // MCP 登记**默认不开**。
+                    //
+                    // 实测装上之后一涉及工具的对话就报「断了：服务器发出错误的响应」
+                    // （`NSURLErrorBadServerResponse`：URLSession 认为引擎回的不是合法 HTTP），
+                    // 而纯聊天正常。怀疑是引擎去连这个自研 server 时把工具列表那条路带崩了 ——
+                    // 我们的 `/mcp` 只处理 POST，而 streamable-http 的客户端会先开一个 GET 流，
+                    // 那一侧不对，引擎的 MCP 状态机就可能卡在那儿。
+                    //
+                    // 先把登记关掉，保证聊天和工具都能用；等 server 把 GET 那条补上再开。
+                    // 想开：设置里把 `near.mcpRegister` 打开（或在调试时手动调一次 `sync`）
+                    guard UserDefaults.standard.bool(forKey: "near.mcpRegister") else { return }
                     Task { @MainActor in
                         // 没 describe 过的话 `namespace("mcp-manager")` 是 nil，
                         // 登记会静默跳过 —— 先把设置拉一遍

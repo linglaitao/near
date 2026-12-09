@@ -933,7 +933,22 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 界面看着是新的，引擎里全堆在旧的里面
     func unbindEngineSession() {
         sessionId = nil
+        // **UserDefaults 里那条映射也得清**。
+        //
+        // 只清内存的话，`ensureSession` 第二句 `if let saved = UserDefaults…`
+        // 会立刻把它捡回来 —— 新会话照样灌进上一条引擎会话。
+        // 而那条会话可能是老版本建的、工作目录还绑在宿主的
+        // `/var/mobile/…/Documents` 上，引擎那边查不到这个目录，
+        // 第一句话就回 `working-directory: directory does not exist`。
+        // 界面上正是「断了：working-directory: directory does not exist…」
+        let d = UserDefaults.standard
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix(Self.sessionKeyPrefix) {
+            d.removeObject(forKey: k)
+        }
     }
+
+    /// `sessionKey` 的前缀。清缓存时按它扫
+    private static let sessionKeyPrefix = "near.engine.sessionId."
 
 
     /// 把一条 `approval/request` 收成 UI 能弹的东西。
