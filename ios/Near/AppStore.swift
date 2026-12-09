@@ -455,6 +455,15 @@ final class AppStore: ObservableObject {
     /// 为什么不一进页面读一次：引擎那边模型可以被网页端改掉 / 可以换一份
     /// settings 文档，读一次就定住的话 App 上显示的是旧值，看着像"前端自己记着"
     private func bindEngineFacts() {
+        // `$loading` / `$presets` 这些投影是 `@MainActor` 隔离的
+        // （`EngineSettings` / `EnginePermission` 本身都是 @MainActor），
+        // 而 `init()` 不是。所以整段订阅的建立也得跳上主线程，
+        // 不能在 init 里直接读那些 publisher
+        Task { @MainActor [weak self] in self?.bindEngineFactsOnMain() }
+    }
+
+    @MainActor
+    private func bindEngineFactsOnMain() {
         let settings = EngineSettings.shared
         // 模型名：`llm-deepseek.models` 里 id → name
         //
@@ -502,10 +511,8 @@ final class AppStore: ObservableObject {
             }
             .store(in: &engineSinks)
 
-        Task { @MainActor in
-            self.refreshModelTitle()
-            self.refreshPermissionMode()
-        }
+        refreshModelTitle()
+        refreshPermissionMode()
     }
 
     /// 模型显示名。拿不到就明说，不编。
