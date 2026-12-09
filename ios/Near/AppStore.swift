@@ -1077,9 +1077,14 @@ final class AppStore: ObservableObject {
                     }
                 }
             } catch {
-                let msg = (error as? EngineChatService.EngineChatError)?.errorDescription
+                // **把引擎给的错误码也带上**：光说「服务器发出错误的响应」
+                // 我连是请求没进去、还是模型那头拒了都分不出来
+                var msg = (error as? EngineChatService.EngineChatError)?.errorDescription
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
+                if case .remote(let code, _)? = error as? EngineChatService.EngineChatError {
+                    msg += "（\(code)）"
+                }
                 appendNotice("断了：\(msg)")
             }
 

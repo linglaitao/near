@@ -566,23 +566,23 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             sessionId = saved
             return saved
         }
-        do {
-            let value = try await rpc("session/create",
-                                      args: ["request": ["cwd": cwd]],
-                                      base: t.base)
-            if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
-                sessionId = sid
-                UserDefaults.standard.set(sid, forKey: key)
-                return sid
-            }
-        } catch EngineChatError.remote(let code, _) where code == "gateway/arguments-invalid" {
-            // 老版本可能要 workspaceId，退一步再试
-            let value = try await rpc("session/create", args: ["request": [:]], base: t.base)
-            if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
-                sessionId = sid
-                UserDefaults.standard.set(sid, forKey: key)
-                return sid
-            }
+
+        // **不传 cwd**，让引擎用它自己的默认工作区。
+        //
+        // 之前这里传过 iOS 的 `Documents`，也传过 `guest/root/workspace` 的宿主机路径 ——
+        // 两种都错：引擎那边是个虚拟文件系统，它认的是 `/root/workspace` 这种**它自己
+        // 视角**的路径，宿主机路径塞进去它既建不出会话、`prompt` 也就无从谈起。
+        // 表现就是界面上那句「断了：服务器发出错误的响应」，而且引擎网页端
+        // 连那句话都看不到 —— 请求压根没进去。
+        //
+        // 工作目录不传，引擎按 profile 的默认值落；要换目录走 `working_directory` 工具，
+        // 那条路它是自己的语义，不会错。
+        _ = cwd
+        let value = try await rpc("session/create", args: ["request": [:]], base: t.base)
+        if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
+            sessionId = sid
+            UserDefaults.standard.set(sid, forKey: key)
+            return sid
         }
         throw EngineChatError.noSession
     }
@@ -613,11 +613,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     }
                     setConnection(.connecting)
                     try await handshake(t)
-                    // 工作目录用**引擎自己的 workspace**，不是 iOS 的 Documents。
-                    // 虚拟 shell 的白名单里只有 guest/root/workspace；传 Documents
-                    // 进去就是那句「工作目录不在授权工作区内」，换哪个目录都一样
-                    let cwd = NearEngine.shared.workspacePath
-                    let sid = try await ensureSession(t, cwd: cwd, appSession: appSession)
+                    // 工作目录交给引擎自己定：它认的是虚拟文件系统里的路径，
+                    // 我们这边给不了对的话（详见 `ensureSession` 里的注释）
+                    let sid = try await ensureSession(t, cwd: "", appSession: appSession)
 
                     // 接管 socket：重连泵可能正占着它，先停掉再开
                     stopIdlePump()
