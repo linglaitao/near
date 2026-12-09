@@ -138,11 +138,32 @@ struct Attachment: Identifiable, Equatable {
 
 struct ChatMessage: Identifiable, Equatable {
     enum Role { case her, me }
+
+    /// 这条气泡是从哪来的。
+    ///
+    /// 加这一层的理由：会话历史是**只读回放**（从引擎一页页读回来的），
+    /// 这一轮正在发的消息是**正在追加**。两边混进同一个 `items` 数组之后，
+    /// 至少得能分辨「这条能不能删 / 能不能从这里分叉」——
+    /// 历史气泡删掉只是本地消失，下次点进来又从引擎读回来了，
+    /// 那不如不给它挂这两个手势
+    enum Origin {
+        case local
+        case history
+    }
+
     var id = UUID()
     var role: Role
     var text: String
     /// 她「想」的过程（reasoning_content）。空串表示这轮没开思考
     var thinking: String = ""
+    /// 这条带出去的图（原始字节，装成界面能直接画的样子）。
+    ///
+    /// 以前只把图塞进 `pendingImages` 发给引擎，**界面上没留副本** ——
+    /// 于是主人发完一张图，自己那侧只看见一个空的蓝气泡。
+    /// 图发出去了，只是他自己看不见
+    var images: [Data] = []
+    /// 默认是本地这一轮产生的；从引擎历史读回来的标 `.history`
+    var origin: Origin = .local
 }
 
 struct ToolLine: Identifiable, Equatable {

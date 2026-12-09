@@ -66,20 +66,36 @@ final class AppStore: ObservableObject {
         sessionName = "新会话"
         isEmptySession = true
         input = ""
+        // 上一条引擎会话的绑定必须摘掉，否则下一句话会灌进**上一条**引擎会话
+        EngineChatService.shared.unbindEngineSession()
+        // 新一屏不是任何引擎会话的回放：历史状态全清掉，
+        // 否则发了第一条消息之后还有人去翻上一屏的"更早消息"
+        viewingEngineHistory = false
+        historyLoading = false
+        historyError = nil
+        historyHasMore = false
+        historyOldestSeq = nil
         persistSession()
     }
 
-    /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀
+    /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀。
+    ///
+    /// **只存 `.local` 的**：从引擎读回来的历史已经是引擎那边的账本了，
+    /// 再抄一份到本地，等于把同一段对话存两处 —— 哪天引擎那边多了一句，
+    /// 本地这份就是旧的，打开时到底显示哪份又得再争一次
     func persistSession() {
-        guard !items.isEmpty || sessionName != "新会话" else { return }
+        let localOnly = items.compactMap { item -> ChatMessage? in
+            guard case .msg(let m) = item, m.origin == .local else { return nil }
+            return m
+        }
+        guard !localOnly.isEmpty || sessionName != "新会话" else { return }
         var stored = StoredSession(id: sessionId,
                                    name: sessionName,
                                    updatedAt: Date())
-        stored.messages = items.compactMap { item in
-            guard case .msg(let m) = item else { return nil }
-            return StoredMessage(role: m.role == .me ? "me" : "her",
-                                 text: m.text,
-                                 thinking: m.thinking)
+        stored.messages = localOnly.map { m in
+            StoredMessage(role: m.role == .me ? "me" : "her",
+                          text: m.text,
+                          thinking: m.thinking)
         }
         SessionStore.shared.save(stored)
     }
@@ -100,10 +116,119 @@ final class AppStore: ObservableObject {
         persistSession()
     }
 
-    /// 会话列表：从磁盘读，列表页每次打开都刷一遍
+    // MARK: - 引擎会话历史（只读回放）
+    //
+    // 两层的关系（这一轮最容易踩的地方）：
+    //   · 历史 = 从 `session/page` 一页页读回来的**只读回放**，标 `origin: .history`
+    //   · 本地 = 这一轮正在发、正在流式追加的气泡，标 `origin: .local`
+    // 两者共用 `items` 这一个数组（`ChatView` 只认它），但**只有"点开会话"和
+    // "手动重试"才会整片替换**；流式过程中的追加、替换都不碰历史那一段。
+    // 反过来的顺序也不允许：发送完成**不**去重拉历史整片覆盖，否则
+    // 刚流出来的那一屏会被引擎还没落盘的内容冲掉
+
+    /// 正在拉历史
+    @Published private(set) var historyLoading = false
+    /// 拉不到的原因（断开 / 引擎没跑 / 回包不对）。**不静默空白**
+    @Published private(set) var historyError: String?
+    /// 还有更早的消息可以往上游翻
+    @Published private(set) var historyHasMore = false
+    /// 本页最小 seq，往更早翻页时原样传回去
+    @Published private(set) var historyOldestSeq: Int?
+    /// 这一屏现在是不是"引擎里那条会话的回放"
+    @Published private(set) var viewingEngineHistory = false
+
+    /// 点会话列表里的一行：钉住引擎那条会话、把历史拉回来。
+    ///
+    /// 为什么不再走 `selectSession`（读 `SessionStore`）：引擎的 `session-…`
+    /// 在 App 本地磁盘上没有对应文件，`load()` 返回 nil，点进去什么都不会发生 ——
+    /// 这正是主人说的「前端和后端根本不搭」
+    func openEngineSession(_ row: EngineSessionRow) {
+        sessionId = row.id
+        sessionName = row.displayTitle
+        // 把「App 这一屏」和「引擎那条会话」绑上：不绑的话发送时会另建一条
+        EngineChatService.shared.bindEngineSession(row.id, appSession: row.id)
+
+        items = []
+        history = []
+        isEmptySession = true
+        historyHasMore = false
+        historyOldestSeq = nil
+        historyError = nil
+        viewingEngineHistory = true
+        showSessions = false
+
+        Task { await loadHistoryPage(reset: true) }
+    }
+
+    /// 拉一页历史。
+    ///
+    /// - Parameter reset: true = 重新拉最新一页（整片替换）；false = 往更早翻一页（拼在前面）
+    func loadHistoryPage(reset: Bool = false) async {
+        guard viewingEngineHistory else { return }
+        // 上滑到头时 onAppear / 滚动会给好几次，只让一页在飞
+        guard !historyLoading else { return }
+        // 已经到底了就别再打接口（除非是主动重试）
+        if !reset, !historyHasMore { return }
+
+        let sid = sessionId
+        guard !sid.isEmpty else { return }
+        let before = reset ? nil : historyOldestSeq
+
+        historyLoading = true
+        if reset { historyError = nil }
+        defer { historyLoading = false }
+
+        do {
+            let page = try await EngineHistory.shared.load(sessionId: sid,
+                                                           beforeSeq: before,
+                                                           limit: Self.historyPageSize)
+            // 拉的过程中切到别的会话了：这份结果属于上一屏，扔掉
+            guard sid == sessionId else { return }
+
+            if reset {
+                items = page.items
+            } else if !page.items.isEmpty {
+                items = page.items + items
+            }
+            historyOldestSeq = page.oldestSeq ?? historyOldestSeq
+            historyHasMore = page.hasMore
+            isEmptySession = items.isEmpty
+            historyError = nil
+        } catch {
+            guard sid == sessionId else { return }
+            // 断线 / 引擎没跑 / 回包不对，都要在界面上说出来，并给一个重试
+            historyError = HistoryFailure.describe(error)
+        }
+    }
+
+    /// 断线之后那个「重试」按钮
+    func retryHistory() {
+        Task { await loadHistoryPage(reset: true) }
+    }
+
+    /// 当前这一屏最后一条消息的预览。
+    ///
+    /// 列表上那句摘要：**当前这屏直接读本地 `items`**，不等 `session/page` 那一趟。
+    /// 两条理由：① 发完一条消息，列表上的预览立刻就该变（不用等网络回）；
+    /// ② 摘要请求每条会话要回 ~70KB（实测），当前会话没必要再拉一次
+    var lastMessagePreview: String? {
+        guard !sessionId.isEmpty else { return nil }
+        for item in items.reversed() {
+            guard case .msg(let m) = item, !m.text.isEmpty else { continue }
+            return String(m.text.replacingOccurrences(of: "\n", with: " ").prefix(60))
+        }
+        return nil
+    }
+
+    /// 一页多少条消息（引擎按**消息**算，不是按事件算）
+    static let historyPageSize = 30
+
+    /// 会话列表：从磁盘读。引擎那份列表在 `EngineState.sessions`，
+    /// 这个只给还走本地缓存的地方兜底（列表页已经换成引擎数据源）
     func reloadSessions() {
         sessions = Self.makeSessions(SessionStore.shared.all())
     }
+
 
     /// 列表行的时间怎么显示：今天给时分，更早给日期。
     /// 以前是拿"现在"判一次，结果整列都用同一个格式 ——
@@ -134,23 +259,35 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 置顶 / 取消置顶。写盘之后立刻重排，不然要等下次进来才看见
+    /// 置顶 / 取消置顶。
+    ///
+    /// 键换成**引擎的 sessionId**（`PinStore`）：以前写 `SessionStore.setPinned(s.sid)`，
+    /// 而列表行的 `sid` 是引擎的 `session-…`，本地磁盘上根本没有这个文件，
+    /// `setPinned` 里 `guard let s = load(id)` 直接返回 —— 点了等于没点。
+    /// 视图观察 `PinStore.shared`，写完会自己重排
     func togglePin(_ s: Session) {
         guard !s.sid.isEmpty else { return }
-        SessionStore.shared.setPinned(s.sid, !s.pinned)
+        PinStore.shared.toggle(s.sid)
         Haptics.select()
-        reloadSessions()
     }
 
-    /// 点列表里那一行
+    /// 点列表里那一行（**老的本地路径**）。
+    ///
+    /// 列表页现在走 `openEngineSession(_:)`，这个方法只留给还读本地缓存的入口
     func selectSession(_ s: Session) {
         guard let stored = SessionStore.shared.load(s.sid) else { return }
         openSession(stored)
     }
 
-    /// 删掉一屏
+    /// 删掉一屏。
+    ///
+    /// 引擎没有「删会话」这条 RPC（`session` 命名空间里只有 create / cancel /
+    /// fork / rename / events / page …，实测列了一遍），所以这里只能清**本地**：
+    /// 磁盘缓存 + 置顶标记。引擎里那条还在，下次刷新列表它照样回来 ——
+    /// 界面不要假装删掉了
     func deleteSession(_ s: Session) {
         SessionStore.shared.delete(s.sid)
+        PinStore.shared.setPinned(s.sid, false)
         if s.sid == sessionId {
             newSession()
         }
@@ -459,8 +596,11 @@ final class AppStore: ObservableObject {
         if chromeHidden { chromeHidden = false }
 
         isEmptySession = false
+        // 先把这一轮要发的图在本地留一份，界面才画得出来。
+        // base64 就是原始字节，转回去给气泡显示
+        let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-            items.append(.msg(ChatMessage(role: .me, text: text)))
+            items.append(.msg(ChatMessage(role: .me, text: text, images: outgoingPictures)))
         }
         history.append(["role": "user", "content": text])
 
@@ -626,6 +766,17 @@ final class AppStore: ObservableObject {
         pump(.state(state))
         // 一轮说完就落盘。iOS 说杀就杀，等到退出再存等于没存
         persistSession()
+
+        // 这一轮说完，列表上的时间 / 摘要得跟着变：
+        //   ① 引擎的 `updatedAt` / `lastPromptAt` 变了 → 重拉一次列表
+        //   ② 列表上那句预览不在 `session/list` 里（实测没有这个字段）→ 单独补这一条
+        // 只在收尾时打这一次，不是每秒轮询
+        let sid = sessionId
+        Task { @MainActor in
+            await EngineState.shared.refreshSessions()
+            await EngineState.shared.refreshSummaries(ids: [sid])
+            PinStore.shared.prune(keeping: Set(EngineState.shared.sessions.map { $0.id }))
+        }
 
         // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
         switch state {

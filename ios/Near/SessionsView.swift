@@ -5,6 +5,8 @@ struct SessionsView: View {
     @ObservedObject var store: AppStore
     /// 会话列表改成读引擎 —— 引擎是唯一事实源，本地那份不再当账本
     @EnvironmentObject private var engine: EngineState
+    /// 置顶表。按**引擎 sessionId**存，写完自己通知视图重排
+    @ObservedObject private var pins = PinStore.shared
     var openSettings: (String) -> Void
     var close: () -> Void
 
@@ -37,12 +39,25 @@ struct SessionsView: View {
 
     /// 引擎的行 → 列表用的 Session。只映射字段，不自己造名字：
     /// 引擎没标题就显示「（无标题会话）」，别编一个「新会话」出来
+    ///
+    /// 摘要（`preview`）来自 `EngineState.summaries`：`session/list` 里
+    /// **没有**最后一条消息的内容（实测整条 item 只有 updatedAt / projections），
+    /// 那一句是另外用 `session/page` 拉 2 条消息捞出来的。
+    /// 置顶按引擎 id 查 `PinStore` —— 以前按本地 uuid 存，永远对不上
     private var engineSessions: [Session] {
         engine.sessions.map { row in
             var s = Session(name: row.displayTitle,
                             time: Self.timeText(row.updatedDate))
             s.sid = row.id
             s.updatedAt = row.updatedDate ?? .distantPast
+            s.pinned = pins.isPinned(row.id)
+            // 当前这一屏直接用本地 items 算预览（发完消息立刻变，不用等请求）；
+            // 其余会话用 `refreshSummaries` 拉回来的那份
+            if row.id == store.sessionId, let local = store.lastMessagePreview {
+                s.preview = local
+            } else {
+                s.preview = engine.summaries[row.id]?.text ?? ""
+            }
             return s
         }
     }
@@ -54,13 +69,18 @@ struct SessionsView: View {
         var out = engineSessions
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
-            out = out.filter { $0.name.lowercased().contains(q) }
+            out = out.filter {
+                $0.name.lowercased().contains(q) || $0.preview.lowercased().contains(q)
+            }
         }
         if sortBy == 1 {
             out.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
-        // sortBy == 0 不排 —— 引擎那头已经按 updatedAt 从新到旧给了
-        return out
+        // sortBy == 0 不排 —— 引擎那头已经按 previewStamp（最后说话时间）从新到旧给了
+        //
+        // 置顶永远在最上面。用两次 filter 而不是 sort：filter 是稳定的，
+        // 置顶组和其余组内部的相对顺序都保持不变（引擎给的时间序不会被打乱）
+        return out.filter { $0.pinned } + out.filter { !$0.pinned }
     }
 
     private var shownSessions: [Session] {
@@ -85,8 +105,32 @@ struct SessionsView: View {
             }
         }
         .ignoresSafeArea()
-        // 每次打开都从磁盘刷一遍，不然删了、改了还是旧列表
-        .task { await engine.refreshSessions() }
+        // 每次打开都刷一遍，并且**看着的时候跟着引擎自己动**：
+        //   ① 列表：`session/list` + `$events` 的 `api-session/*` 通知（事件驱动）
+        //   ② 摘要：`session/page` 只拉列表上露头那几条（默认 8 条）
+        // 另外留一条 20 秒的低频兜底：`session/rename` 改标题引擎**不推** emit
+        // （实测 0 帧），只靠事件会漏。页面一走 `.task` 就取消，不会空转
+        .task {
+            await refreshList()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { break }
+                await refreshList()
+            }
+        }
+    }
+
+    /// 拉一次列表 + 露头那几条的摘要。
+    ///
+    /// 摘要为什么要单独拉：`session/list` 里没有「最后一条消息」这个字段
+    /// （实测整条 item 只有 updatedAt / projections.sessionListMetadata.lastPromptAt），
+    /// 那一句只能从 `session/page` 里取。限定只拉 8 条，避免会话一多就打十几条请求
+    @MainActor
+    private func refreshList() async {
+        await engine.refreshSessions()
+        let ids = Array(shownSessions.map { $0.sid }.prefix(Self.collapsedCount))
+        await engine.refreshSummaries(ids: ids)
+        PinStore.shared.prune(keeping: Set(engine.sessions.map { $0.id }))
     }
 
     private var navBar: some View {
@@ -162,6 +206,12 @@ struct SessionsView: View {
 
                 searchBar
 
+                // 引擎列表拉不到的时候别装没事 —— 空列表本身说明不了是"真没有会话"
+                // 还是"根本没连上"。这里把原因摆出来，点一下重试
+                if let err = engine.lastError {
+                    errorBanner(err)
+                }
+
                 if visibleSessions.isEmpty {
                     Text(search.isEmpty ? "还没有会话，点右上角那个笔新建一个" : "没有匹配的会话")
                         .font(.system(.subheadline))
@@ -171,12 +221,17 @@ struct SessionsView: View {
                 } else {
                     ForEach(shownSessions) { s in
                         Button {
-                            // 点进去先钉住引擎那条会话的 id。
-                            // store.selectSession(s) 走的是本地 SessionStore.load(sid)，
-                            // 引擎的 session-… 在本地磁盘上根本不存在，点了什么都不会发生。
-                            // 「读历史消息」得等 session/observeEvent 那条流做完，属于下一轮
-                            store.sessionId = s.sid
-                            store.showSessions = false
+                            Haptics.select()
+                            // 点进去 = 钉住引擎那条会话 + 把历史拉回来。
+                            // 以前只写了 `store.sessionId = s.sid` 就完事，
+                            // 历史一个字都看不到 —— 那正是「前后端不搭」的根
+                            if let row = engine.sessions.first(where: { $0.id == s.sid }) {
+                                store.openEngineSession(row)
+                            } else {
+                                // 引擎那一行刚好被刷掉了：至少把 id 钉住，别乱跳
+                                store.sessionId = s.sid
+                                store.showSessions = false
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -244,6 +299,42 @@ struct SessionsView: View {
             }
             .padding(.bottom, 190 + Screen.bottom)
         }
+    }
+
+    /// 列表拉不到时的提示条 + 重试
+    private func errorBanner(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(.footnote))
+                .foregroundStyle(Palette.failSoft)
+
+            Text(text)
+                .font(.system(.caption))
+                .foregroundStyle(Palette.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                Haptics.select()
+                Task { @MainActor in await refreshList() }
+            } label: {
+                Text("重试")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(RowPressStyle())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Palette.cardSoft.opacity(0.9))
+        )
+        .padding(.horizontal, 18)
+        .padding(.bottom, 10)
     }
 
     /// 会话多了光靠翻找不着，给个搜索框。搜名字和预览都算

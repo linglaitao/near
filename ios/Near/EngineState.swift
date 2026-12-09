@@ -71,7 +71,24 @@ final class EngineState: ObservableObject {
     /// 但"引擎支持哪些模型"是另一条接口，本轮不瞎猜地址，宁可不写
     @Published private(set) var models: [String] = []
 
+    /// 列表上那句预览（最后一条像人话的消息）。
+    ///
+    /// `session/list` 里没有这个字段（实测整条 item 只有 sessionId / updatedAt /
+    /// projections，projection 里最接近的也只有 `sessionListMetadata.lastPromptAt`），
+    /// 所以摘要得从 `session/page` 捞：见 `refreshSummaries(ids:)`
+    @Published private(set) var summaries: [String: SessionSummary] = []
+
     private let http = EngineHTTPClient()
+
+    /// 给历史那一层（`EngineHistory`）复用同一条握手 / cookie 链路。
+    ///
+    /// 为什么不各写一份：`EngineHTTPClient` 里有一整套「engine 重启但端口复用 →
+    /// 401 → 强制重握一次」的逻辑，抄一份出去就必然有一份会漏掉这段。
+    /// （`EngineSettings.swift` 已经抄了一份，那是上一轮的事，这轮不再加第三份）
+    var httpClient: EngineHTTPClient { http }
+
+    /// 合并「引擎有动静」的待执行刷新（见 `noteEngineActivity`）
+    private var feedRefreshTask: Task<Void, Never>?
 
     private init() {}
 
@@ -109,6 +126,9 @@ final class EngineState: ObservableObject {
             sessions = parsed.rows
             sessionItemKeys = parsed.itemKeys
             sessionProjectionKeys = parsed.projectionKeys
+            // 会话没了就把它的摘要也扔掉，别让缓存无限长
+            let alive = Set(sessions.map { $0.id })
+            summaries = summaries.filter { alive.contains($0.key) }
             lastError = nil
         } catch {
             lastError = Self.describe(error)
@@ -120,6 +140,8 @@ final class EngineState: ObservableObject {
     /// 引擎重启 / 停止时调：上一轮进程的会话 id 在新进程里根本不存在，
     /// 留着只会让界面显示一堆点进去必然失败的行
     func reset() {
+        feedRefreshTask?.cancel()
+        feedRefreshTask = nil
         clearSessions()
         models = []
         lastError = nil
@@ -142,6 +164,76 @@ final class EngineState: ObservableObject {
         rawSessionListJSON = nil
         sessionItemKeys = []
         sessionProjectionKeys = []
+        summaries = [:]
+    }
+
+    // MARK: - 跟着引擎自己刷新（不是轮询）
+
+    /// `$events` 上 `api-session/added` 的 `args[0]` 就是**完整的一行**
+    /// （实测：和 `session/list` 的 item 同结构，带 projections / title / updatedAt）。
+    /// 所以新建会话不用再打一次 list —— 直接把这行塞进列表。
+    func applyFeedRow(_ json: [String: Any]) {
+        guard let row = Self.parseRow(json) else {
+            // 结构变了就别硬塞，退回一次整表刷新
+            noteEngineActivity()
+            return
+        }
+        if let i = sessions.firstIndex(where: { $0.id == row.id }) {
+            if sessions[i] != row { sessions[i] = row }
+        } else {
+            sessions.append(row)
+        }
+        sessions.sort(by: Self.ordering)
+    }
+
+    /// `$events` 上有动静（`api-session/status` / `activity` / `error`）。
+    ///
+    /// 为什么走这条而不是定时轮询：这三类 emit 是引擎**自己**在会话有变化时推的
+    /// （实测：发一条 prompt 依次推 status=true → activity → status=false），
+    /// 有变化才有帧，安静的时候一帧都没有 —— 比"每 N 秒打一次 list"省得多。
+    ///
+    /// 但 emit **不是全量通知**：实测 `session/rename` 改标题之后一个 emit 都不推，
+    /// 所以列表页可见期间还留了一条低频兜底（见 `SessionsView`）。
+    func noteEngineActivity() {
+        guard feedRefreshTask == nil else { return }   // 1.2 秒内的多次变化合成一次
+        feedRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            guard let self else { return }
+            self.feedRefreshTask = nil
+            await self.refreshSessions()
+        }
+    }
+
+    /// 把列表上露头那几条的摘要补齐/更新。
+    ///
+    /// 代价（实测数字）：每条会话一次 `session/page`，maxMessages 必须给 6 ——
+    /// 给 2 / 3 时拿回来的全是被注入的上下文消息，真人那句被切掉了；
+    /// 一次回包约 **70KB**（大头是 `request/header` 里的工具定义）。
+    /// 所以：只拉传进来的 ids（列表露头的 8 条），而且带版本号
+    /// （`previewStamp`）—— 时间没变的直接跳过，不重拉。串行发，避免一屏会话
+    /// 同时打十几条请求
+    func refreshSummaries(ids: [String]) async {
+        let todo = sessions.filter { ids.contains($0.id) }.filter { row in
+            guard let cached = summaries[row.id] else { return true }
+            return cached.stamp != (row.previewStamp ?? 0)
+        }
+        guard !todo.isEmpty else { return }
+
+        for row in todo.prefix(12) {
+            if Task.isCancelled { return }
+            let stamp = row.previewStamp ?? 0
+            do {
+                let text = try await EngineHistory.shared.lastMessageSummary(sessionId: row.id)
+                // **空也缓存**：这一轮引擎那边确实没有可显示的文字（比如报错收尾），
+                // 不缓存的话每次兜底轮询都会为它再拉 70KB
+                summaries[row.id] = SessionSummary(text: text ?? "", stamp: stamp)
+            } catch {
+                // 请求本身失败（断开 / 超时）才不写缓存：下次再试。
+                // 也不动 lastError —— 列表本身是好的，别因为一句预览把整页标成"拉不到"
+                continue
+            }
+        }
     }
 
     private static func describe(_ error: Error) -> String {
@@ -191,31 +283,51 @@ final class EngineState: ObservableObject {
                 }
             }
 
-            guard let sid = (item["sessionId"] as? String) ?? (item["id"] as? String),
-                  !sid.isEmpty else { continue }
-
-            let rawTitle = (values?["title"] as? String) ?? (item["title"] as? String)
-            let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
-
-            let stamp = number(item["updatedAt"]).map(epochSeconds)
-            out.rows.append(EngineSessionRow(id: sid, title: title, updatedAt: stamp))
+            if let row = parseRow(item) { out.rows.append(row) }
         }
 
         // 字典的 key 顺序本来就不稳定，不排一下的话每次刷新数组都会「变化」，
         // 平白触发一轮界面重算
         out.itemKeys.sort()
         out.projectionKeys.sort()
-
-        out.rows.sort { a, b in
-            switch (a.updatedAt, b.updatedAt) {
-            // 时间相同的两条按 id 排，免得每次刷新顺序乱跳（list 的 diff 会抖）
-            case let (l?, r?): return l == r ? a.id < b.id : l > r
-            case (_?, nil): return true
-            case (nil, _?): return false
-            case (nil, nil): return a.id < b.id
-            }
-        }
+        out.rows.sort(by: Self.ordering)
         return out
+    }
+
+    /// 单条 item → 列表行。`session/list` 的 items 和 `$events` 上
+    /// `api-session/added` 的 args[0] **是同一个结构**（实测），所以共用一份解析。
+    /// 两边各写一份的话，feed 那条迟早会漏字段
+    static func parseRow(_ item: [String: Any]) -> EngineSessionRow? {
+        guard let sid = (item["sessionId"] as? String) ?? (item["id"] as? String),
+              !sid.isEmpty else { return nil }
+
+        let values = (item["projections"] as? [String: Any])?["values"] as? [String: Any]
+        let rawTitle = (values?["title"] as? String) ?? (item["title"] as? String)
+        let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+
+        var row = EngineSessionRow(id: sid, title: title,
+                                   updatedAt: number(item["updatedAt"]).map(epochSeconds))
+        row.blank = (item["blank"] as? Bool) ?? false
+        row.running = (item["running"] as? Bool) ?? false
+        // `lastPromptAt` 在 projections.values.sessionListMetadata 里（实测）。
+        // 它比 `updatedAt` 更像「最后一次真说话」：建出来没聊过的会话也有
+        // updatedAt，但没有 lastPromptAt
+        if let meta = values?["sessionListMetadata"] as? [String: Any],
+           let stamp = number(meta["lastPromptAt"]) {
+            row.lastPromptAt = epochSeconds(stamp)
+        }
+        return row
+    }
+
+    /// 列表的统一排序：最近说话的在最上。时间相同的按 id 排，
+    /// 免得每次刷新顺序乱跳（list 的 diff 会抖）
+    static func ordering(_ a: EngineSessionRow, _ b: EngineSessionRow) -> Bool {
+        switch (a.previewStamp, b.previewStamp) {
+        case let (l?, r?): return l == r ? a.id < b.id : l > r
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return a.id < b.id
+        }
     }
 
     /// JSONSerialization 把布尔也桥成 NSNumber，别把 `true` 当时间戳读
@@ -253,6 +365,20 @@ struct EngineSessionRow: Identifiable, Equatable {
     /// Unix **秒**，已经从引擎的毫秒折算过；引擎没给就是 nil
     var updatedAt: Double?
 
+    /// `projections.values.sessionListMetadata.lastPromptAt`，Unix 秒。
+    /// 建了没聊过的会话没有这一项
+    var lastPromptAt: Double?
+
+    /// 引擎说这条会话还是空的（`blank: true`）
+    var blank = false
+
+    /// 引擎说这条会话正在跑（`running: true`）
+    var running = false
+
+    /// 列表按它排、界面上显示的时间也用它：有 lastPromptAt 就用它，否则用 updatedAt。
+    /// 摘要缓存拿它当"版本号"—— 它一变就说明又有新消息，摘要必须重拉
+    var previewStamp: Double? { lastPromptAt ?? updatedAt }
+
     /// 列表上显示什么。引擎没给标题就老实说没有 ——
     /// 这比显示「新会话」可信，至少能让主人知道「引擎那边这条还没标题」
     var displayTitle: String {
@@ -262,17 +388,28 @@ struct EngineSessionRow: Identifiable, Equatable {
 
     /// 排序和"今天/更早"的格式化都走这个。nil 就是引擎没给时间
     var updatedDate: Date? {
-        updatedAt.map { Date(timeIntervalSince1970: $0) }
+        previewStamp.map { Date(timeIntervalSince1970: $0) }
     }
+}
+
+/// 列表上那句预览。`session/list` 里**没有**这个字段（实测），
+/// 只能从历史里捞：见 `EngineState.refreshSummaries`
+struct SessionSummary: Equatable {
+    var text: String
+    /// 摘要对应的是哪一版 `previewStamp`。时间变了就说明该重拉
+    var stamp: Double
 }
 
 // MARK: - 最小 HTTP 客户端
 
 /// 只干一件事：把一条一元 RPC 发出去、把信封拆开。
 ///
-/// 自己写一份而不是复用 `EngineChatService`：那份正在被改，
-/// 而且它带着 WebSocket、工具行、会话绑定一堆状态，这里一样都用不上
-private final class EngineHTTPClient {
+/// 自己写一份而不是复用 `EngineChatService`：那份带着 WebSocket、工具行、
+/// 会话绑定一堆状态，这里一样都用不上。
+///
+/// **不加 `private`**：历史那一层（`EngineHistory`）要复用它 —— 握手 / 401 重握
+/// 这套逻辑只能有一份，抄出去的第二份迟早漏掉某一段
+final class EngineHTTPClient {
 
     struct Reply {
         let value: Any
@@ -458,7 +595,9 @@ private final class EngineHTTPClient {
 
 /// 镜像层的错误。每条都带中文说明 —— `lastError` 是直接往界面上摆的，
 /// 默认的 "The operation couldn't be completed (Near.… error 3.)" 谁也读不懂
-private enum EngineStateFailure: LocalizedError {
+///
+/// 不加 `private`：`EngineHistory` 要把同一批错误翻成"拉不到历史"那句话
+enum EngineStateFailure: LocalizedError {
 
     case unauthorized
     case badEnvelope(String)

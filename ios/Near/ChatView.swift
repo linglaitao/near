@@ -156,25 +156,42 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showSelectText) {
             NavigationStack {
-                // 不要再套 ScrollView：UITextView 自己不开滚动时高度算不出来，
-                // 会被压成几行 —— 「文字显示不全」就是这么来的。
-                // 让它自己滚，占满整页
-                SelectableTextView(text: selectingText)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .navigationTitle("选择文本")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("完成") { showSelectText = false }
-                        }
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button("全选复制") {
-                                UIPasteboard.general.string = selectingText
-                                showSelectText = false
-                            }
+                // 之前桥的是 UITextView + isScrollEnabled = true。
+                // 那条路在真机上必死：UITextView 开着滚动就拿不到固有高度，
+                // SwiftUI 给它算出来的是 0 —— 整页只剩白底和顶上一条线。
+                // 「让它自己滚」正是病因，不是解法。
+                //
+                // 现在退回纯 SwiftUI：这一页是独立页面，没有 contextMenu 抢长按，
+                // Text + textSelection 就是系统原生选择，还自动跟动态字体走。
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if selectingText.isEmpty {
+                            Text("这条没有正文可选")
+                                .font(.footnote)
+                                .foregroundStyle(Palette.dimFaint)
+                                .padding(.top, 24)
+                        } else {
+                            SelectionText(text: selectingText)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 48)
+                }
+                .navigationTitle("选择文本")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("完成") { showSelectText = false }
+                    }
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("全选复制") {
+                            UIPasteboard.general.string = selectingText
+                            showSelectText = false
+                        }
+                    }
+                }
             }
         }
         .onChange(of: showModePanel) { v in
@@ -540,6 +557,22 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Color.clear.frame(height: 1).id("top")
 
+                        // 滚到最顶上就自动往更早翻一页。
+                        // 挂在 LazyVStack 里是为了"出现才加载"：一页不够铺满屏幕时
+                        // 它会连着再出现几次，直到填满或引擎说没有更早的了
+                        if store.viewingEngineHistory, store.historyHasMore,
+                           !store.historyLoading, store.historyError == nil {
+                            Color.clear
+                                .frame(height: 1)
+                                .onAppear {
+                                    Task { await store.loadHistoryPage() }
+                                }
+                        }
+
+                        if store.viewingEngineHistory {
+                            historyHeader
+                        }
+
                         ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
                             // 同一个人连着发的挨近点，换人才拉开 —— 一律 14 会散成一盘沙
                             Group {
@@ -617,11 +650,78 @@ struct ChatView: View {
         .allowsHitTesting(!showPlus)
     }
 
+    // MARK: - 历史的上边界（加载中 / 到底了 / 拉不到）
+
+    /// 历史那一屏的顶部状态条。
+    ///
+    /// 三种状态都要有，缺一种就是"空白"：**加载中**说在拉、
+    /// **到底了**说没有更早的了、**失败**说清为什么并给一个重试。
+    /// 尤其断开时 —— 引擎掉线拉不到历史，界面必须说出来，不能一片空白
+    @ViewBuilder
+    private var historyHeader: some View {
+        if let err = store.historyError {
+            VStack(spacing: 6) {
+                Text("没连上，拉不到历史")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.inkSoft)
+
+                Text(err)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Haptics.select()
+                    store.retryHistory()
+                } label: {
+                    Text("重试")
+                        .font(.system(.caption, weight: .medium))
+                        .foregroundStyle(Palette.blue)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(GlassPressStyle())
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+        } else if store.historyLoading {
+            HStack(spacing: 8) {
+                ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
+                Text("正在加载更早的消息…")
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimFaint)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+        } else if store.historyHasMore {
+            Text("往上翻看更早的消息")
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+        } else if !store.items.isEmpty {
+            Text("已经到最开始了")
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+        }
+    }
+
     private func bubble(_ m: ChatMessage) -> some View {
         VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
         if !m.thinking.isEmpty {
             thinkingBlock(m)
         }
+        // 带图的消息：图单独一排，画在气泡上方。
+        // 只发了图没打字时，下面那个 HStack 整个不渲染 ——
+        // 以前「文字空 + 没地方放图」等于一个纯渐变的空壳
+        if !m.images.isEmpty {
+            pictureRow(m)
+        }
+        if !m.text.isEmpty || m.images.isEmpty {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 48) }
 
@@ -685,12 +785,18 @@ struct ChatView: View {
                         Label("引用", systemImage: "quote.opening")
                     }
 
-                    Button {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                            store.fork(from: m.id)
+                    // 分叉 / 删除只对**本地这一轮**的气泡给。
+                    // 历史气泡是引擎那份账本的只读回放：删了只是本地消失，
+                    // 下次点进来又从引擎读回来；分叉也是基于本地 items 算的，
+                    // 拿历史当上下文分出来的是半截 —— 两个手势都不该出现在这儿
+                    if m.origin == .local {
+                        Button {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                store.fork(from: m.id)
+                            }
+                        } label: {
+                            Label("从这里分叉", systemImage: "arrow.triangle.branch")
                         }
-                    } label: {
-                        Label("从这里分叉", systemImage: "arrow.triangle.branch")
                     }
 
                     Button {
@@ -709,14 +815,16 @@ struct ChatView: View {
                         Label("本轮用量", systemImage: "chart.bar")
                     }
 
-                    Divider()
+                    if m.origin == .local {
+                        Divider()
 
-                    Button(role: .destructive) {
-                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
-                            store.deleteMessage(m.id)
+                        Button(role: .destructive) {
+                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                                store.deleteMessage(m.id)
+                            }
+                        } label: {
+                            Label("删除", systemImage: "trash")
                         }
-                    } label: {
-                        Label("删除", systemImage: "trash")
                     }
                 }
 
@@ -724,6 +832,48 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
         }
+        }
+    }
+
+    /// 她/主人发出去的图。按比例缩进一个上限尺寸里，不裁不溢出。
+    /// `scaledToFit` 而不是 `scaledToFill`：fill 会撑出帧外，
+    /// 在 ScrollView 里就是横向滚动的怪味
+    private func pictureRow(_ m: ChatMessage) -> some View {
+        HStack(spacing: 0) {
+            if m.role == .me { Spacer(minLength: 48) }
+
+            VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 6) {
+                ForEach(Array(m.images.enumerated()), id: \.offset) { _, data in
+                    if let ui = UIImage(data: data) {
+                        Image(uiImage: ui)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 210, maxHeight: 250)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Palette.line, lineWidth: 1)
+                            )
+                            .shadow(color: Palette.shadow.opacity(0.06), radius: 7, x: 0, y: 4)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.image = ui
+                                } label: {
+                                    Label("复制图片", systemImage: "doc.on.doc")
+                                }
+                            }
+                    } else {
+                        // 解不出来的字节别静默吞掉：说一声，省得主人以为图没发
+                        Text("这张图读不出来")
+                            .font(.system(.caption))
+                            .foregroundStyle(Palette.failSoft)
+                    }
+                }
+            }
+
+            if m.role == .her { Spacer(minLength: 48) }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// 她的思考过程：一行细条，点开看全文。还没说完的时候转圈
@@ -1718,15 +1868,43 @@ struct BubbleShape: Shape {
     }
 }
 
-/// 可切换的文本选择：.enabled 和 .disabled 是两个不同类型，三元表达式推不出来，
-/// 只能铺成 builder 的两个分支。
-/// 一个真的能选的文本视图。
+/// 可选正文（独立页面专用）。
 ///
-/// 为什么要桥 UITextView：SwiftUI 的 `Text` 只有 `.textSelection(.enabled)` 一条路，
-/// 而它一打开就会把长按抢去做系统选择 —— 可同一个气泡上还挂着 `contextMenu`，
-/// 长按永远先弹自定义菜单，两件事抢同一个手势，本来就排不开。
-/// 把文字摊到一个独立的页面里用 UITextView，拖选 / 拷贝 / 查询全是系统原生那套，
-/// 不跟任何菜单抢
+/// markdown 先转成富文本，转不了就原样显示 —— 只走行内语法并保留空白，
+/// 块级（标题、表格竖线）留给正文那边，这一页只要「能读、能选」。
+///
+/// 用纯 SwiftUI 的 `.textSelection(.enabled)`：这一页没有 `contextMenu`，
+/// 长按不会被谁抢走，也就没必要再桥 UITextView。
+struct SelectionText: View {
+    let text: String
+
+    var body: some View {
+        Text(attributed)
+            .font(.body)
+            .lineSpacing(6)
+            .foregroundStyle(Palette.ink)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var attributed: AttributedString {
+        if let rich = try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return rich
+        }
+        return AttributedString(text)
+    }
+}
+
+/// ⚠️ 已弃用，别再往这条路上走。
+///
+/// 原来「选择文本」页用它，理由是 `Text.textSelection` 会跟 `contextMenu`
+/// 抢长按。但那是个独立页面，压根没有 contextMenu —— 前提本身就不成立。
+/// 真正的问题是：`isScrollEnabled = true` 的 `UITextView` 没有固有高度，
+/// 在 SwiftUI 里会被算成 0，真机上就是整页空白 + 顶上一条细线。
+/// 现在那一页用 `SelectionText`（纯 SwiftUI），这个类型只留着不删。
 struct SelectableTextView: UIViewRepresentable {
     let text: String
 
@@ -1734,7 +1912,6 @@ struct SelectableTextView: UIViewRepresentable {
         let tv = UITextView()
         tv.isEditable = false
         tv.isSelectable = true
-        // 自己滚。关掉的话高度算不出来，内容会被截断（「显示不全」）
         tv.isScrollEnabled = true
         tv.backgroundColor = .clear
         tv.textContainerInset = .init(top: 8, left: 0, bottom: 24, right: 0)

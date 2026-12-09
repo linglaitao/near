@@ -779,14 +779,63 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             }
 
         case "emit":
-            // 普通通知（会话列表变化之类）。协议上是认识的，只是这一轮不处理，
-            // 不往未知缓冲里塞 —— 它刷得勤，会把真正的缺口挤掉
-            break
+            // 普通通知。真正有用的是 `api-session/*` 这一族 ——
+            // 会话列表就是靠它自己动的（见 handleSessionFeed）。
+            // 别的 emit 刷得勤，不往未知缓冲里塞，会把真缺口挤掉
+            handleSessionFeed(value)
 
         default:
             recordUnknown("$events/item", raw: value, note: "事件流上没见过的 item")
         }
     }
+
+    /// `$events` 上的普通通知。会话列表自动刷新就靠这一族。
+    ///
+    /// 实测帧（隔离实例 3986，真跑一轮对话抓的）：
+    ///   {"type":"item","streamId":"ev-…","value":{"type":"emit",
+    ///     "event":"api-session/added","args":[<完整会话行，和 session/list 的 item 同结构>]}}
+    ///   {"value":{"type":"emit","event":"api-session/status","args":[sessionId, true]}}
+    ///   {"value":{"type":"emit","event":"api-session/activity","args":[sessionId, 1796821528990]}}
+    ///   {"value":{"type":"emit","event":"api-session/error","args":[sessionId, "…"]}}
+    ///
+    /// 反例也实测了：`session/rename` 改完标题**一个 emit 都不推**（0 帧）。
+    /// 所以这条通道不能当唯一来源，列表页那边留了低频兜底
+    private func handleSessionFeed(_ value: [String: Any]) {
+        let name = value["event"] as? String ?? ""
+        guard name.hasPrefix("api-session/") else { return }
+        let args = value["args"] as? [Any] ?? []
+
+        if name == "api-session/added", let row = args.first as? [String: Any] {
+            // 整行都给了，直接进列表；不用再打一次 session/list
+            Task { @MainActor in EngineState.shared.applyFeedRow(row) }
+            return
+        }
+        // 其余（status / activity / error / 以后新增的）：只知道"有变化"，
+        // 让列表那边合并去拉一次
+        Task { @MainActor in EngineState.shared.noteEngineActivity() }
+    }
+
+    /// 把「这一屏 App 会话」绑到引擎的某条已有会话上。
+    ///
+    /// 为什么需要它：点会话列表进来时，`AppStore.sessionId` 被设成了引擎的
+    /// `session-…`，而 `ensureSession` 查映射表（`near.engine.sessionId.<appSession>`）
+    /// 查不到 —— 于是发消息会**另建一条**引擎会话，看着像"点进去聊的跟看到的历史
+    /// 不是同一条"。这里补上那条映射，发消息就落回同一条会话
+    func bindEngineSession(_ engineSessionId: String, appSession: String) {
+        guard !engineSessionId.isEmpty else { return }
+        sessionId = engineSessionId
+        UserDefaults.standard.set(engineSessionId, forKey: sessionKey(appSession))
+    }
+
+    /// 开新会话时把「当前绑定的引擎会话」清掉。
+    ///
+    /// 不清会串：`ensureSession` 第一句就是 `if let sessionId { return it }`，
+    /// 上一条会话的 id 还留着的话，新会话的第一句话会直接灌进**上一条**引擎会话，
+    /// 界面看着是新的，引擎里全堆在旧的里面
+    func unbindEngineSession() {
+        sessionId = nil
+    }
+
 
     /// 把一条 `approval/request` 收成 UI 能弹的东西。
     /// request 里只有这几个字段（`agent` / `signal` 在传输时被剥掉了）：
