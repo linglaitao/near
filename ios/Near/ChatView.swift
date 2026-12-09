@@ -59,7 +59,8 @@ struct ChatView: View {
     @State private var selectingText = ""
     @State private var showSelectText = false
     /// 哪几条消息的思考过程被展开了
-    @State private var openThinking: Set<UUID> = []
+    /// 点开「想过 N 字」弹的面板（跟工具详情一个路数）
+    @State private var inspectThinking: ChatMessage? = nil
     /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
     @State private var expandBody: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
@@ -164,6 +165,12 @@ struct ChatView: View {
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
             }
+        }
+        .sheet(item: $inspectThinking) { m in
+            ThinkingInspector(text: m.thinking,
+                              running: store.busy && store.items.last?.id == m.id)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $inspectTool) { line in
             ToolInspector(line: line, cwd: store.currentWorkspace)
@@ -1059,15 +1066,13 @@ struct ChatView: View {
     ///   · 折叠 —— 一行淡字（正在想的时候后面还跟着**最新一行**，不用等它想完）
     ///   · 展开 —— 左侧 2pt 细竖线 + 小一号淡字的旁注，长了自己滚，不撑到半屏
     private func thinkingBlock(_ m: ChatMessage) -> some View {
-        let open = openThinking.contains(m.id)
         let running = store.busy && (store.items.last?.id == m.id)
         let tail = Self.lastThinkingLine(m.thinking)
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
-                }
+                Haptics.tap()
+                inspectThinking = m
             } label: {
                 HStack(spacing: 5) {
                     if running {
@@ -1083,7 +1088,7 @@ struct ChatView: View {
                         .font(.system(.caption2))
                         .tracking(0.2)
 
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                 }
                 .foregroundStyle(Palette.dimFaint)
@@ -1091,21 +1096,15 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
 
-            // 折叠 + 正在想：露**最新一行**出来。
-            // 从头部截断（`truncationMode(.head)`）—— 新写的字在末尾，
-            // 从尾巴截等于永远停在第一句
-            if !open, running, !tail.isEmpty {
+            // 还在想的时候露**最新一行**：从头部截断（`truncationMode(.head)`），
+            // 新写的字在末尾，从尾巴截等于永远停在第一句
+            if running, !tail.isEmpty {
                 Text(tail)
                     .font(.system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                     .lineLimit(1)
                     .truncationMode(.head)
                     .transition(.opacity)
-            }
-
-            if open {
-                ThinkingBody(text: m.thinking, running: running)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3291,6 +3290,64 @@ struct CameraPicker: UIViewControllerRepresentable {
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.dismiss()
+        }
+    }
+}
+
+// MARK: - 思考原文面板
+
+/// 点「想过 N 字」弹的独立面板。
+///
+/// 折叠时只给一行淡字，是为了不抢正文的注意力；真要读它想了什么，
+/// 就摊到一张面板里慢慢看 —— 正文用等宽反而不对，这是她脑子里的独白，
+/// 按正文的字体读着才顺
+private struct ThinkingInspector: View {
+    let text: String
+    let running: Bool
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 5) {
+                        if running {
+                            ProgressView().scaleEffect(0.5).frame(width: 11, height: 11)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        Text(running ? "正在想" : "想过 \(text.count) 字")
+                            .font(.system(.caption2))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Palette.dimFaint)
+
+                    Text(text.isEmpty ? "（这一轮她没有留下思考内容）" : text)
+                        .font(.system(.callout))
+                        .lineSpacing(6)
+                        .foregroundStyle(Palette.inkSoft)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(18)
+            }
+            .navigationTitle("思考")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        UIPasteboard.general.string = text
+                        Haptics.tap()
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+                }
+            }
         }
     }
 }
