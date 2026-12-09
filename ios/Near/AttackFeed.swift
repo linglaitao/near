@@ -521,6 +521,10 @@ final class CaptionQueue: ObservableObject {
             while visible.count > CaptionMetrics.maxVisible { visible.removeLast() }
         } else {
             queue.append(c)
+            // 积压上限。thinking 高产的时候只往 queue 里堆、靠 drain 慢慢放，
+            // 攒到几十条就等于在放几十秒前的句子 —— 字幕只该说「现在在干什么」
+            let cap = CaptionMetrics.maxVisible * 2
+            if queue.count > cap { queue.removeFirst(queue.count - cap) }
             drain()
         }
         ensureTicking()

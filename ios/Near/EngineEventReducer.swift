@@ -229,6 +229,12 @@ final class EngineEventReducer {
             let turn = EngineJSON.int(event.data["turn"]) ?? 0
             // 一个 turn 里多个 step：状态还是 running，别重复弹"开始了"
             if case .running = state {} else { state = .running(turnId: turn) }
+            // 换 step 之前把这个缓冲的尾巴交出去。
+            // `attackStream` 只有一份缓冲区（按 step 分的是 `attackFed` 那本账），
+            // 两个 step 的 chunk 交错到达时，A 留下的半行会被 B 的正文接上，
+            // 然后整段吐进 B 的气泡 —— 表现是「这段字跑到上一条消息里了」，
+            // 只在长回复 + 多 step 时偶发，很难复现
+            flushAttackTail(into: &delta)
 
         case "step/end":
             // step 结束不代表轮次结束，`turn/end` 才作数。这里什么都不改

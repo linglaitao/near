@@ -126,21 +126,46 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 后台线程攒，别每片都往主线程派一次
     private var chunkCountsRaw: [String: Int] = [:]
     private var chunkCountsDirty = 0
+    /// `bumpChunkCount` 在流式读线程改，`clearChunkCounts` / `flushChunkCounts`
+    /// 从主线程调 —— 同一份字典一边写一边读会真崩（正在 enumerate 时改）。
+    /// 类上标了 `@unchecked Sendable`，编译器不会拦，只能自己锁
+    private let countsLock = NSLock()
 
     func clearChunkCounts() {
+        countsLock.lock()
         chunkCountsRaw.removeAll()
         chunkCountsDirty = 0
+        countsLock.unlock()
         onMain { [weak self] in self?.chunkCounts = [:] }
     }
 
+    /// 把攒着的推上去。一轮结束必须调一次 ——
+    /// 只吐了五六片的那一轮够不着批量阈值，卡片上会一直显示「还没收到分片」，
+    /// 把「引擎没发 reasoning」和「发了但没到阈值」判成一回事，正好判反
+    func flushChunkCounts() {
+        countsLock.lock()
+        let snapshot = chunkCountsRaw
+        chunkCountsDirty = 0
+        countsLock.unlock()
+        onMain { [weak self] in self?.chunkCounts = snapshot }
+    }
+
     /// 攒够一批再同步给界面。一片一个 `async` 会把主线程刷成瀑布，
-    /// 长回复一秒几十片，反而拖慢气泡
+    /// 长回复一秒几十片，反而拖慢气泡。
+    /// 阈值从 24 降到 8：一轮短回复也就十几片，24 片等于永远不推
     private func bumpChunkCount(_ type: String) {
+        countsLock.lock()
         chunkCountsRaw[type, default: 0] += 1
         chunkCountsDirty += 1
-        guard chunkCountsDirty >= 24 else { return }
-        chunkCountsDirty = 0
-        let snapshot = chunkCountsRaw
+        let ready = chunkCountsDirty >= 8
+        var snapshot: [String: Int] = [:]
+        if ready {
+            chunkCountsDirty = 0
+            snapshot = chunkCountsRaw
+        }
+        countsLock.unlock()
+
+        guard ready else { return }
         onMain { [weak self] in self?.chunkCounts = snapshot }
     }
 
@@ -687,6 +712,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
                     // 收流
                     try await readLoop(continuation)
+                    // 这一轮收完了，把攒着没推的分片计数一次交出去。
+                    // 不补这一下，短回复（不到 8 片）在诊断卡上会永远显示「还没收到分片」
+                    flushChunkCounts()
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
