@@ -103,7 +103,17 @@ final class NearEngine: ObservableObject {
     /// relocate.mjs 里有 `await fs.realpath(home) !== home` 这道检查，
     /// iOS 沙盒的 /var 是个指向 /private/var 的符号链接，不解析过去就会被判
     /// "untrusted native home layout"
-    private func real(_ u: URL) -> URL { u.resolvingSymlinksInPath() }
+    ///
+    /// 这里用 POSIX realpath 而不是 URL.resolvingSymlinksInPath()：
+    /// 后者在路径不存在、或者只有中间某一段是链接时，经常原样返回，
+    /// 等于没解析 —— native 层照样说「被符号链接重定向了」
+    private func real(_ u: URL) -> URL {
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        if realpath(u.path, &buf) != nil {
+            return URL(fileURLWithPath: String(cString: buf))
+        }
+        return u.resolvingSymlinksInPath()
+    }
 
     /// 随包的那份 runtime.zip
     private var payloadURL: URL? {

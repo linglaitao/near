@@ -95,20 +95,16 @@ struct ChatView: View {
             : Screen.top + 56
     }
 
-    /// 键盘弹起时输入条浮在键盘上，收起时落在胶囊上方
-    private var composerBottom: CGFloat {
-        kbHeight > 0
-            ? kbHeight + 10
-            : 6 + Metrics.dockH + 12 + Screen.bottom * 0.3
-    }
+    /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
+    /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
+    private var composerBottom: CGFloat { 12 }
 
     var body: some View {
-        // 整页忽略容器安全区，铺满屏幕。
-        // 注意是 .container —— 键盘那一档得留着，不然任何东西都感知不到键盘。
-        // 输入条的位置还是自己算（composerBottom），因为底栏在 TabView 那一层，
-        // 用 safeAreaInset 会把浮动底栏整个盖掉
+        // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
+        // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
+        // 攻击可视化那页的输入条之所以完美，就是因为它底部什么都没忽略、什么都没算
         pageContent
-            .ignoresSafeArea(.container)
+            .ignoresSafeArea(.container, edges: .top)
         .onAppear {
             let t = GazeTracker.shared
             t.install()
