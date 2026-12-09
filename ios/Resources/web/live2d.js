@@ -70,7 +70,7 @@
   }
 
   /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
-  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true };
+  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true, nativeGaze: false };
   var faceMode = false;
   // 圆脸取景：设置页那两根滑杆推过来的，没推过就用角色表里的默认值
   var faceOverride = { center: null, zoom: null };
@@ -402,7 +402,9 @@
   var touchedAt = 0, touchCount = 0, touchWindow = 0;
 
   function pointAt(clientX, clientY) {
-    if (!cfg.followFinger) return;
+    // nativeGaze：原生在驱动视线时，网页这套就不接了 ——
+    // 两个源交替写 gazeTX/gazeTY 会让视线一跳一跳
+    if (!cfg.followFinger || cfg.nativeGaze) return;
     var w = window.innerWidth || 1, h = window.innerHeight || 1;
     gazeTX = Math.max(-1, Math.min(1, (clientX / w) * 2 - 1));
     gazeTY = Math.max(-1, Math.min(1, (clientY / h) * 2 - 1));
@@ -489,6 +491,8 @@
     }, { passive: false });
 
     function down(clientX, clientY) {
+      // 同上：原生在驱动摸头时不重复，否则一次点击会走两遍 bumpTouch
+      if (cfg.nativeGaze) return;
       pointAt(clientX, clientY);
       var w = window.innerWidth || 1, h = window.innerHeight || 1;
       var rel = clientY / h;
@@ -755,6 +759,7 @@
       if (obj.offsetY != null) cfg.offsetY = +obj.offsetY;
       if (obj.opacity != null) cfg.opacity = +obj.opacity;
       if (obj.followFinger != null) cfg.followFinger = !!obj.followFinger;
+      if (obj.nativeGaze != null) cfg.nativeGaze = !!obj.nativeGaze;
       if (obj.idleAnim != null) cfg.idleAnim = !!obj.idleAnim;
       if (Object.prototype.toString.call(obj.hideParts) === "[object Array]") {
         hiddenParts = obj.hideParts.slice();

@@ -118,10 +118,6 @@ struct ChatView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { v in
-                        // 圆脸形态交给网页自己（触摸能进 WebView，live2d.js 里
-                        // 已经绑了 pointermove）。这边再发一遍会跟它互相覆盖，
-                        // 视线一跳一跳的
-                        guard !store.faceMode else { return }
                         bridge.gaze(v.location,
                                     in: CGSize(width: Screen.width, height: Screen.height))
                     }
@@ -130,16 +126,19 @@ struct ChatView: View {
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
-                // 圆脸形态交给网页自己（触摸能进 WebView，live2d.js 里
-                // 已经绑了 pointermove）。这边再发会跟它互相覆盖
-                guard !store.faceMode else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
             t.onTap = { p in
-                // 圆脸形态下她那个 WebView 自己能收触摸，live2d.js 的 pointerdown
-                // 里就会 react('head')。这里再发一次等于一次点击算两次摸
-                guard !store.faceMode else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
+                if store.faceMode {
+                    let top = Screen.top + CGFloat(store.role.faceTop)
+                    let side = CGFloat(store.role.faceSize)
+                    let cx = Screen.width / 2
+                    guard abs(p.x - cx) < side / 2,
+                          p.y > top, p.y < top + side else { return }
+                    bridge.send("window.dshNear && dshNear.pat('head')")
+                    return
+                }
                 guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")

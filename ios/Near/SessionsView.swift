@@ -411,7 +411,7 @@ struct SessionsView: View {
                 .background(cardBG)
 
                 Button {
-                    store.currentMode = AgentMode.all.first { $0.name == pickedMode } ?? AgentMode.all[6]
+                    store.currentMode = AgentMode.all.first { $0.name == pickedMode } ?? AgentMode.all[0]
                     store.currentWorkspace = pickedWS
                     store.startNewSession()
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }

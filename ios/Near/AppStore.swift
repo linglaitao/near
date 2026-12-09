@@ -24,7 +24,7 @@ struct CharacterCommand: Equatable {
     static func config(_ s: CharacterSettings) -> CharacterCommand {
         let parts = s.hideNose ? "['Part10','Part46']" : "[]"
         let js = """
-        dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),idleAnim:\(s.idleAnim),hideParts:\(parts),faceCenter:\(String(format: "%.3f", s.faceCenter)),faceZoom:\(String(format: "%.2f", s.faceZoom))});
+        dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),nativeGaze:true,idleAnim:\(s.idleAnim),hideParts:\(parts),faceCenter:\(String(format: "%.3f", s.faceCenter)),faceZoom:\(String(format: "%.2f", s.faceZoom))});
         """
         return CharacterCommand(js: js)
     }
@@ -185,7 +185,7 @@ final class AppStore: ObservableObject {
     // MARK: 会话 / 设置
     /// 别拿样例顶着：没有会话就该是空的，列表页自己去磁盘读
     @Published var sessions: [Session] = []
-    @Published var currentMode: AgentMode = AgentMode.all[6]
+    @Published var currentMode: AgentMode = AgentMode.all[0]
     @Published var workspaces: [Workspace] = Workspace.samples
     @Published var currentWorkspace: String = "默认工作区"
     @Published var modelTitle: String = "DeepSeek-V4.1-Flash"

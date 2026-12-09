@@ -11,6 +11,17 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
     private weak var installedWindow: UIWindow?
     private var pan: UIPanGestureRecognizer?
     private var tap: UITapGestureRecognizer?
+    private var retries = 0
+
+    /// 找当前真正在用的那个窗口。
+    /// `connectedScenes.first` 在多 scene 或者刚启动那一刻经常不是前台的，
+    /// 所以要挑 activationState == .foregroundActive 的那个
+    private func keyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let windows = active?.windows else { return nil }
+        return windows.first { $0.isKeyWindow } ?? windows.first
+    }
 
     var onMove: ((CGPoint) -> Void)?
     var onTap: ((CGPoint) -> Void)?
@@ -29,8 +40,20 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
     }
 
     func install() {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let win = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first else { return }
+        guard let win = keyWindow() else {
+            // onAppear 那一刻窗口可能还没就位（connectedScenes 里还没前台 scene）。
+            // 以前这里直接 return 就再也不装了 —— 表现就是「跟手一条都发不出去」，
+            // 而且因为没有任何报错，看着像手势装好了其实压根没有
+            if retries < 6 {
+                retries += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self = self else { return }
+                    self.install()
+                }
+            }
+            return
+        }
+        retries = 0
         guard installedWindow !== win || pan == nil else { return }
 
         if let old = pan, let oldWin = installedWindow {

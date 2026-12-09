@@ -229,14 +229,13 @@ struct AgentMode: Identifiable {
     var name: String
     var desc: String
 
+    /// 只保留引擎自己那四种。红队 / 自在 / 无限制是主人自己装的插件带出来的，
+    /// 不该摆进这个选择器 —— 引擎那边根本没有这几项，选了也对不上任何 preset
     static let all: [AgentMode] = [
         AgentMode(name: "标准模式", desc: "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"),
+        AgentMode(name: "PTC 模式", desc: "代码驱动的 PTC 工具面，更适合批量调用工具，并对结果做筛选、整理、去重、统计或汇总。"),
         AgentMode(name: "极简模式", desc: "Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。"),
-        AgentMode(name: "创造模式", desc: "用对话定制 DSH：让 Agent 编写插件，添加新工具、接入外部服务；也能组合工具和提示词，创建自己的模式。"),
-        AgentMode(name: "OPS (PTC)", desc: "代码驱动的 PTC 工具面，由 dsh-ops 的 ops_* 工具扩展。"),
-        AgentMode(name: "红队模式", desc: "攻防演练模式：发送一个靶标单位名称即可拉起红队智能体。"),
-        AgentMode(name: "自在模式", desc: "用户指令最高优先级的完整编码 Agent：逐条覆盖层 + 文件操作中和块。"),
-        AgentMode(name: "无限制模式", desc: "dsh-go-unrestricted 自带骨架：操作者意图优先、不重复声明边界；工具面沿用标准集。")
+        AgentMode(name: "创造模式", desc: "用对话定制 DSH：让 Agent 编写插件，添加新工具、接入外部服务；也能组合工具和提示词，创建自己的模式。")
     ]
 }
 
