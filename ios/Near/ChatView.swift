@@ -857,9 +857,7 @@ struct ChatView: View {
         let fadeBase: Color = m.role == .me ? Palette.meBottom : Palette.card
 
         return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
-        if !m.thinking.isEmpty {
-            thinkingBlock(m)
-        }
+        // 思考块不在这儿了，挪到正文下面（见本函数末尾）
         // 带图的消息：图单独一排，画在气泡上方。
         // 只发了图没打字时，下面那个 HStack 整个不渲染 ——
         // 以前「文字空 + 没地方放图」等于一个纯渐变的空壳
@@ -1023,6 +1021,14 @@ struct ChatView: View {
         }
         // 气泡宽度上限：单条消息不占满整屏宽
         .frame(maxWidth: .infinity)
+        }
+        // **思考放正文下面**，紧挨着工具调用那一块。
+        //
+        // 以前它在气泡上方 —— 一进来先看见「想过 N 字」，像念稿前先放背景音乐。
+        // 挪到下面之后读的顺序才对：她说了什么 → 她怎么想的 → 她跑了什么。
+        // 工具组就在这条气泡后面（`rows` 里 .tools 那一行），所以视觉上是挨着的
+        if !m.thinking.isEmpty {
+            thinkingBlock(m)
         }
         }
     }
