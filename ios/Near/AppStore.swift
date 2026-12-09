@@ -181,6 +181,9 @@ final class AppStore: ObservableObject {
     /// 从模型里读出来的可用动作 / 表情，调试指令拿它做匹配
     @Published var motions: [String] = []
     @Published var expressions: [String] = []
+    /// 等着随下一条消息发出去的图片。以前图片只是往 prompt 里拼一句
+    /// 「【图片：name】」——假的，图根本没发出去。现在真走 base64
+    var pendingImages: [EngineChatService.EngineImage] = []
 
     // MARK: 会话 / 设置
     /// 别拿样例顶着：没有会话就该是空的，列表页自己去磁盘读
@@ -389,7 +392,8 @@ final class AppStore: ObservableObject {
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
+        // 只发图、没打字也要能发出去
+        guard !text.isEmpty || !pendingImages.isEmpty, !busy else { return }
         input = ""
 
         // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，直接喂给角色，不进 AI
@@ -442,10 +446,25 @@ final class AppStore: ObservableObject {
             var collected = ""
             var thinking = ""
             var lastWordPing = Date.distantPast
+            // 工具调用走旁路：引擎那边吐一条就画一张卡。
+            // 同一个 callId 会来两次（running / done），靠 ToolLine.id 认领替换
+            EngineChatService.shared.onTool = { [weak self] line in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    if let i = self.items.firstIndex(where: { $0.id == line.id }) {
+                        self.items[i] = .tool(line)
+                    } else {
+                        self.items.append(.tool(line))
+                    }
+                }
+            }
+            let images = pendingImages
+            pendingImages = []
             do {
                 let stream = EngineChatService.shared.stream(text: text,
                                                              history: history,
-                                                             appSession: sessionId)
+                                                             appSession: sessionId,
+                                                             images: images)
                 for try await piece in stream {
                     if Task.isCancelled { break }
                     switch piece {
@@ -531,6 +550,9 @@ final class AppStore: ObservableObject {
         busy = flag
         tickTask?.cancel()
         tickTask = nil
+        // 这一轮收尾，把工具回调摘掉 —— 不摘的话上一轮残留的流
+        // 还会往 items 里塞卡片，跟下一条消息抢
+        EngineChatService.shared.onTool = nil
         setState(state)
         pump(.state(state))
         // 一轮说完就落盘。iOS 说杀就杀，等到退出再存等于没存

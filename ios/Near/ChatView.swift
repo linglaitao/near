@@ -1083,9 +1083,20 @@ struct ChatView: View {
     /// 发送前把挂上来的东西拼进消息。文本直接进 prompt，图片只留个标记
     private func sendWithAttachments() {
         if !attachments.isEmpty {
-            let blocks = attachments.map { $0.promptBlock }.joined(separator: "\n\n")
-            let base = store.input.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.input = base.isEmpty ? blocks : base + "\n\n" + blocks
+            // 图片真发：读成 base64 塞进 session/prompt 的 image content part。
+            // 以前是往文本里拼一句「【图片：name】」——引擎只能看到一个占位符，
+            // 所以她回「我只收到一串字符，看不到画面」
+            let pics = attachments.filter { $0.isImage }
+            let docs = attachments.filter { !$0.isImage }
+            store.pendingImages = pics.compactMap { a in
+                guard let d = a.imageData else { return nil }
+                return EngineChatService.EngineImage.from(data: d, name: a.name)
+            }
+            if !docs.isEmpty {
+                let blocks = docs.map { $0.promptBlock }.joined(separator: "\n\n")
+                let base = store.input.trimmingCharacters(in: .whitespacesAndNewlines)
+                store.input = base.isEmpty ? blocks : base + "\n\n" + blocks
+            }
             attachments = []
         }
         store.send()
