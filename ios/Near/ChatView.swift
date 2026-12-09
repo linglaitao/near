@@ -1475,7 +1475,10 @@ struct ChatView: View {
     /// 跑完就整条收掉 —— 空闲时不该在输入条上多一行字
     @ViewBuilder
     private var statusDock: some View {
-        let line = Self.statusLine(store.stateKey, busy: store.busy, elapsed: store.elapsed)
+        let line = Self.statusLine(store.stateKey,
+                                  busy: store.busy,
+                                  elapsed: store.elapsed,
+                                  elapsedKnown: store.elapsedKnown)
         let tasks = store.backgroundTasks
 
         if line != nil || tasks > 0 {
@@ -1516,16 +1519,27 @@ struct ChatView: View {
         }
     }
 
-    /// 状态文案。读的是 `stateKey` / `busy` / `elapsed` 三个**只读**字段 ——
-    /// 具体状态怎么推出来的归引擎事件那条线管，这边只管摆在哪、长什么样
-    private static func statusLine(_ key: String, busy: Bool, elapsed: Int) -> String? {
+    /// 状态文案。读的是 `stateKey` / `busy` / `elapsed` / `elapsedKnown` 四个**只读**字段 ——
+    /// 具体状态怎么推出来的归引擎事件那条线管，这边只管摆在哪、长什么样。
+    ///
+    /// `elapsedKnown == false` 时**不许**显示「用时 N 秒」：引擎不给时间戳的时候
+    /// 那个数字就是个不动的死值，看着跟卡住了没区别
+    private static func statusLine(_ key: String,
+                                   busy: Bool,
+                                   elapsed: Int,
+                                   elapsedKnown: Bool) -> String? {
         guard busy else { return nil }
-        let secs = elapsed > 0 ? "，用时 \(elapsed) 秒" : ""
+        let secs = (elapsedKnown && elapsed > 0) ? "，用时 \(elapsed) 秒" : ""
         switch key {
+        // 引擎事件推出来的四个（现在是这套）
+        case "running": return "正在跑\(secs)"
+        case "waiting": return "等你回一句\(secs)"
+        case "idle", "fail": return nil
+        // 老取值留着，别的分支还在用
         case "thinking": return "正在想\(secs)"
         case "writing": return "正在写\(secs)"
         case "incoming": return "在想怎么接\(secs)"
-        case "success", "fail": return nil
+        case "success": return nil
         default: return "正在跑\(secs)"
         }
     }
