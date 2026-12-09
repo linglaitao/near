@@ -16,8 +16,21 @@ enum CharacterID: String, CaseIterable, Codable {
 struct CharacterSettings: Codable, Equatable {
     var character: CharacterID = .big
     var scale: Double = 65          // 30...120
-    var offsetY: Double = 40        // 0...100
     var opacity: Double = 100       // 20...100
+
+    /// 大形态和小形态的垂直位置各存一份。
+    /// 以前共用一个 offsetY —— 大鱼是铺满屏的立绘、小鱼是那颗小圆脸，
+    /// 两边的站位差着好几百个百分点，一切形态就得重新调一遍
+    var offsetYBig: Double = 40
+    var offsetYSmall: Double = 40
+
+    /// 当前形态用的那个位置。给 Live2D 和滑杆用，读写都落到对应那一档
+    var offsetY: Double {
+        get { character == .big ? offsetYBig : offsetYSmall }
+        set {
+            if character == .big { offsetYBig = newValue } else { offsetYSmall = newValue }
+        }
+    }
     var followFinger: Bool = true
     var idleAnim: Bool = true
     var followMood: Bool = true
@@ -55,6 +68,50 @@ struct CharacterSettings: Codable, Equatable {
     }
 
     static let `default` = CharacterSettings()
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case character, scale, offsetYBig, offsetYSmall, opacity
+        case followFinger, idleAnim, followMood, quickSwitch, fullBody, hideNose
+        case faceCenterBig, faceZoomBig, faceCenterSmall, faceZoomSmall
+        case faceSize, faceTop
+    }
+
+    /// 只用来读老数据里那个共用的 offsetY，不参与编码。
+    /// 不能把它塞进 CodingKeys —— 那个枚举里每个 case 都要求能对上一条存储属性，
+    /// 而 offsetY 现在是计算属性，多留一个 case 会让 Encodable 的合成直接被拒
+    private enum LegacyKeys: String, CodingKey { case offsetY }
+
+    /// 手写解码，逐字段兜底。
+    /// 编译器合成的那份遇到「老数据里没有这个 key」会整个抛错，外面 catch 一失败
+    /// 就掉回全默认值 —— 主人调过的滑杆参数全白调。所以这里每个字段都单独兜底，
+    /// 缺什么补什么，剩下的照读
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        character = (try? c.decode(CharacterID.self, forKey: .character)) ?? .big
+        scale = (try? c.decode(Double.self, forKey: .scale)) ?? 65
+        opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 100
+        followFinger = (try? c.decode(Bool.self, forKey: .followFinger)) ?? true
+        idleAnim = (try? c.decode(Bool.self, forKey: .idleAnim)) ?? true
+        followMood = (try? c.decode(Bool.self, forKey: .followMood)) ?? true
+        quickSwitch = (try? c.decode(Bool.self, forKey: .quickSwitch)) ?? true
+        fullBody = (try? c.decode(Bool.self, forKey: .fullBody)) ?? true
+        hideNose = (try? c.decode(Bool.self, forKey: .hideNose)) ?? false
+
+        // 老数据只有一个 offsetY：大形态小形态都拿它当起点，之后各调各的
+        let legacy = (try? decoder.container(keyedBy: LegacyKeys.self))
+            .flatMap { try? $0.decode(Double.self, forKey: .offsetY) }
+        offsetYBig = (try? c.decode(Double.self, forKey: .offsetYBig)) ?? legacy ?? 40
+        offsetYSmall = (try? c.decode(Double.self, forKey: .offsetYSmall)) ?? legacy ?? 40
+
+        faceCenterBig = (try? c.decode(Double.self, forKey: .faceCenterBig)) ?? 0.10
+        faceZoomBig = (try? c.decode(Double.self, forKey: .faceZoomBig)) ?? 3.6
+        faceCenterSmall = (try? c.decode(Double.self, forKey: .faceCenterSmall)) ?? 0.13
+        faceZoomSmall = (try? c.decode(Double.self, forKey: .faceZoomSmall)) ?? 4.6
+        faceSize = (try? c.decode(Double.self, forKey: .faceSize)) ?? 132
+        faceTop = (try? c.decode(Double.self, forKey: .faceTop)) ?? 18
+    }
 }
 
 // MARK: - 附件

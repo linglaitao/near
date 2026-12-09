@@ -93,16 +93,22 @@ struct Live2DView: UIViewRepresentable {
         // 刚进 updateUIView 时 bounds 往往还是 0，那时设 cornerRadius 等于没设，
         // 圆形底下就会露出一块方角。布局落定前后各补几次。
         //
-        // 但 updateUIView 会被高频调用（流式输出、滚动、键盘都会让 body 重算），
-        // 每次都排四个 asyncAfter，一秒能往主队列塞两百多个闭包，每个还要重建一次
-        // CAShapeLayer。上一批没跑完就别再排了，够用
-        if !c.cornerFixing {
-            c.cornerFixing = true
+        // 触发条件要按「尺寸或形态变没变」，不能按「这次有没有进来」——
+        // 上上版每次进来都排四个，body 一高频重算就往主队列塞几百个闭包；
+        // 上一版改成 0.85 秒内只排一次，结果布局要是那之后才落定就再没人补，
+        // 圆脸底下那块隐约的方块就是这么冒出来的。
+        // 现在尺寸/形态一变就开新的一代，旧排程凭代数作废
+        let nowBox = web.bounds.size
+        if c.lastCornerSize != nowBox || c.lastCornerFace != faceMode {
+            c.lastCornerSize = nowBox
+            c.lastCornerFace = faceMode
+            c.cornerGen &+= 1
+            let gen = c.cornerGen
             for d in [0.03, 0.12, 0.35, 0.8] {
-                DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyCorner)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak c] in
-                c?.cornerFixing = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak c] in
+                    guard let c = c, c.cornerGen == gen else { return }
+                    applyCorner()
+                }
             }
         }
 
@@ -160,8 +166,10 @@ struct Live2DView: UIViewRepresentable {
         var lastSettings: CharacterSettings?
         var lastFaceMode: Bool?
         var lastBounds: CGSize = .zero
-        /// 补圆角那一串 asyncAfter 正在排队，别在它跑完前再排一批
-        var cornerFixing = false
+        /// 补圆角用的：上一次的尺寸和形态，以及排程序号（旧一代直接作废）
+        var lastCornerSize: CGSize = .zero
+        var lastCornerFace: Bool?
+        var cornerGen = 0
         var isReady = false
         var pending: [String] = []
 
