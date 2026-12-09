@@ -76,7 +76,7 @@ final class EngineState: ObservableObject {
     /// `session/list` 里没有这个字段（实测整条 item 只有 sessionId / updatedAt /
     /// projections，projection 里最接近的也只有 `sessionListMetadata.lastPromptAt`），
     /// 所以摘要得从 `session/page` 捞：见 `refreshSummaries(ids:)`
-    @Published private(set) var summaries: [String: SessionSummary] = []
+    @Published private(set) var summaries: [String: SessionSummary] = [:]
 
     private let http = EngineHTTPClient()
 

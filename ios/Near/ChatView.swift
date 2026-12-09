@@ -2092,7 +2092,7 @@ struct ChatView: View {
                                     expandModes = false
                                 }
                             } label: {
-                                plusOption(name: mode.name, sub: mode.desc,
+                                plusOption(name: mode.name, sub: mode.desc ?? "",
                                            on: store.currentMode.name == mode.name)
                             }
                             .buttonStyle(RowPressStyle())
@@ -2265,7 +2265,7 @@ struct ChatView: View {
                                 Text(mode.name)
                                     .font(.system(.body, weight: .semibold))
                                     .foregroundStyle(Palette.ink)
-                                Text(mode.desc)
+                                Text(mode.desc ?? "")
                                     .font(.system(.subheadline))
                                     .lineSpacing(3)
                                     .foregroundStyle(Palette.inkMuted)

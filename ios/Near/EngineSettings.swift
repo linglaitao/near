@@ -801,7 +801,7 @@ private final class SettingsRPCClient {
         try await authorize(base: base, token: token, force: false)
         do {
             return try await post(base: base, endpoint: endpoint, args: args)
-        } catch SettingsRPCFailure.unauthorized {
+        } catch let e as SettingsRPCFailure where e == .unauthorized {
             // 引擎重启过、端口却复用了：base 没变但 cookie 已经作废。
             // 不重握一次，就会一直 401
             try await authorize(base: base, token: token, force: true)

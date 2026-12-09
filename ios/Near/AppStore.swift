@@ -993,7 +993,8 @@ final class AppStore: ObservableObject {
         let sid = sessionId
         await EngineState.shared.refreshSessions()
         await EngineState.shared.refreshSummaries(ids: [sid])
-        PinStore.shared.prune(keeping: Set(EngineState.shared.sessions.map { $0.id }))
+        let aliveIds = await EngineState.shared.sessions.map { $0.id }
+        PinStore.shared.prune(keeping: Set(aliveIds))
 
         // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
         if case .failed = runState {

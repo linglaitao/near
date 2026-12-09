@@ -18,6 +18,22 @@ struct SettingRow: Identifiable {
     var kind: RowKind
     var value: String = ""
     var desc: String? = nil
+
+    /// 固定成「label → kind → desc → value」这一个顺序。
+    ///
+    /// 为什么要手写：memberwise init 的顺序是 `label, kind, value, desc`，
+    /// 而实际调用里描述经常紧跟着 kind 写（`kind: .readonly(...), desc: "为什么只读"`），
+    /// 按 memberwise 的顺序就得把 desc 挪到最后 —— 一挪就要动几十处调用。
+    /// 这里把 desc 和 value 的顺序换过来，两种写法都能用（两个都有默认值）
+    init(label: String,
+         kind: RowKind,
+         desc: String? = nil,
+         value: String = "") {
+        self.label = label
+        self.kind = kind
+        self.desc = desc
+        self.value = value
+    }
 }
 
 struct ModelCard: Identifiable {
@@ -129,7 +145,7 @@ enum SettingsData {
             SettingRow(label: "测试连接", kind: .readonly(value: ""), value: "")
         ]),
         SettingGroup(rows: [
-            SettingRow(label: "删除渠道", kind: .readonly(value: "引擎不支持", desc: "引擎里没有「渠道」这个对象，模型都挂在 llm-deepseek / llm-pi-ai 下"), value: "引擎不支持")
+            SettingRow(label: "删除渠道", kind: .readonly(value: "引擎不支持"), desc: "引擎里没有「渠道」这个对象，模型都挂在 llm-deepseek / llm-pi-ai 下", value: "引擎不支持")
         ])
     ])
 
@@ -143,7 +159,7 @@ enum SettingsData {
     static let usagePage = SettingPage(title: "用量明细", groups: [
         SettingGroup(rows: [
             SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"), value: "—"),
-            SettingRow(label: "用量接口", kind: .readonly(value: "引擎不支持", desc: "settings 里没有计费/用量这个域"), value: "引擎不支持")
+            SettingRow(label: "用量接口", kind: .readonly(value: "引擎不支持"), desc: "settings 里没有计费/用量这个域", value: "引擎不支持")
         ])
     ])
 
@@ -157,11 +173,11 @@ enum SettingsData {
             SettingRow(label: "写在", kind: .readonly(value: "permission.defaultPreset"), value: "permission.defaultPreset")
         ]),
         SettingGroup(rows: [
-            SettingRow(label: "当前对话的档位", kind: .readonly(value: "引擎不支持",
-                                                          desc: "引擎没有「按会话改权限」的接口，只有默认档位"),
+            SettingRow(label: "当前对话的档位", kind: .readonly(value: "引擎不支持"),
+                                                          desc: "引擎没有「按会话改权限」的接口，只有默认档位",
                        value: "引擎不支持"),
-            SettingRow(label: "自动执行命令", kind: .readonly(value: "引擎不支持",
-                                                        desc: "引擎那边靠审批弹窗放行，没有这个开关"),
+            SettingRow(label: "自动执行命令", kind: .readonly(value: "引擎不支持"),
+                                                        desc: "引擎那边靠审批弹窗放行，没有这个开关",
                        value: "引擎不支持")
         ])
     ])
@@ -170,16 +186,16 @@ enum SettingsData {
         SettingGroup(rows: [
             SettingRow(label: "当前值", kind: .readonly(value: ""), value: ""),
             SettingRow(label: "改档位", kind: .action(cta: "改", go: nil), value: ""),
-            SettingRow(label: "引擎校验", kind: .readonly(value: "自由字符串，写什么就是什么",
-                                                      desc: "permission.defaultPreset 在 schema 里是 string，没有枚举约束"),
+            SettingRow(label: "引擎校验", kind: .readonly(value: "自由字符串，写什么就是什么"),
+                                                      desc: "permission.defaultPreset 在 schema 里是 string，没有枚举约束",
                        value: "自由字符串")
         ])
     ])
 
     static let memoryPage = SettingPage(title: "记忆", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "记忆层", kind: .readonly(value: "引擎不支持",
-                                                    desc: "settings 的 22 个域里没有记忆这一项；这条线本轮不动"),
+            SettingRow(label: "记忆层", kind: .readonly(value: "引擎不支持"),
+                                                    desc: "settings 的 22 个域里没有记忆这一项；这条线本轮不动",
                        value: "引擎不支持")
         ])
     ])
@@ -197,8 +213,8 @@ enum SettingsData {
         SettingGroup(rows: [
             SettingRow(label: "MCP 服务", kind: .readonly(value: ""), value: ""),
             SettingRow(label: "写在", kind: .readonly(value: "mcp-manager.servers"), value: "mcp-manager.servers"),
-            SettingRow(label: "从文件安装", kind: .readonly(value: "引擎不支持",
-                                                       desc: "本地装插件要 fork pnpm，iOS 上起不了子进程"),
+            SettingRow(label: "从文件安装", kind: .readonly(value: "引擎不支持"),
+                                                       desc: "本地装插件要 fork pnpm，iOS 上起不了子进程",
                        value: "引擎不支持"),
             SettingRow(label: "插件市场", kind: .readonly(value: "没有这个接口"), value: "没有这个接口")
         ])
@@ -227,7 +243,7 @@ enum SettingsData {
 
     static let phonePage = SettingPage(title: "操控手机", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "总开关", kind: .readonly(value: "App 未实现", desc: "这一块还没接，先不当开关用"), value: "App 未实现"),
+            SettingRow(label: "总开关", kind: .readonly(value: "App 未实现"), desc: "这一块还没接，先不当开关用", value: "App 未实现"),
             SettingRow(label: "确认方式", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
             SettingRow(label: "应用名单", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
             SettingRow(label: "免打扰", kind: .readonly(value: "App 未实现"), value: "App 未实现")
@@ -336,8 +352,8 @@ enum SettingsData {
 
     static let notifyPage = SettingPage(title: "通知", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "通知", kind: .readonly(value: "App 未实现",
-                                                   desc: "通知权限和发送都还没写，现在改成开也不会有通知"),
+            SettingRow(label: "通知", kind: .readonly(value: "App 未实现"),
+                                                   desc: "通知权限和发送都还没写，现在改成开也不会有通知",
                        value: "App 未实现"),
             SettingRow(label: "跳系统设置", kind: .readonly(value: "App 未实现"), value: "App 未实现")
         ])
@@ -373,8 +389,8 @@ enum SettingsData {
 
     static let bgPage = SettingPage(title: "后台运行", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "保活开关", kind: .readonly(value: "App 未实现",
-                                                     desc: "BackgroundKeeper 只在引擎跑着的时候挂后台音频，没有这个开关"),
+            SettingRow(label: "保活开关", kind: .readonly(value: "App 未实现"),
+                                                     desc: "BackgroundKeeper 只在引擎跑着的时候挂后台音频，没有这个开关",
                        value: "App 未实现"),
             SettingRow(label: "预计耗电", kind: .readonly(value: "每小时 5~10%"), value: "每小时 5~10%")
         ])
