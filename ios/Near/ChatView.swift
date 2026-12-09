@@ -313,6 +313,17 @@ struct ChatView: View {
 
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
+            // 圆脸底下先垫一层渐变圆，跟设置页那个预览一模一样。
+            // Live2D 的 canvas 是透明底，之前聊天页光秃秃一个圆浮在白背景上，
+            // 脸边上什么都没有；设置页那圈浅蓝底 + 投影才是看着"精致"的原因
+            if isFace {
+                Circle()
+                    .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: side, height: side)
+                    .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
+            }
+
             Live2DView(
                 character: store.role.character,
                 settings: store.role,
