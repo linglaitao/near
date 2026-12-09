@@ -176,8 +176,13 @@ struct ChatMessage: Identifiable, Equatable {
 struct ToolLine: Identifiable, Equatable {
     enum Style { case running, done, failed }
     var id = UUID()
+    /// 一行摘要（折叠时只看这个）
     var text: String
     var style: Style
+    /// **完整原文**：跑的那条命令 + 引擎回来的输出。
+    /// 摘要里命令是被截断的（「跑命令 pwd && echo "--" && ls -la | head…」），
+    /// 主人要看它到底干了什么、回了什么，只能摊开这个
+    var detail: String = ""
 }
 
 enum ChatItem: Identifiable {

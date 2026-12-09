@@ -64,6 +64,8 @@ struct ChatView: View {
     @State private var expandBody: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
+    /// 组展开之后，还要能再点开**单独某一条**看完整命令和输出
+    @State private var openToolLines: Set<UUID> = []
     /// 攻击可视化页面
     @State private var showMap = false
     /// 改会话名
@@ -1171,40 +1173,80 @@ struct ChatView: View {
 
     /// 明细里的一行。工具名说人话，摘要一行截断 ——
     /// 以前是把整条命令行原样铺出来，一屏全是 `pwd && echo "--" && ls -la | head -20`
+    ///
+    /// 摘要被截断是故意的，但**点一下能摊开看全文**：完整命令 + 引擎回来的输出。
+    /// 不然主人只能看见「跑命令 pwd && echo …」，它到底跑了什么、回了什么全看不到
     private func toolDetailRow(_ line: ToolLine) -> some View {
         let parts = Self.splitToolText(line.text)
+        let hasDetail = !line.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let expanded = openToolLines.contains(line.id)
 
-        return HStack(spacing: 6) {
-            switch line.style {
-            case .running:
-                ProgressView()
-                    .scaleEffect(0.4)
-                    .frame(width: 9, height: 9)
-            case .done:
-                Image(systemName: "checkmark")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(Palette.dimFaint)
-            case .failed:
-                Image(systemName: "exclamationmark")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(Palette.failSoft)
+        return VStack(alignment: .leading, spacing: 5) {
+            Button {
+                guard hasDetail else { return }
+                Haptics.tap()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    if expanded { openToolLines.remove(line.id) } else { openToolLines.insert(line.id) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    switch line.style {
+                    case .running:
+                        ProgressView()
+                            .scaleEffect(0.4)
+                            .frame(width: 9, height: 9)
+                    case .done:
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(Palette.dimFaint)
+                    case .failed:
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(Palette.failSoft)
+                    }
+
+                    Text(parts.name)
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(line.style == .failed ? Palette.failSoft : Palette.dimSoft)
+                        .lineLimit(1)
+
+                    if !parts.detail.isEmpty {
+                        Text(parts.detail)
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dimFaint)
+                            .lineLimit(1)
+                            // 中间截断：命令的尾巴（目标文件名、参数）往往比开头更有信息
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if hasDetail {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(Palette.faint)
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Text(parts.name)
-                .font(.system(.caption2, weight: .medium))
-                .foregroundStyle(line.style == .failed ? Palette.failSoft : Palette.dimSoft)
-                .lineLimit(1)
-
-            if !parts.detail.isEmpty {
-                Text(parts.detail)
-                    .font(.system(.caption2))
-                    .foregroundStyle(Palette.dimFaint)
-                    .lineLimit(1)
-                    // 中间截断：命令的尾巴（目标文件名、参数）往往比开头更有信息
-                    .truncationMode(.middle)
+            if expanded {
+                // 等宽字、能选、能滚：这是原文，不是摘要，别做任何美化
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(line.detail)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Palette.dimSoft)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.wash)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-
-            Spacer(minLength: 0)
         }
         .opacity(line.style == .done ? 0.8 : 1)
     }

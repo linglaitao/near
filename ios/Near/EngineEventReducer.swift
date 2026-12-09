@@ -458,13 +458,38 @@ final class EngineEventReducer {
             // 同一个 callId 又来了（参数在分片里补全 / 重试）：原地刷新文字，
             // 状态不动（还在跑就还是 running）
             line.text = label
+            if !arguments.isEmpty { line.detail = Self.prettyArguments(arguments) }
             items[idx] = .tool(line)
             return line
         }
-        let line = ToolLine(text: label, style: .running)
+        let line = ToolLine(text: label,
+                            style: .running,
+                            detail: Self.prettyArguments(arguments))
         toolAt[callId] = items.count
         items.append(.tool(line))
         return line
+    }
+
+    /// 引擎给的 `arguments` 是一串原样 JSON（`{"command":"pwd","description":"…"}`）。
+    /// 摊开给主人看的时候，能拆就把 `command` / `path` 这类字段拎出来，
+    /// 拆不动就原样给 —— 别为了好看把原文吞了
+    private static func prettyArguments(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return "" }
+        guard let data = t.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return t
+        }
+        // 工具参数里最值得看的那几个键
+        for key in ["command", "cmd", "script", "pattern", "path", "file_path", "query", "url"] {
+            if let v = obj[key] as? String, !v.isEmpty { return v }
+        }
+        if let pretty = try? JSONSerialization.data(withJSONObject: obj,
+                                                    options: [.prettyPrinted, .sortedKeys]),
+           let s = String(data: pretty, encoding: .utf8) {
+            return s
+        }
+        return t
     }
 
     /// `tool/result`：{ turn, step, message:{role:"tool", source:{kind:"tool",callId},
@@ -489,6 +514,22 @@ final class EngineEventReducer {
         }
         line.style = failed ? .failed : .done
         if let reason = reason { line.text = line.text + " · " + reason }
+
+        // 输出原文也留着：折叠时看不见，摊开时要能给主人「它到底回了什么」。
+        // content 里除了 text 还可能是图片之类的 part，那些先跳过
+        let parts = message["content"] as? [[String: Any]] ?? []
+        let output = parts.compactMap { part -> String? in
+            guard (part["type"] as? String) == "text" else { return nil }
+            let s = part["text"] as? String ?? ""
+            return s.isEmpty ? nil : s
+        }.joined(separator: "\n")
+        if !output.isEmpty {
+            line.detail = line.detail.isEmpty ? output : line.detail + "\n\n" + output
+        }
+        if failed, let reason = reason, !output.contains(reason) {
+            line.detail = line.detail.isEmpty ? reason : line.detail + "\n\n" + reason
+        }
+
         items[idx] = .tool(line)
         return line
     }
