@@ -72,7 +72,6 @@ final class NearEngine: ObservableObject {
     }
 
     private var engineBase: URL { support.appendingPathComponent("runtime", isDirectory: true) }
-    private var agentsHome: URL { support.appendingPathComponent("agents", isDirectory: true) }
     private var cacheDir: URL { support.appendingPathComponent("cache", isDirectory: true) }
 
     /// guest 必须是 DshNodeHost 认的那套固定布局，它一进来就检查：
@@ -94,11 +93,19 @@ final class NearEngine: ObservableObject {
     private var guestRoot: URL { guestDir.appendingPathComponent("root", isDirectory: true) }
     private var dshHome: URL { guestRoot.appendingPathComponent(".dsh", isDirectory: true) }
     private var workspace: URL { guestRoot.appendingPathComponent("workspace", isDirectory: true) }
-    /// linux 数据也要落在 guest 里，跟 workspace 平级。
-    /// DshNodeHost 的原话是「Linux data must be separate from the runtime and host workspace」——
-    /// 之前放在 support/linux-tools（跟 guest 平级）它能打开，但过不去下一道检查，
-    /// 报 ERR_OHOS_LINUX_DIRECTORY
-    private var linuxTools: URL { guestRoot.appendingPathComponent("linux", isDirectory: true) }
+    /// 宿主除了 .dsh 和 workspace，还硬性要求 $HOME/.agents 存在（host_core.cpp 的
+    /// `expected_agents = user_home + "/.agents"`，四条 layout 路径都得真实存在且不是符号链接）。
+    /// 以前放在 support/agents，等于这一条也没满足
+    private var agentsHome: URL { guestRoot.appendingPathComponent(".agents", isDirectory: true) }
+    /// linux 数据目录不能落进 guest 里。host_core.cpp 的检查是三条同时成立才行：
+    ///
+    ///   linux != root && !linux.hasPrefix(root + '/') && !root.hasPrefix(linux + '/')
+    ///   （root 依次取 runtime_root 和 guest_root）
+    ///
+    /// 也就是说它必须和 runtime、guest **互不包含**。上一版放在 guest/root/linux，
+    /// 落在 guest_root 底下，正好踩第一条，报 ERR_OHOS_LINUX_DIRECTORY
+    /// 「Linux data must be separate from the runtime and host workspace」
+    private var linuxTools: URL { support.appendingPathComponent("linux", isDirectory: true) }
 
     /// relocate.mjs 里有 `await fs.realpath(home) !== home` 这道检查，
     /// iOS 沙盒的 /var 是个指向 /private/var 的符号链接，不解析过去就会被判
@@ -246,13 +253,12 @@ final class NearEngine: ObservableObject {
                 }
 
                 var env: [String: String] = [:]
-                // HOME 必须是 guest/root（以 /root 结尾），DSH_HOME 必须是 HOME/.dsh。
-                // 这两条跟上面的目录布局是同一件事，改一边就得两边一起改
-                env["HOME"] = self.real(self.guestRoot).path
-                env["TMPDIR"] = self.real(self.cacheDir).path
+                // HOME / TMPDIR / DSH_HOME / DSH_AGENTS_HOME 都不能自己传。
+                // host_core.cpp 的 ProtectedEnv() 把它们列成保护项，传进来直接抛
+                // ERR_OHOS_HOST_ENV「Environment cannot override host startup inputs」。
+                // 这四样宿主会用 guest_root 和 cache_dir 自己算好再塞给 Node，
+                // 我们只要把目录建对，别在这插一手
                 env["TZ"] = TimeZone.current.identifier
-                env["DSH_HOME"] = self.real(self.dshHome).path
-                env["DSH_AGENTS_HOME"] = self.real(self.agentsHome).path
 
                 try self.native?.begin(
                     runtime: self.real(inst.root).path,
