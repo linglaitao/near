@@ -606,8 +606,7 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 48) }
 
-            Text(m.text)
-                .font(.system(.callout))
+            RichText(m.text, role: m.role)
                 .lineSpacing(5.6)
                 // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
                 // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
@@ -1590,6 +1589,45 @@ struct SelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ tv: UITextView, context: Context) {
         if tv.text != text { tv.text = text }
+    }
+}
+
+/// 气泡里的正文。
+///
+/// 以前就是一句 `Text(m.text)`，于是引擎回来的 markdown **原样显示**：
+/// `**加粗**` 带着星号，表格是一堆 `|---|---|`，正文里全是符号。
+/// 这里分两路：
+///   · 含表格行的 —— 按等宽排、能横向滚。不硬解表格，但至少对齐、不糊成一团
+///   · 其余 —— 交给 `AttributedString(markdown:)` 处理行内样式（粗体 / 斜体 / 行内代码 / 链接）
+/// 只用 inline 语法，块级（标题、列表、表格）交给上面那条分支，避免解析出奇怪的空行
+struct RichText: View {
+    let text: String
+    var role: ChatMessage.Role = .her
+
+    private var looksLikeTable: Bool {
+        text.contains("|---") || text.contains("| ---") || text.contains("|--|")
+    }
+
+    private var attributed: AttributedString {
+        (try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(text)
+    }
+
+    var body: some View {
+        if looksLikeTable {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(attributed)
+                .font(.system(.callout))
+        }
     }
 }
 

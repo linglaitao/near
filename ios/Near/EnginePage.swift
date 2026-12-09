@@ -247,6 +247,10 @@ struct EnginePage: View {
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             detail("Node 版本", engine.nodeVersion ?? "—")
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            // 装的到底是哪一版。以前只能靠「界面长什么样」猜，
+            // 改完编完装了上一版白折腾好几轮
+            detail("构建", Bundle.main.object(forInfoDictionaryKey: "NearBuildCommit") as? String ?? "本地")
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             detail("对话走", store.useLocalEngine && engine.phase == .running ? "本机引擎" : "云端 API")
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             // 真开关，不是摆设。打开之后聊天那条流改由 EngineChatService 走

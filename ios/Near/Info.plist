@@ -67,6 +67,8 @@
 	<string>选照片发给在呢</string>
 	<key>DSKey</key>
 	<string>__DS_KEY__</string>
+	<key>NearBuildCommit</key>
+	<string>__BUILD_COMMIT__</string>
 	<key>DSBase</key>
 	<string>https://api.deepseek.com</string>
 	<key>DSModel</key>

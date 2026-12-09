@@ -31,11 +31,15 @@ workflows:
           python3 - <<'PY'
           import os, pathlib
           key = os.environ.get("DS_KEY", "")
+          # 把这次构建的 commit 短 hash 也写进去。设置 → 引擎 那一页会显示它 ——
+          # 之前好几轮都是「改了、编了、装上的却是上一版」，光看界面分不出来
+          commit = (os.environ.get("CM_COMMIT", "") or "local")[:7]
           p = pathlib.Path("Near/Info.plist")
           s = p.read_text()
           s = s.replace("__DS_KEY__", key)
+          s = s.replace("__BUILD_COMMIT__", commit)
           p.write_text(s)
-          print("key len =", len(key))
+          print("key len =", len(key), " commit =", commit)
           PY
 
       - name: 生成工程
