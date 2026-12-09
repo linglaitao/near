@@ -645,6 +645,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                                   base: t.base)
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
             sessionId = sid
+            boundSessionKey = key      // unbind 时照着这个删
             UserDefaults.standard.set(sid, forKey: key)
             return sid
         }
@@ -933,7 +934,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     func bindEngineSession(_ engineSessionId: String, appSession: String) {
         guard !engineSessionId.isEmpty else { return }
         sessionId = engineSessionId
-        UserDefaults.standard.set(engineSessionId, forKey: sessionKey(appSession))
+        let k = sessionKey(appSession)
+        boundSessionKey = k          // unbind 时照着这个删，不去翻整个 UserDefaults
+        UserDefaults.standard.set(engineSessionId, forKey: k)
     }
 
     /// 开新会话时把「当前绑定的引擎会话」清掉。
@@ -943,22 +946,23 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 界面看着是新的，引擎里全堆在旧的里面
     func unbindEngineSession() {
         sessionId = nil
-        // **UserDefaults 里那条映射也得清**。
+        // UserDefaults 里那条映射也得清 —— 只清内存的话 `ensureSession` 会捡回来，
+        // 捡回来那条可能是老版本建的、工作目录还绑在宿主 Documents 上，
+        // 第一句话就撞 `working-directory: directory does not exist`
         //
-        // 只清内存的话，`ensureSession` 第二句 `if let saved = UserDefaults…`
-        // 会立刻把它捡回来 —— 新会话照样灌进上一条引擎会话。
-        // 而那条会话可能是老版本建的、工作目录还绑在宿主的
-        // `/var/mobile/…/Documents` 上，引擎那边查不到这个目录，
-        // 第一句话就回 `working-directory: directory does not exist`。
-        // 界面上正是「断了：working-directory: directory does not exist…」
-        //
-        // `keys` 先转成 Array 再遍历：边枚举边删，哪怕底层是快照也不该赌
-        let d = UserDefaults.standard
-        let keys = Array(d.dictionaryRepresentation().keys)
-        for k in keys where k.hasPrefix(Self.sessionKeyPrefix) {
-            d.removeObject(forKey: k)
+        // **只删我们自己写过的那个 key**。
+        // 一开始图省事写成 `dictionaryRepresentation().keys` 全扫一遍 ——
+        // 那玩意会把所有 domain（含系统域）整个读出来，里面只要有一个
+        // 不是属性列表能转的类型就直接抛异常，Swift 里没人接就是闪退。
+        // 而 `unbindEngineSession` 正好挂在「点新会话」那条路上。
+        if let k = boundSessionKey {
+            UserDefaults.standard.removeObject(forKey: k)
+            boundSessionKey = nil
         }
     }
+
+    /// `bindEngineSession` 写进去的那个 key。删的时候认它，不去翻整个 UserDefaults
+    private var boundSessionKey: String?
 
     /// `sessionKey` 的前缀。清缓存时按它扫
     private static let sessionKeyPrefix = "near.engine.sessionId."
