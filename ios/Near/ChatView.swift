@@ -1195,7 +1195,17 @@ struct ChatView: View {
     /// 不然主人只能看见「跑命令 pwd && echo …」，它到底跑了什么、回了什么全看不到
     private func toolDetailRow(_ line: ToolLine) -> some View {
         let parts = Self.splitToolText(line.text)
-        let hasDetail = !line.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // 能不能点开，看的是「有没有东西可看」，不是「detail 非空」。
+        //
+        // 以前这里只判 `line.detail`，结果**工具失败的那一行点不动**：
+        // 失败的报错落在 `line.result` 里（`finishTool` 从 message.content 填的），
+        // 而 `detail` 是空的 —— 按钮在那儿，按下去 `guard hasDetail` 直接 return，
+        // 界面上就是"点了没反应"。主人想看 `EACCES: 工作目录不在授权工作区内`
+        // 的完整报错，只能看到一个截断的摘要。
+        func nonEmpty(_ s: String) -> Bool {
+            !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let hasDetail = nonEmpty(line.detail) || nonEmpty(line.command) || nonEmpty(line.result)
         let expanded = false
 
         return VStack(alignment: .leading, spacing: 5) {
