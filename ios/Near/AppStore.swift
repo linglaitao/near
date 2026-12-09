@@ -961,8 +961,12 @@ final class AppStore: ObservableObject {
             return false
         }
 
+        // `parts[1]` 必须给边界：只打「动作」两个字回车时，split 只切出
+        // 一段，直接取 `[1]` 就是越界崩溃。这条以前就躺在热路径上
         let key = parts[0].lowercased()
-        let value = parts[1].trimmingCharacters(in: .whitespaces)
+        let value = parts.count > 1
+            ? parts[1].trimmingCharacters(in: .whitespaces)
+            : ""
 
         switch key {
         case "动作", "motion":
