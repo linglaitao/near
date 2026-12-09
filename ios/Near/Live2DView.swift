@@ -52,24 +52,13 @@ struct Live2DView: UIViewRepresentable {
             web.isInspectable = true
         }
 
-        // 跟手最可靠的一条：手势直接挂在她自己这个 WebView 上。
-        // 之前只靠挂在 window 上的 GazeTracker 和外面的 SwiftUI 手势，
-        // 两者都要绕一层（找 key window / 和 ScrollView 抢优先级），
-        // 只要那一层没搭上，gaze 就一条都发不出去 —— 表现就是「完全不跟手指」。
-        // 挂在 WebView 上就不存在这个问题：手指落在她身上，坐标直接从这里出
-        let gaze = UIPanGestureRecognizer(target: context.coordinator,
-                                          action: #selector(Coordinator.handleGaze(_:)))
-        gaze.cancelsTouchesInView = false
-        gaze.delaysTouchesBegan = false
-        gaze.delaysTouchesEnded = false
-        web.addGestureRecognizer(gaze)
-        context.coordinator.gazePan = gaze
-
-        let tap = UITapGestureRecognizer(target: context.coordinator,
-                                         action: #selector(Coordinator.handleTap(_:)))
-        tap.cancelsTouchesInView = false
-        web.addGestureRecognizer(tap)
-        context.coordinator.tapRec = tap
+        // 跟手和摸头**不用原生再做一遍**。
+        // live2d.js 里本来就绑着 pointermove / touchmove / pointerdown / touchstart
+        // （pointAt / down / react 那一套），坐标按 WebView 自己的宽高归一化 ——
+        // 她只占 132×132，手指在圆里从这头划到那头就是满幅的 -1…1。
+        // 之前加了原生手势，等于两套源交替写 gazeTX/gazeTY，还会把一次点击
+        // 算成两次「摸」（bumpTouch 走两遍）。真正缺的从来不是手势，
+        // 是「触摸到底能不能进到这个 WebView」—— 那件事在 ChatView 那层解决
 
         context.coordinator.web = web
         bridge?.web = web
@@ -183,31 +172,6 @@ struct Live2DView: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler {
         var parent: Live2DView
         weak var web: WKWebView?
-
-        /// 挂在 WebView 上的跟手/摸头手势（makeUIView 里装）
-        var gazePan: UIPanGestureRecognizer?
-        var tapRec: UITapGestureRecognizer?
-
-        /// 手指到她身上就往那个方向看。坐标取整屏，不是她那一小块 ——
-        /// 手指在屏幕左边就该往左看，不该按「她脸上的相对位置」算
-        @objc func handleGaze(_ g: UIPanGestureRecognizer) {
-            guard let web = web, let win = web.window else { return }
-            let p = g.location(in: win)
-            let w = max(1, win.bounds.width)
-            let h = max(1, win.bounds.height)
-            let x = Int(max(0, min(1000, p.x / w * 1000)))
-            let y = Int(max(0, min(1000, p.y / h * 1000)))
-            web.evaluateJavaScript("window.dshNear && dshNear.gaze(\(x),\(y))",
-                                   completionHandler: nil)
-        }
-
-        /// 点她一下：上半截算头
-        @objc func handleTap(_ g: UITapGestureRecognizer) {
-            guard let web = web else { return }
-            let p = g.location(in: web)
-            let head = p.y < web.bounds.height * 0.45
-            run("window.dshNear && dshNear.pat('\(head ? "head" : "body")')", in: web)
-        }
 
         var loadedCharacter: CharacterID?
         var lastCommandID: UUID?

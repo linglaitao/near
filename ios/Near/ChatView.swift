@@ -125,6 +125,10 @@ struct ChatView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { v in
+                        // 圆脸形态交给网页自己（触摸能进 WebView，live2d.js 里
+                        // 已经绑了 pointermove）。这边再发一遍会跟它互相覆盖，
+                        // 视线一跳一跳的
+                        guard !store.faceMode else { return }
                         bridge.gaze(v.location,
                                     in: CGSize(width: Screen.width, height: Screen.height))
                     }
@@ -133,21 +137,16 @@ struct ChatView: View {
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
+                // 圆脸形态交给网页自己（触摸能进 WebView，live2d.js 里
+                // 已经绑了 pointermove）。这边再发会跟它互相覆盖
+                guard !store.faceMode else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
             t.onTap = { p in
-                // 点一下也当「看向这里」。只靠 pan 的话，手指按下去不动她一点反应都没有，
-                // 看着就像跟手坏了
+                // 圆脸形态下她那个 WebView 自己能收触摸，live2d.js 的 pointerdown
+                // 里就会 react('head')。这里再发一次等于一次点击算两次摸
+                guard !store.faceMode else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
-                if store.faceMode {
-                    let top = Screen.top + CGFloat(store.role.faceTop)
-                    let side = CGFloat(store.role.faceSize)
-                    let cx = Screen.width / 2
-                    guard abs(p.x - cx) < side / 2,
-                          p.y > top, p.y < top + side else { return }
-                    bridge.send("window.dshNear && dshNear.pat('head')")
-                    return
-                }
                 guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
@@ -374,6 +373,10 @@ struct ChatView: View {
             .overlay(
                 shape.stroke(isFace ? Palette.borderCool : Color.clear,
                              lineWidth: isFace ? 2.5 : 0)
+                    // 这层描边盖在 WebView 上面，Shape 的默认命中区是整块 path 内部 ——
+                    // 不关掉的话手指全被它吃掉，WebView 一条触摸都收不到。
+                    // 表现和「跟手坏了」一模一样，特别容易误判
+                    .allowsHitTesting(false)
             )
             .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
                     radius: isFace ? 12 : 0, x: 0, y: isFace ? 6 : 0)
@@ -402,10 +405,10 @@ struct ChatView: View {
                     }
                 }
             )
-            // 圆脸形态得让她自己收触摸：跟手那两个手势就装在她那个 WebView 上，
-            // 外面再挡一层的话手指永远到不了她身上。
-            // （这就是「完全不跟手指」的真正原因 —— 手势装了，但从没被触发过。）
-            // 她只占中间一个小圆，挡不住多少滚动；全身形态还是让给页面
+            // 圆脸形态得让她自己收触摸：live2d.js 里本来就绑着 pointermove /
+            // pointerdown，触摸能进到那个 WebView，跟手和摸头就都由网页自己处理，
+            // 原生一条都不用发。外面再挡一层的话手指永远到不了她身上
+            // （之前「完全不跟手指」就卡在这里）。她只占中间一个小圆，挡不住多少滚动
             .allowsHitTesting(isFace)
 
             if isFace {
