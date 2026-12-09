@@ -34,6 +34,241 @@ final class EngineChatService: @unchecked Sendable {
 
     private init() {}
 
+    // MARK: - 工具调用旁路
+
+    /// 工具调用从这儿漏出去。
+    ///
+    /// 主线 `stream()` 只能吐 `.thinking` / `.content`（`ChatService.Piece` 只有这两种，
+    /// 而 `ChatService.swift` 不在这边能改的范围），工具行只能走这条侧门：
+    ///
+    ///     EngineChatService.shared.onTool = { line in
+    ///         // 按 line.id 原地更新那一行，没有就 append
+    ///     }
+    ///
+    /// 同一次调用会来两条：开始 `.running`，结束 `.done` / `.failed`，
+    /// **两条的 `ToolLine.id` 相同**，上层认 id 替换即可。
+    /// 回调已经派发到主线程，直接写 `@Published` 的 `items` 不用再切
+    var onTool: ((ToolLine) -> Void)?
+
+    /// wire 上的 callId → 我们自己发出去的 `ToolLine.id`。
+    /// 一条调用从 `tool/call` 走到 `tool/result` 就靠它串起来
+    private var toolIds: [String: UUID] = [:]
+    /// callId → 工具名（result 那条不带名字，得从 call 那边记下来）
+    private var toolNames: [String: String] = [:]
+    /// 已经吐过 `.running` 的 callId，防止同一行被重复开
+    private var toolStarted: Set<String> = []
+    /// callId → 那一行的标题文字。结束时要在同一行上把状态改掉，得把它捡回来
+    private var toolLabels: [String: String] = [:]
+    /// 已经收到 result 的 callId。一轮结束时拿它查找还在转圈的行
+    private var toolDone: Set<String> = []
+
+    /// 每轮开头清一次。这些表只活一条流，跨轮不清会一直长
+    private func resetTools() {
+        toolIds.removeAll()
+        toolNames.removeAll()
+        toolStarted.removeAll()
+        toolLabels.removeAll()
+        toolDone.removeAll()
+    }
+
+    /// 这一轮结束了还有没收尾的行 —— 别让它在界面上一直转圈
+    private func settleOpenTools() {
+        for callId in toolStarted where !toolDone.contains(callId) {
+            guard let id = toolIds[callId] else { continue }
+            emitTool(ToolLine(id: id, text: toolLabels[callId] ?? "工具", style: .done))
+        }
+    }
+
+    private func emitTool(_ line: ToolLine) {
+        guard let sink = onTool else { return }
+        if Thread.isMainThread {
+            sink(line)
+        } else {
+            DispatchQueue.main.async { sink(line) }
+        }
+    }
+
+    /// 开一行工具。`arguments` 在 wire 上是**原样的 JSON 字符串**（引擎没替你解开）
+    private func startTool(callId: String, name: String, arguments: String) {
+        guard !callId.isEmpty else { return }
+        let id = toolIds[callId] ?? UUID()
+        toolIds[callId] = id
+        if !name.isEmpty { toolNames[callId] = name }
+        let label = Self.toolLabel(toolNames[callId] ?? "工具", arguments: arguments)
+        if toolStarted.contains(callId) {
+            // 参数还在分片里补全：文本变了就原地刷新那一行
+            if label != toolLabels[callId] {
+                toolLabels[callId] = label
+                emitTool(ToolLine(id: id, text: label, style: .running))
+            }
+            return
+        }
+        toolStarted.insert(callId)
+        toolLabels[callId] = label
+        emitTool(ToolLine(id: id, text: label, style: .running))
+    }
+
+    /// 收尾同一行：`.done` / `.failed`
+    private func finishTool(callId: String, failed: Bool, reason: String?) {
+        guard !callId.isEmpty else { return }
+        // 有的版本可能只发 result 不发 call —— 补一行，别让结果凭空消失
+        if !toolStarted.contains(callId) {
+            startTool(callId: callId, name: "", arguments: "")
+        }
+        guard let id = toolIds[callId] else { return }
+        toolDone.insert(callId)
+        let text = toolLabels[callId] ?? (toolNames[callId] ?? "工具")
+        if failed {
+            let why = reason.map { " · \($0)" } ?? ""
+            emitTool(ToolLine(id: id, text: text + why, style: .failed))
+        } else {
+            emitTool(ToolLine(id: id, text: text, style: .done))
+        }
+    }
+
+    /// 一行里放得下的那几个字：`名字 · 参数里最像「在干什么」的那一段`
+    static func toolLabel(_ name: String, arguments: String) -> String {
+        let detail = argumentSummary(arguments)
+        return detail.isEmpty ? name : "\(name) · \(detail)"
+    }
+
+    /// 从参数 JSON 里挑一个像人话的值。挑不到就整段（截断）兜底
+    private static let argumentKeys = [
+        "command", "description", "path", "file_path", "pattern", "query", "url",
+        "prompt", "name", "title", "text", "key", "message"
+    ]
+
+    static func argumentSummary(_ arguments: String) -> String {
+        let raw = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        if let data = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in argumentKeys {
+                if let v = obj[key] as? String, !v.isEmpty { return oneLine(v, limit: 64) }
+            }
+            for (_, v) in obj {
+                if let s = v as? String, !s.isEmpty { return oneLine(s, limit: 64) }
+            }
+            return ""
+        }
+        return oneLine(raw, limit: 64)
+    }
+
+    static func oneLine(_ s: String, limit: Int) -> String {
+        let flat = s
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
+    }
+
+    /// `tool/result` 失败时说人话：优先 wire 上的 error.code，其次结果正文首行
+    private static func failureReason(_ data: [String: Any], message: [String: Any]) -> String? {
+        if let err = data["error"] as? [String: Any] {
+            for key in ["code", "reason", "name"] {
+                if let s = err[key] as? String, !s.isEmpty { return oneLine(s, limit: 40) }
+            }
+            return "工具报错"
+        }
+        if message["isError"] as? Bool == true {
+            if let content = message["content"] as? [[String: Any]] {
+                for part in content {
+                    if let s = part["text"] as? String, !s.isEmpty { return oneLine(s, limit: 40) }
+                }
+            }
+            return "工具报错"
+        }
+        return nil
+    }
+
+    // MARK: - 发出去的图
+
+    /// 一张真要发出去的图。`base64` **不带 `data:` 前缀**，
+    /// `mediaType` 必须和字节对得上 —— 引擎按魔数复核，对不上直接回
+    /// `session/attachment-invalid` + `IMAGE_TYPE_MISMATCH`（实测过）
+    struct EngineImage {
+        var mediaType: String
+        var base64: String
+        var name: String
+
+        static let knownMediaTypes: Set<String> = [
+            "image/png", "image/jpeg", "image/webp", "image/gif"
+        ]
+
+        init(mediaType: String, base64: String, name: String) {
+            let payload = EngineChatService.stripDataURL(base64)
+            self.base64 = payload
+            self.name = name
+            let declared = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let canon = declared == "image/jpg" ? "image/jpeg" : declared
+            if EngineImage.knownMediaTypes.contains(canon) {
+                self.mediaType = canon
+            } else {
+                // 声明的不认识：退回按字节认，别把一张好图发成非法请求
+                self.mediaType = EngineChatService.mediaType(ofBase64: payload) ?? "image/png"
+            }
+        }
+
+        /// 从原始字节来：格式按魔数判断，base64 自己算
+        static func from(data: Data, name: String) -> EngineImage? {
+            guard let media = EngineChatService.mediaType(of: data) else { return nil }
+            return EngineImage(mediaType: media,
+                               base64: data.base64EncodedString(),
+                               name: name)
+        }
+    }
+
+    /// `data:image/png;base64,xxxx` → `xxxx`。有人传 dataURL 也不至于整条被拒
+    static func stripDataURL(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("data:"), let comma = t.firstIndex(of: ",") else { return t }
+        return String(t[t.index(after: comma)...])
+    }
+
+    /// 按魔数认格式。引擎只收这四种（descriptor 里写死的 enum）
+    static func mediaType(of data: Data) -> String? {
+        let b = [UInt8](data.prefix(12))
+        if b.count >= 8, b[0] == 0x89, b[1] == 0x50, b[2] == 0x4E, b[3] == 0x47,
+           b[4] == 0x0D, b[5] == 0x0A, b[6] == 0x1A, b[7] == 0x0A {
+            return "image/png"
+        }
+        if b.count >= 3, b[0] == 0xFF, b[1] == 0xD8, b[2] == 0xFF {
+            return "image/jpeg"
+        }
+        if b.count >= 6, b[0] == 0x47, b[1] == 0x49, b[2] == 0x46, b[3] == 0x38 {
+            return "image/gif"
+        }
+        if b.count >= 12,
+           b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46,
+           b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 {
+            return "image/webp"
+        }
+        return nil
+    }
+
+    static func mediaType(ofBase64 s: String) -> String? {
+        guard let d = Data(base64Encoded: s) else { return nil }
+        return mediaType(of: d)
+    }
+
+    /// `session/prompt` 的 content：文本在前，图跟着。
+    /// 结构照 descriptor：{"type":"image","mediaType":…,"data":…,"name":…}
+    static func promptContent(text: String, images: [EngineImage]) -> [[String: Any]] {
+        var content: [[String: Any]] = []
+        if !text.isEmpty { content.append(["type": "text", "text": text]) }
+        for img in images where !img.base64.isEmpty {
+            content.append([
+                "type": "image",
+                "mediaType": img.mediaType,
+                "data": img.base64,
+                "name": img.name
+            ])
+        }
+        // 空 content 会被判参数非法；一张图都没有又没文字时给个空文本兜底
+        if content.isEmpty { content.append(["type": "text", "text": ""]) }
+        return content
+    }
+
     // MARK: - 状态
 
     /// 跟当前引擎实例绑定的会话。引擎重启（baseUrl 变）就作废
@@ -183,12 +418,19 @@ final class EngineChatService: @unchecked Sendable {
 
     // MARK: - 流
 
+    /// 发一条消息。
+    ///
+    /// - Parameter images: 真要发出去的图。**不进 prompt 文本**，走 content 里的
+    ///   `image` part（引擎那边会按 sha256 落成 attachment）。
+    ///   不传就是原来那条纯文本路径，调用的地方不用跟着改
     func stream(text: String,
                 history: [[String: String]],
-                appSession: String) -> AsyncThrowingStream<ChatService.Piece, any Error> {
+                appSession: String,
+                images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    resetTools()
                     guard let t = target else { throw EngineChatError.notRunning }
                     try await handshake(t)
                     let cwd = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
@@ -199,6 +441,7 @@ final class EngineChatService: @unchecked Sendable {
 
                     // 发消息
                     let reqId = UUID().uuidString
+                    let content = Self.promptContent(text: text, images: images)
                     func postPrompt(_ sid: String) async throws {
                         _ = try await rpc("session/prompt", args: [
                             "request": [
@@ -206,7 +449,7 @@ final class EngineChatService: @unchecked Sendable {
                                 "requestId": reqId,
                                 "sessionId": sid,
                                 "mode": "queue",
-                                "content": [["type": "text", "text": text]]
+                                "content": content
                             ]
                         ], base: t.base)
                     }
@@ -350,10 +593,19 @@ final class EngineChatService: @unchecked Sendable {
         switch type {
         case "assistant/attempt":
             // stream 里是增量分片：text-delta / reasoning-delta / finish
+            // 工具不是包在 chunk 里的：{"type":"tool-call-chunks","index":0,
+            //   "id":"toolu_…","name":"pwsh","args":["{\"command\":…}"]}
             if let stream = data["stream"] as? [[String: Any]] {
                 for entry in stream {
-                    guard let chunk = entry["chunk"] as? [String: Any] else { continue }
-                    emitChunk(chunk, into: continuation)
+                    if let chunk = entry["chunk"] as? [String: Any] {
+                        emitChunk(chunk, into: continuation)
+                        continue
+                    }
+                    if (entry["type"] as? String) == "tool-call-chunks" {
+                        startTool(callId: entry["id"] as? String ?? "",
+                                  name: entry["name"] as? String ?? "",
+                                  arguments: (entry["args"] as? [String] ?? []).joined())
+                    }
                 }
             }
             return nil
@@ -361,18 +613,56 @@ final class EngineChatService: @unchecked Sendable {
         case "assistant/message":
             // 整条消息（有些版本只在最后给一次）—— 当成兜底正文。
             // 结构是 { turn, step, message: { content: [...] }, stream: [...] }，
-            // 正文在 message.content 里，不在 data.content 上
+            // 正文在 message.content 里，不在 data.content 上。
+            // content 里除了 text 还可能是 {"type":"tool-call","id":"toolu_…",
+            //   "name":"pwsh","arguments":"{…}"}，顺手当工具的兜底信号
             if let msg = data["message"] as? [String: Any],
                let content = msg["content"] as? [[String: Any]] {
-                for part in content where (part["type"] as? String) == "text" {
-                    if let s = part["text"] as? String, !s.isEmpty {
-                        continuation.yield(.content(s))
+                for part in content {
+                    switch part["type"] as? String {
+                    case "text":
+                        if let s = part["text"] as? String, !s.isEmpty {
+                            continuation.yield(.content(s))
+                        }
+                    case "tool-call":
+                        startTool(callId: part["id"] as? String ?? "",
+                                  name: part["name"] as? String ?? "",
+                                  arguments: part["arguments"] as? String ?? "")
+                    default:
+                        break
                     }
                 }
             }
             return nil
 
+        case "tool/call":
+            // 引擎已经决定调工具了。实测帧：
+            // {"type":"tool/call","data":{"turn":1,"step":1,"callId":"toolu_…",
+            //   "name":"pwsh","arguments":"{\"command\":\"…\",\"description\":\"…\"}"}}
+            startTool(callId: data["callId"] as? String ?? "",
+                      name: data["name"] as? String ?? "",
+                      arguments: data["arguments"] as? String ?? "")
+            return nil
+
+        case "tool/result":
+            // 结果挂在 data.message 上（不是 data 上）。实测帧：
+            // {"type":"tool/result","data":{"turn":1,"step":1,
+            //   "message":{"role":"tool","toolCallId":"toolu_…",
+            //              "content":[{"type":"text","text":"hello"}],"isError":false},
+            //   "meta":{"cwd":"…"}}}
+            // 失败时额外带 data.error（{name,code,reason?}）或 message.isError=true
+            let msg = data["message"] as? [String: Any] ?? [:]
+            let callId = (msg["toolCallId"] as? String)
+                ?? ((msg["source"] as? [String: Any])?["callId"] as? String)
+                ?? ""
+            let failed = (msg["isError"] as? Bool == true) || (data["error"] != nil)
+            finishTool(callId: callId,
+                       failed: failed,
+                       reason: failed ? Self.failureReason(data, message: msg) : nil)
+            return nil
+
         case "turn/end":
+            settleOpenTools()
             if let reason = data["reason"] as? [String: Any],
                let err = reason["error"] as? [String: Any] {
                 continuation.finish(throwing: EngineChatError.remote(
@@ -383,6 +673,7 @@ final class EngineChatService: @unchecked Sendable {
             return true
 
         case "turn/cancel":
+            settleOpenTools()
             return true
 
         default:
