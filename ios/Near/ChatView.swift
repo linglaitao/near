@@ -319,9 +319,13 @@ struct ChatView: View {
             //
             // 摸头 / 跟手不受影响：那两条手势挂在 window 上（GazeTracker），
             // 不依赖视图层级
+            // 角色（脸形态、全身形态都一样）**浮在最上面**。
+            // 主人要的就是这个：她是住在屏幕里的，不是墙纸。
+            // 压字的顾虑交给角色层自己那道下缘淡出去处理（见 characterLayer 的 mask），
+            // 不靠把整个人沉到消息下面来躲
             if store.showCharacter {
                 characterLayer
-                    .zIndex(store.isEmptySession ? 3 : 1)
+                    .zIndex(3)
             }
 
             messageLayer
@@ -795,7 +799,9 @@ struct ChatView: View {
     /// 现在收到屏宽的 70%（再封顶 300）—— 右侧总留得出一指宽，
     /// 一眼能看出「这是谁说的、说完了」
     private var bubbleMaxWidth: CGFloat {
-        min(Screen.width * 0.70, 300)
+        // 70% 太窄：一行只放得下十来个字，看着一直在断行。放到 82%，
+        // 长回答仍然留得出一指宽的空，短回答照样按内容收
+        min(Screen.width * 0.82, 360)
     }
 
     /// 正文折叠的高度（约 12 行 + 内边距）
@@ -885,8 +891,8 @@ struct ChatView: View {
                 // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
                 // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
                 .foregroundStyle(m.role == .me ? Palette.ink : Palette.inkSoft)
-                .padding(.horizontal, 17)
-                .padding(.vertical, 13)
+                .padding(.horizontal, m.role == .me ? 17 : 2)
+                .padding(.vertical, m.role == .me ? 13 : 4)
                 .background(
                     Group {
                         if m.role == .me {
@@ -896,23 +902,25 @@ struct ChatView: View {
                                 endPoint: .bottomTrailing
                             )
                         } else {
-                            Palette.card
+                            // 她的回复**不套卡片**：主人要的是「她说的话」，不是
+                            // 一张张堆起来的白框。markdown / 表格 / 代码块那些
+                            // 特殊排版照旧（那些在 RichText 里，跟这层背景无关）
+                            Color.clear
                         }
                     }
                 )
                 .clipShape(BubbleShape(mine: m.role == .me))
                 .overlay(
                     BubbleShape(mine: m.role == .me)
-                        .stroke(m.role == .me ? Color.clear : Palette.line,
-                                lineWidth: 1)
+                        .stroke(Color.clear, lineWidth: 0)
                 )
                 .shadow(
                     color: m.role == .me
                         ? Palette.glowBlue.opacity(0.18)
-                        : Palette.shadow.opacity(0.05),
+                        : Color.clear,
                     radius: 9, x: 0, y: 5
                 )
-                // 气泡自己封顶：不再靠「屏宽减 48」当上限
+                // 气泡自己封顶：长回答不顶到屏幕两边，短回答按内容
                 .frame(maxWidth: bubbleMaxWidth, alignment: m.role == .me ? .trailing : .leading)
                 .contextMenu {
                     Button {
