@@ -706,7 +706,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         // 而且用户看到的是「发的消息没反应」
                         sessionId = nil
                         UserDefaults.standard.removeObject(forKey: sessionKey(appSession))
-                        let fresh = try await ensureSession(t, cwd: cwd, appSession: appSession)
+                        // 这里原来写的是 `cwd: cwd` —— 而 `stream()` 压根没有 cwd 参数
+                        // （5d9c7f3 把主路径改成 `cwd: ""` 时，catch 里这条漏了），
+                        // 从那次提交起这个文件就一直编不过，只是没再打过包
+                        let fresh = try await ensureSession(t, cwd: "", appSession: appSession)
                         try await postPrompt(fresh)
                     }
 
