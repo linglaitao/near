@@ -1,0 +1,230 @@
+import Foundation
+import Combine
+
+// MARK: - 权限档（引擎的，不是前端编的）
+//
+// 主人要的"访问模式"在引擎里**不是**一种模式枚举，而是两件事的组合：
+//   · 沙箱模式  `SANDBOX_MODES = ['read-only', 'workspace-write', 'danger-full-access']`
+//               （`@deepseek-ai/dsh-sandbox-policy/src/session-mode.ts`）
+//   · 审批策略  `APPROVAL_POLICIES = ['ask', 'never']`
+//               （`@deepseek-ai/dsh-user-approval/src/index.ts`）
+// 组合起来叫 preset（`@deepseek-ai/dsh-permission-presets`）。
+//
+// 这个文件管两件真事：
+//   ① 引擎有哪些档            → `permissionPresets/catalog`
+//   ② 这一屏现在是哪一档      → 会话投影 `values.permissions.currentValue`
+//
+// ## 实测（隔离实例 3984，本轮真发过）
+//
+//   POST /api/permissionPresets/catalog   args {}
+//   → {"options":[{"value":"read-only","name":"read-only"},
+//                 {"value":"workspace-write","name":"workspace-write"},
+//                 {"value":"danger-full-access","name":"danger-full-access"}],
+//      "defaultOptions":[…同样三条…],
+//      "defaultPreset":"workspace-write"}
+//
+//   **没有 `description` 字段** —— 引擎只给 value 和 name，人话得 App 自己补
+//   （见 `AgentMode.describe`）。
+//
+//   POST /api/session/projections  args {"request":{"sessionId":"session-…"}}
+//   → {"kind":"sequenced","asOfSeq":31,"values":{
+//        "permissions":{"currentValue":"danger-full-access"},
+//        "workingDirectory":"C:\\…","title":"改名探针 A", …}}
+//
+// ## 为什么切档只有"默认档"这一条路（重要）
+//
+//   `permission-presets` 这个包**只对外暴露了 `catalog` 一个 Remote 方法**
+//   （`typert.remote-client.js` 里只有 `'permissionPresets/catalog'`）。
+//   网页端那颗 selector 切的是**默认档**：
+//     `settings.mutate("permission", [{op:'set',path:['defaultPreset'],value:…}], revision)`
+//   会话里那条 `permissions.currentValue` 是会话自己日志里 `permission/preset`
+//   事件留下的（实测会话 seq 0 就是它），**没有任何 Remote 能让 App 往已有会话
+//   追加这个事件**（`session` 命名空间实测七个方法：create / cancel / fork /
+//   rename / page / events / prompt / modelCatalog / selectModel / projections /
+//   observe* / wait / search / updateQueue / control / workspacePath* —— 没有 append）。
+//
+//   **实测的反面证据**：`settings/update` 把 `defaultPreset` 写成 `"custom"` 会
+//   **成功**（settings 层不校验值），但下次启动 `permission` 插件 resolve 失败、
+//   整个 `permissionPresets` 服务变 unavailable（我这一轮先踩到了这个坑：
+//   隔离实例的 `cordis.patch.yml` 里 `defaultPreset: default` 让插件起不来，
+//   catalog 回 `gateway/service-unavailable`）。
+//   所以**只能发 catalog 里给过的 value**，不许自己造 `custom`。
+//
+// 结论：App 上这颗 selector 改的是**引擎的默认档**（新会话会继承），
+// 已有会话的当前值只读展示。界面上要把这层意思说出来，别让人以为切了立刻生效。
+@MainActor
+final class EnginePermission: ObservableObject {
+
+    static let shared = EnginePermission()
+
+    private init() {}
+
+    // MARK: 对外状态
+
+    /// 引擎给的全部档位（catalog.options）
+    @Published private(set) var presets: [AgentMode] = []
+    /// 引擎的默认档（catalog.defaultPreset）
+    @Published private(set) var defaultPreset: String = ""
+    /// 这一屏那条会话现在是哪一档（会话投影 `permissions.currentValue`）。
+    /// 空 = 还没开会话 / 读不到
+    @Published private(set) var currentValue: String = ""
+    /// 会话的工作目录（会话投影 `values.workingDirectory`）——真值，不是写死的
+    @Published private(set) var workingDirectory: String?
+    /// 最近一次读失败的原因（catalog 拿不到时界面要说明白）
+    @Published private(set) var lastError: String?
+    /// 最近一次写失败的原因
+    @Published private(set) var lastWriteError: String?
+    @Published private(set) var loading = false
+    @Published private(set) var saving = false
+
+    /// 界面显示用的那一档。逻辑：
+    ///   会话有当前值 → 用它（这是这条会话真的在用的）
+    ///   没有 → 用引擎默认档
+    ///   都没有 → 占位（不当成可选项）
+    var mode: AgentMode {
+        let value = currentValue.isEmpty ? defaultPreset : currentValue
+        guard !value.isEmpty else { return .engineUnknown }
+        let name = presets.first(where: { $0.value == value })?.name ?? value
+        return AgentMode.describe(value, name: name)
+    }
+
+    /// 这一档在会话里是不是"立刻生效"。false 表示它只是引擎默认档，
+    /// 已有会话要新开一条才继承 —— 界面上该标出来
+    var currentIsSessionScoped: Bool { !currentValue.isEmpty }
+
+    // MARK: 读
+
+    /// 拉 catalog（引擎有哪些档）+ 让 `EngineSettings` 把 `permission` 域的
+    /// revision 读进来（写的时候要用）
+    func refreshCatalog() async {
+        guard let base = NearEngine.shared.baseUrl,
+              let token = NearEngine.shared.token else {
+            lastError = "引擎没跑（没有 baseUrl / token），权限档读不到"
+            return
+        }
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+
+        do {
+            let reply = try await EngineState.shared.httpClient.call(
+                base: base,
+                token: token,
+                endpoint: "permissionPresets/catalog",
+                args: [:]
+            )
+            guard let value = reply.value as? [String: Any] else {
+                lastError = "permissionPresets/catalog 回的不是对象"
+                return
+            }
+            let options = value["options"] as? [[String: Any]] ?? []
+            presets = options.compactMap { option in
+                guard let v = option["value"] as? String, !v.isEmpty else { return nil }
+                let name = (option["name"] as? String) ?? v
+                return AgentMode.describe(v, name: name)
+            }
+            defaultPreset = (value["defaultPreset"] as? String) ?? ""
+            // 给 `AgentMode.all` 那个 nonisolated 入口留一份快照 ——
+            // `ChatView` / `SessionsView` 里 `ForEach(AgentMode.all)` 读的是它
+            AgentModeCatalog.shared.store(presets)
+            lastError = nil
+        } catch {
+            lastError = Self.describe(error)
+        }
+
+        // 写权限档要 revision，那份数据在 `settings/describe` 里
+        if EngineSettings.shared.namespace("permission") == nil {
+            await EngineSettings.shared.refresh()
+        }
+    }
+
+    /// 拉这一屏那条会话的投影：当前权限档 + 工作目录。
+    ///
+    /// 为什么单开一条而不是从 `session/list` 猜：`session/list` 的 projections
+    /// 是**缓存**（`kind: "cached"`），实测刚改过的值可能还没进去。这里打的是
+    /// `session/projections`，回的是 `kind: "sequenced"` + `asOfSeq`，是这条会话
+    /// 日志推到现在的结果
+    func refreshSession(_ sessionId: String) async {
+        guard !sessionId.isEmpty else {
+            currentValue = ""
+            workingDirectory = nil
+            return
+        }
+        guard let base = NearEngine.shared.baseUrl,
+              let token = NearEngine.shared.token else { return }
+
+        do {
+            let reply = try await EngineState.shared.httpClient.call(
+                base: base,
+                token: token,
+                endpoint: "session/projections",
+                args: ["request": ["sessionId": sessionId]]
+            )
+            guard let value = reply.value as? [String: Any],
+                  let values = value["values"] as? [String: Any] else { return }
+
+            if let permissions = values["permissions"] as? [String: Any],
+               let current = permissions["currentValue"] as? String {
+                currentValue = current
+            } else {
+                currentValue = ""
+            }
+            workingDirectory = values["workingDirectory"] as? String
+            lastError = nil
+        } catch {
+            // 读不到就保持上一次的值，别把界面清空 —— 但要说一声
+            lastError = Self.describe(error)
+        }
+    }
+
+    /// 一刀拉齐：catalog + 当前会话。
+    ///
+    /// 顺序发，不 `async let`：两个都跑在 `@MainActor` 上，并发启动只是让
+    /// 编译器对 `self` 的跨任务捕获挑刺，省不下时间（都是一次 HTTP）
+    func refresh(sessionId: String) async {
+        await refreshCatalog()
+        await refreshSession(sessionId)
+    }
+
+    // MARK: 写
+
+    /// 换档。
+    ///
+    /// 真发的是 `settings/update("permission", {"defaultPreset": value})`
+    /// —— 和网页端那颗 selector 走的是同一条（它是 `settings.mutate` 的
+    /// `{op:'set', path:['defaultPreset']}`，效果一样，都用 revision 乐观锁）。
+    ///
+    /// **只接受 catalog 里出现过的 value**：实测写 `"custom"` 这种引擎会照收，
+    /// 然后下次启动 `permission` 插件 resolve 失败、整个权限服务不可用
+    @discardableResult
+    func select(_ value: String) async -> String? {
+        guard !value.isEmpty else { return "空的档位，没发出去" }
+        guard presets.contains(where: { $0.value == value }) else {
+            let why = "引擎的 catalog 里没有「\(value)」这一档，没发出去"
+            lastWriteError = why
+            return why
+        }
+        guard !saving else { return nil }
+        saving = true
+        defer { saving = false }
+
+        lastWriteError = nil
+        if let error = await EngineSettings.shared.update(ns: "permission",
+                                                          patch: ["defaultPreset": value]) {
+            lastWriteError = error
+            return error
+        }
+        defaultPreset = value
+        return nil
+    }
+
+    // MARK: 错误文案
+
+    private static func describe(_ error: Error) -> String {
+        if let failure = error as? EngineStateFailure { return failure.message }
+        if let urlError = error as? URLError {
+            return "连不上引擎：\(urlError.localizedDescription)"
+        }
+        return error.localizedDescription
+    }
+}

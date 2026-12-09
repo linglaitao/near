@@ -164,6 +164,13 @@ struct ChatMessage: Identifiable, Equatable {
     var images: [Data] = []
     /// 默认是本地这一轮产生的；从引擎历史读回来的标 `.history`
     var origin: Origin = .local
+
+    /// 这条气泡来自引擎日志的第几条事件（`event.seq`）。
+    ///
+    /// 加它的理由：历史翻页和实时流会拿到**同一条消息**，靠 `seq` 才判得出来
+    /// "这条已经有了"。没有它就只能比文本，两条一样的话会被显示两遍。
+    /// 本地乐观更新的那条没有 seq（它还没进引擎日志），是 nil
+    var engineSeq: Int? = nil
 }
 
 struct ToolLine: Identifiable, Equatable {
@@ -244,20 +251,83 @@ enum AppTab: String, CaseIterable {
     }
 }
 
-/// 模式（照 chat.js 里那七条）
-struct AgentMode: Identifiable {
-    let id = UUID()
+/// 权限档的**显示容器**（不是引擎里的枚举，引擎那边叫 preset）。
+///
+/// 为什么只剩两个字段：这是 `ChatView` 读 `store.currentMode.name` 的那个类型，
+/// 换名字要动 `ChatView`（不归这一轮）。所以结构留着，但**内容完全由引擎给**：
+/// `value` 是引擎 catalog 里的 `value`（`read-only` / `workspace-write` /
+/// `danger-full-access`），`name` 是给人看的那句话。
+///
+/// **以前这里有个 `AgentMode.all`，四条写死的文案**（标准 / PTC / 极简 / 创造）。
+/// 那是从网页端抄来的样子货 —— 引擎根本没有对应的接口，选了也不发任何命令。
+/// 已经删掉：现在档位只从 `permissionPresets/catalog` 来，引擎给几档就是几档。
+struct AgentMode: Identifiable, Equatable {
+    /// 引擎 catalog 里的 `value`。空串 = 引擎还没给（显示"引擎没给"那种占位）
+    var value: String
     var name: String
-    var desc: String
+    /// 引擎 catalog 里的 `description`（实测这一版**没有**这个字段，给 nil 就完事）
+    var desc: String?
 
-    /// 只保留引擎自己那四种。红队 / 自在 / 无限制是主人自己装的插件带出来的，
-    /// 不该摆进这个选择器 —— 引擎那边根本没有这几项，选了也对不上任何 preset
-    static let all: [AgentMode] = [
-        AgentMode(name: "标准模式", desc: "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"),
-        AgentMode(name: "PTC 模式", desc: "代码驱动的 PTC 工具面，更适合批量调用工具，并对结果做筛选、整理、去重、统计或汇总。"),
-        AgentMode(name: "极简模式", desc: "Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。"),
-        AgentMode(name: "创造模式", desc: "用对话定制 DSH：让 Agent 编写插件，添加新工具、接入外部服务；也能组合工具和提示词，创建自己的模式。")
-    ]
+    var id: String { value }
+
+    /// 引擎还没给出档位时占位。**不是一档权限**，界面上不该当成可选项
+    static let engineUnknown = AgentMode(value: "", name: "引擎没给", desc: nil)
+
+    /// 引擎给的全部档位。
+    ///
+    /// `ChatView` / `SessionsView` 里写着 `ForEach(AgentMode.all)`，那两个文件
+    /// 这一轮不归我改 —— 所以这个名字留着，但**内容换成引擎的真值**：
+    /// `EnginePermission` 每次拉到 `permissionPresets/catalog` 就往这份快照写一次。
+    ///
+    /// 引擎没起来 / catalog 没拉到 → 空数组（选择器里什么都没有）。
+    /// **不再有那四个假选项**（标准 / PTC / 极简 / 创造）：引擎根本没有对应接口，
+    /// 摆出来就是四个点了不发生的开关
+    static var all: [AgentMode] { AgentModeCatalog.shared.presets }
+
+    /// 引擎只给 `value` + `name`，没有中文说明。人话在这儿补：
+    /// 三档的语义是引擎定的（沙箱模式 × 审批策略的组合），这里只是翻译
+    static func describe(_ value: String, name: String) -> AgentMode {
+        let desc: String?
+        switch value {
+        case "read-only":
+            desc = "只读：沙箱只读，改文件前一定会问"
+        case "workspace-write":
+            desc = "工作区可写：能改当前工作区，动手前会问"
+        case "danger-full-access":
+            desc = "完全访问：整个磁盘可写，且不再逐次确认"
+        default:
+            // 引擎加了新档位：说明照引擎的 name 走，不编语义
+            desc = nil
+        }
+        return AgentMode(value: value, name: name, desc: desc)
+    }
+}
+
+/// 引擎档位的快照（给 `AgentMode.all` 这个 nonisolated 入口用）。
+///
+/// 为什么要单独一个盒子：`AgentMode.all` 会被 SwiftUI 的 View 在没有
+/// `@MainActor` 标注的代码路径上读到，而 `EnginePermission` 是 `@MainActor` 的。
+/// 加锁的引用类型是两边都能安全碰的一个点
+final class AgentModeCatalog: @unchecked Sendable {
+
+    static let shared = AgentModeCatalog()
+
+    private let lock = NSLock()
+    private var stored: [AgentMode] = []
+
+    private init() {}
+
+    var presets: [AgentMode] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ presets: [AgentMode]) {
+        lock.lock()
+        stored = presets
+        lock.unlock()
+    }
 }
 
 /// 工作区
@@ -266,8 +336,8 @@ struct Workspace: Identifiable {
     var name: String
     var selected: Bool
 
-    static let samples: [Workspace] = [
-        Workspace(name: "DS Bot", selected: false),
-        Workspace(name: "默认工作区", selected: true)
-    ]
+    /// **引擎这一轮没给工作区清单**（`workspace` 命名空间只有
+    /// workspaceController / directoryPickerController，没验到列举接口），
+    /// 所以这里不再有 `samples` 那两条假数据。当前目录从会话投影
+    /// `values.workingDirectory` 读（那是真值）
 }

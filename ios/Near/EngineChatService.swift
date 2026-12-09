@@ -182,6 +182,31 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 回调已经派发到主线程，直接写 `@Published` 的 `items` 不用再切
     var onTool: ((ToolLine) -> Void)?
 
+    // MARK: - 原始事件旁路（reducer 的入口）
+
+    /// 收到的**每一条**会话事件，原样往外递。
+    ///
+    /// 加它的理由：界面上的气泡和运行态现在只由 `EngineEventReducer` 从引擎事件
+    /// 推出来，而 reducer 需要的是**事件流本身**，不是这里已经加工过的
+    /// `.content` / `.thinking` 分片。同一个 reducer 也吃历史（`session/page`），
+    /// 两条路因此必然一致。
+    ///
+    /// 只递会话事件（`session/observeEvent` 上 `value.type == "event"` 的那些）；
+    /// `$events` 上的审批帧不走这里 —— 那些是 Gateway 转发的 waterfall，
+    /// 不属于会话日志，回话方式也不一样（见 `handleEventFrame`）。
+    ///
+    /// 回调已经派发到主线程，直接写 `@Published` 不用再切
+    var onEngineEvent: ((EngineSessionEvent) -> Void)?
+
+    private func emitEngineEvent(_ event: EngineSessionEvent) {
+        guard let sink = onEngineEvent else { return }
+        if Thread.isMainThread {
+            sink(event)
+        } else {
+            DispatchQueue.main.async { sink(event) }
+        }
+    }
+
     /// wire 上的 callId → 我们自己发出去的 `ToolLine.id`。
     /// 一条调用从 `tool/call` 走到 `tool/result` 就靠它串起来
     private var toolIds: [String: UUID] = [:]
@@ -569,8 +594,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// - Parameter images: 真要发出去的图。**不进 prompt 文本**，走 content 里的
     ///   `image` part（引擎那边会按 sha256 落成 attachment）。
     ///   不传就是原来那条纯文本路径，调用的地方不用跟着改
+    ///
+    /// **`history` 参数已经删了**：以前每轮把前端的对话数组重发一遍，那是
+    /// 前端自己维护的第二本账。引擎那边有 session，`session/prompt` 只送这一句，
+    /// 上下文由引擎自己按日志拼 —— 前端再塞一份只会重复
     func stream(text: String,
-                history: [[String: String]],
                 appSession: String,
                 images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
@@ -1429,6 +1457,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 continue
             case "event":
                 if let event = value["event"] as? [String: Any] {
+                    // 先把**原始事件**递给 reducer：界面上的气泡和运行态只有它一处产出。
+                    // `value` 的形状是 {"type":"event","event":{…}}，和历史里
+                    // `records[i]` 一模一样，所以两条路走同一个归一化入口
+                    if let wire = EngineSessionEvent(record: value) {
+                        emitEngineEvent(wire)
+                    }
                     if let done = handle(event: event, into: continuation) { if done { return } }
                 } else {
                     recordUnknown("observe/event", raw: value, note: "event 里没有 event 对象")

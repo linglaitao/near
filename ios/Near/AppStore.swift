@@ -36,18 +36,48 @@ final class AppStore: ObservableObject {
     @Published var showSessions: Bool = false
 
     // MARK: 聊天
+    /// **界面上所有气泡的唯一来源**。只有 `EngineEventReducer` 往里写，
+    /// 前端不再 append / replace 自己拼的消息（乐观更新那条例外，见 `optimistic`）
     @Published var items: [ChatItem] = []
     @Published var input: String = ""
+    /// 引擎正在跑（或正等人类回答）。**从 `EngineRunState` 推出来**，
+    /// 不再靠前端 setState("incoming"/"thinking"/"writing") 自己猜
     @Published var busy: Bool = false
+    /// 给状态条用的短码：idle / running / waiting / fail。
+    /// ChatView 判 `stateKey == "idle"` 决定要不要显示 `stateText`
     @Published var stateKey: String = "idle"
     @Published var stateText: String = "在呢"
     @Published var backgroundTasks: Int = 0
+    /// 这一轮已经过了多久（秒）。**引擎口径**：从 `turn/start` 到最后一条事件，
+    /// 引擎不发事件它就不动。`elapsedKnown == false` 时界面不该显示它
     @Published var elapsed: Int = 0
+    /// 引擎有没有给得出时间。false = 没有 `time` 字段，别拿本地秒表冒充
+    @Published var elapsedKnown: Bool = false
     @Published var isEmptySession: Bool = true
 
+    /// 引擎这一轮到底在干什么。`busy` / `stateKey` 都由它映射出来 ——
+    /// 这是「前端不许自己攒真相」在聊天页的落点
+    @Published private(set) var runState: EngineRunState = .idle
+
+    /// 引擎事件 → 气泡 + 运行态。历史翻页（`session/page`）和实时流
+    /// （`session/observeEvent`）**共用这一个实例之外的同一个类**——
+    /// 历史那边每次 `HistoryParser.parse` 新建一个，实时这边是这个长期实例。
+    /// 两条路同一个解析器，结果必然一致
+    private let reducer = EngineEventReducer()
+
+    /// 乐观更新：已经画到屏幕上、但引擎还没回 `user/message` 的那几条。
+    /// 键是那条气泡的本地 id。引擎的正式条目一到就把它顶掉 ——
+    /// **宁可晚半秒出现，也不许一个内容两条**
+    private var optimistic: [String: UUID] = [:]
+
     // MARK: 会话
-    /// 会话的稳定 ID，复制出去能对上引擎那边
-    @Published var sessionId: String = UUID().uuidString
+    /// **引擎的** sessionId（形如 `session-…`）。
+    ///
+    /// 空串 = 这一屏还没在引擎里开过会话。以前这里是个 `UUID()`，
+    /// 于是 App 自己有一套 id、引擎有一套，两边永远对不上
+    /// （置顶点了没反应、发消息灌进别的会话，全是这么来的）。
+    /// 现在**只认引擎给的那个**，没有就是没有
+    @Published var sessionId: String = ""
     /// 会话名。新建就叫「新会话」，长按能改
     @Published var sessionName: String = "新会话"
 
@@ -58,16 +88,27 @@ final class AppStore: ObservableObject {
         persistSession()
     }
 
-    /// 开一个新的：会话 ID 换掉，消息清空
+    /// 开一个新的：会话 ID 清掉（等引擎在发第一条消息时给真的），消息清空
     func newSession() {
-        items = []
-        history = []
-        sessionId = UUID().uuidString
+        resetEngineSession()
         sessionName = "新会话"
-        isEmptySession = true
         input = ""
         // 上一条引擎会话的绑定必须摘掉，否则下一句话会灌进**上一条**引擎会话
         EngineChatService.shared.unbindEngineSession()
+        persistSession()
+    }
+
+    /// 把"这一屏绑在哪条引擎会话上"整个清干净。
+    ///
+    /// `sessionId` 为空之后，`send()` 会让引擎 `session/create` 出一条新的 ——
+    /// **id 由引擎给**，前端不再造
+    private func resetEngineSession() {
+        items = []
+        reducer.reset()
+        optimistic.removeAll()
+        sessionId = ""
+        isEmptySession = true
+        applyRunState(.idle, elapsedMs: nil)
         // 新一屏不是任何引擎会话的回放：历史状态全清掉，
         // 否则发了第一条消息之后还有人去翻上一屏的"更早消息"
         viewingEngineHistory = false
@@ -75,14 +116,14 @@ final class AppStore: ObservableObject {
         historyError = nil
         historyHasMore = false
         historyOldestSeq = nil
-        persistSession()
     }
 
     /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀。
     ///
-    /// **只存 `.local` 的**：从引擎读回来的历史已经是引擎那边的账本了，
-    /// 再抄一份到本地，等于把同一段对话存两处 —— 哪天引擎那边多了一句，
-    /// 本地这份就是旧的，打开时到底显示哪份又得再争一次
+    /// **只存 `.local` 的**：引擎来的气泡（`.history`，含这一轮流式追加的正文）
+    /// 已经是引擎那边的账本了，再抄一份到本地，等于把同一段对话存两处。
+    /// 这个函数现在实际上只存得住**乐观条目**（发出去还没被引擎确认的那几条）
+    /// 和会话名 —— 引擎那边确认之后，屏幕上就只剩引擎那份了
     func persistSession() {
         let localOnly = items.compactMap { item -> ChatMessage? in
             guard case .msg(let m) = item, m.origin == .local else { return nil }
@@ -100,19 +141,22 @@ final class AppStore: ObservableObject {
         SessionStore.shared.save(stored)
     }
 
-    /// 从磁盘捞一屏回来
+    /// 从磁盘捞一屏回来（**老的本地缓存路径**）。
+    ///
+    /// 冷启动不再走它（见 `init`）：引擎是唯一真相源，恢复一屏应该靠
+    /// `openEngineSession` → `session/page`。这里只留给还读本地缓存的入口
     func openSession(_ stored: StoredSession) {
         sessionId = stored.id
         sessionName = stored.name
+        reducer.reset()
+        optimistic.removeAll()
         items = stored.messages.map { m in
             .msg(ChatMessage(role: m.role == "me" ? .me : .her,
                              text: m.text,
                              thinking: m.thinking))
         }
-        history = stored.messages.map {
-            ["role": $0.role == "me" ? "user" : "assistant", "content": $0.text]
-        }
         isEmptySession = items.isEmpty
+        applyRunState(.idle, elapsedMs: nil)
         persistSession()
     }
 
@@ -143,22 +187,26 @@ final class AppStore: ObservableObject {
     /// 在 App 本地磁盘上没有对应文件，`load()` 返回 nil，点进去什么都不会发生 ——
     /// 这正是主人说的「前端和后端根本不搭」
     func openEngineSession(_ row: EngineSessionRow) {
+        // 先清干净：上一条会话的 items / reducer / 乐观条目一个都不许留
+        resetEngineSession()
         sessionId = row.id
         sessionName = row.displayTitle
         // 把「App 这一屏」和「引擎那条会话」绑上：不绑的话发送时会另建一条
         EngineChatService.shared.bindEngineSession(row.id, appSession: row.id)
-
-        items = []
-        history = []
-        isEmptySession = true
-        historyHasMore = false
-        historyOldestSeq = nil
-        historyError = nil
         viewingEngineHistory = true
         showSessions = false
 
-        Task { await loadHistoryPage(reset: true) }
+        Task {
+            await loadHistoryPage(reset: true)
+            // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
+            await EnginePermission.shared.refreshSession(row.id)
+            refreshPermissionMode()
+        }
     }
+
+    /// 这一页里引擎给了、但 reducer 没认出来的事件类型。
+    /// 非空就说明引擎加了新东西，界面上少了内容 —— 调试面板能看见
+    @Published private(set) var historyUnknownTypes: [String] = []
 
     /// 拉一页历史。
     ///
@@ -186,12 +234,16 @@ final class AppStore: ObservableObject {
             guard sid == sessionId else { return }
 
             if reset {
+                // 整片换掉 = 从这条引擎会话的日志重新推一遍，前端的账本必须一起清
+                reducer.reset()
+                optimistic.removeAll()
                 items = page.items
             } else if !page.items.isEmpty {
                 items = page.items + items
             }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
             historyHasMore = page.hasMore
+            historyUnknownTypes = page.unknownTypes
             isEmptySession = items.isEmpty
             historyError = nil
         } catch {
@@ -223,41 +275,10 @@ final class AppStore: ObservableObject {
     /// 一页多少条消息（引擎按**消息**算，不是按事件算）
     static let historyPageSize = 30
 
-    /// 会话列表：从磁盘读。引擎那份列表在 `EngineState.sessions`，
-    /// 这个只给还走本地缓存的地方兜底（列表页已经换成引擎数据源）
-    func reloadSessions() {
-        sessions = Self.makeSessions(SessionStore.shared.all())
-    }
-
-
-    /// 列表行的时间怎么显示：今天给时分，更早给日期。
-    /// 以前是拿"现在"判一次，结果整列都用同一个格式 ——
-    /// 今天打开 App，上周的会话也显示成 HH:mm，列表上分不出哪天
-    private static let timeFmt: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
-    private static let dateFmt: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "MM-dd"
-        return f
-    }()
-
-    private static func makeSessions(_ stored: [StoredSession]) -> [Session] {
-        stored.map { st in
-            let fmt = Calendar.current.isDateInToday(st.updatedAt) ? timeFmt : dateFmt
-            var s = Session(name: st.name, time: fmt.string(from: st.updatedAt))
-            s.sid = st.id
-            s.updatedAt = st.updatedAt
-            s.pinned = st.pinned
-            s.preview = st.preview
-            return s
-        }
-    }
+    // 会话列表这块**只有一份**：`EngineState.shared.sessions`（引擎的 `session/list`）。
+    // 这里原来还有一套 `sessions: [Session]`（从本地磁盘读 StoredSession），
+    // 跟引擎那份并排存在，同一件事两个账本 —— 已经删掉（连同造它的
+    // `makeSessions` 和两个时间格式器）。视图要列表就读 `EngineState`
 
     /// 置顶 / 取消置顶。
     ///
@@ -291,7 +312,8 @@ final class AppStore: ObservableObject {
         if s.sid == sessionId {
             newSession()
         }
-        reloadSessions()
+        // 列表不用在这儿重排：`PinStore.pinned` 变了视图自己会刷，
+        // 引擎那份列表（`EngineState.sessions`）本来就不受本地删除影响
     }
     /// 底部弹出面板开着的时候，常亮底栏要让位
     @Published var sheetOpen: Bool = false
@@ -322,13 +344,53 @@ final class AppStore: ObservableObject {
     /// 「【图片：name】」——假的，图根本没发出去。现在真走 base64
     var pendingImages: [EngineChatService.EngineImage] = []
 
-    // MARK: 会话 / 设置
-    /// 别拿样例顶着：没有会话就该是空的，列表页自己去磁盘读
-    @Published var sessions: [Session] = []
-    @Published var currentMode: AgentMode = AgentMode.all[0]
-    @Published var workspaces: [Workspace] = Workspace.samples
-    @Published var currentWorkspace: String = "默认工作区"
-    @Published var modelTitle: String = "DeepSeek-V4.1-Flash"
+    // MARK: 会话 / 设置（全部来自引擎，前端不存一份）
+
+    /// 权限档（引擎的 `permissionPresets/catalog` + 会话投影 `permissions.currentValue`）。
+    /// 这一屏的"现在是哪一档"由 `EnginePermission` 管，`currentMode` 只是它的视图
+    ///
+    /// 视图给它赋值 = 主人换档 → 真的发命令回引擎（见 `pushPermissionPreset`）。
+    /// 引擎回读之后再写回来（`applyingPermissionFromEngine` 挡住递归）
+    @Published var currentMode: AgentMode = AgentMode.engineUnknown {
+        didSet {
+            guard !applyingPermissionFromEngine else { return }
+            pushPermissionPreset(currentMode)
+        }
+    }
+
+    /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
+    private var applyingPermissionFromEngine = false
+
+    /// 工作区清单。引擎的 `workspace` 命名空间这一轮还没接（没验到对外 RPC），
+    /// 所以**就是空的** —— 以前这里是 `Workspace.samples` 两条假数据
+    @Published var workspaces: [Workspace] = []
+
+    /// 当前工作目录。真值来自会话投影 `values.workingDirectory`（实测有这个字段），
+    /// 不是一个写死的「默认工作区」
+    @Published var currentWorkspace: String = "引擎没给" {
+        didSet {
+            // 引擎没有「切工作区」的对外接口（`workspace` 命名空间只有
+            // workspaceController / directoryPickerController，这一轮没验到列举与切换），
+            // 所以这个值**只读**。有人试着改的时候，把值退回去并说清楚
+            if !workspaceEditAllowed, oldValue != currentWorkspace {
+                currentWorkspace = oldValue
+                workspaceNotice = "引擎没提供切工作区的接口，这次选择没有发出去"
+            }
+        }
+    }
+
+    /// 允许程序自己往 `currentWorkspace` 写（来自引擎投影）。
+    /// 视图的写入会被挡回去 —— 免得留一个"点了不发生的开关"
+    private var workspaceEditAllowed = false
+    /// 上面那句说明
+    @Published var workspaceNotice: String? = nil
+
+    /// 当前模型的显示名。
+    ///
+    /// 真值链：引擎 `llm-deepseek.value.models` 里 `id` 对应的 `name`
+    /// （例如 `deepseek-flash` → `DeepSeek-V4.1-Flash`），拿不到就退回 id 原文，
+    /// 连 id 都没有就明说"引擎没给"。**不许写死一个模型名**
+    @Published var modelTitle: String = "引擎没给"
 
     /// 从外面点「模型」「权限」这些，要真的落到那一页，不能总停在首页。
     /// 按 tab 分开存：两个 tab 共用一份的话，点完「模型」会把「角色」那页也重置掉，
@@ -336,8 +398,11 @@ final class AppStore: ObservableObject {
     @Published var settingsEntry: [AppTab: String] = [:]
     @Published var settingsNonce: [AppTab: Int] = [:]
 
-    // 通用设置值。以前只躺在内存里，重启就回默认，等于整页摆设。
-    // 现在每个改动都落盘，跟角色设置一个待遇
+    // 通用设置值。
+    //
+    // **这几个容器只装 App 自己的偏好**（引擎没有对应项的），不许往里塞引擎值 ——
+    // 引擎有的一律走 `EngineSettings`（`settings/describe` → `settings/update`）。
+    // 判据见 `near-交接.md`「设置项归谁管」：换个手机还该在的才归本地
     @Published var toggles: [String: Bool] = [:] { didSet { savePrefs() } }
     @Published var picks: [String: Int] = [:] { didSet { savePrefs() } }
     @Published var numbers: [String: Double] = [:] { didSet { savePrefs() } }
@@ -358,9 +423,7 @@ final class AppStore: ObservableObject {
     /// 提问卡怎么收场的（撤回 / 超时 / 送不回去）
     @Published var userQuestionNotice: String? = nil
 
-    private var history: [[String: String]] = []
     private var streamTask: Task<Void, Never>?
-    private var tickTask: Task<Void, Never>?
     private var engineSinks: Set<AnyCancellable> = []
 
     private let roleKey = "near.role.settings.v2"
@@ -370,13 +433,106 @@ final class AppStore: ObservableObject {
         loadPrefs()
         bindEngineChannel()
         faceMode = !role.fullBody
-        // 会话只读一遍盘，恢复上次和列表都用这一份。
-        // 以前 restoreLastSession() 和 reloadSessions() 各扫一遍目录，冷启动要等两趟
-        let all = SessionStore.shared.all()
-        if let last = all.first {
-            openSession(last)
+        // **冷启动不再从本地磁盘恢复一屏对话**。
+        // 以前这里 `openSession(SessionStore.shared.all().first)`，把上次存的
+        // 消息数组直接铺回 `items` —— 那是前端自己攒的第二本账。引擎是唯一真相源：
+        // 要看上次那屏，走 `openEngineSession`（`session/page`）从引擎读。
+        // `SessionStore` 还留着（会话名 / 置顶这类 App 偏好），但不再当消息来源
+        bindEngineFacts()
+        applyRunState(.idle, elapsedMs: nil)
+
+        #if DEBUG
+        // 事件 → 气泡的规则自检：拿隔离实例的真实 record 跑一遍，
+        // 断言"8 条 record → 1 条主人说的气泡 + failed 状态 + 330ms"。
+        // 数据在 Resources/fixtures/session-page-records.*.json
+        EngineEventReducerSelfCheck.report()
+        #endif
+    }
+
+    /// 盯住引擎那几样"真值"，一变就刷新 App 上的显示。
+    ///
+    /// 为什么不一进页面读一次：引擎那边模型可以被网页端改掉 / 可以换一份
+    /// settings 文档，读一次就定住的话 App 上显示的是旧值，看着像"前端自己记着"
+    private func bindEngineFacts() {
+        let settings = EngineSettings.shared
+        // 模型名：`llm-deepseek.models` 里 id → name
+        settings.$namespaces
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshModelTitle() }
+            .store(in: &engineSinks)
+        settings.$loading
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshModelTitle() }
+            .store(in: &engineSinks)
+
+        // 权限档：catalog（引擎有哪些档）+ 会话投影（这一屏现在是哪一档）
+        EnginePermission.shared.$presets
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshPermissionMode() }
+            .store(in: &engineSinks)
+        EnginePermission.shared.$currentValue
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshPermissionMode() }
+            .store(in: &engineSinks)
+
+        // 工作目录：会话投影 `values.workingDirectory`
+        EnginePermission.shared.$workingDirectory
+            .receive(on: RunLoop.main)
+            .sink { [weak self] path in
+                guard let self, let path, !path.isEmpty else { return }
+                self.workspaceEditAllowed = true
+                self.currentWorkspace = path
+                self.workspaceEditAllowed = false
+            }
+            .store(in: &engineSinks)
+
+        refreshModelTitle()
+        refreshPermissionMode()
+    }
+
+    /// 模型显示名。拿不到就明说，不编
+    func refreshModelTitle() {
+        let settings = EngineSettings.shared
+        let title: String
+        if let entry = settings.currentModelEntry {
+            title = entry.name
+        } else if let id = settings.currentModelId, !id.isEmpty {
+            // 清单里没有但引擎给了 id：显示原文，别翻译
+            title = id
+        } else {
+            title = "引擎没给"
         }
-        sessions = Self.makeSessions(all)
+        if modelTitle != title { modelTitle = title }
+    }
+
+    /// 当前权限档 → `currentMode`。
+    ///
+    /// **没有"映射"这回事**：以前那四个（标准 / PTC / 极简 / 创造）是前端抄来的
+    /// 静态文案，引擎根本没有对应的接口。现在这一条完全由引擎给：
+    ///   `permissionPresets/catalog` 说明有哪些档
+    ///   会话投影 `permissions.currentValue` 说明这一屏现在是哪一档
+    func refreshPermissionMode() {
+        let mode = EnginePermission.shared.mode
+        guard currentMode.name != mode.name else { return }
+        applyingPermissionFromEngine = true
+        currentMode = mode
+        applyingPermissionFromEngine = false
+    }
+
+    /// 点了权限档。
+    ///
+    /// `ChatView` 里 `store.currentMode = mode` 会走到这儿（didSet），
+    /// 由它把命令发回引擎 —— 这就是"点了要发生"的那一半
+    private func pushPermissionPreset(_ mode: AgentMode) {
+        guard !mode.value.isEmpty else { return }
+        guard mode.value != EnginePermission.shared.currentValue else { return }
+        Task { @MainActor in
+            await EnginePermission.shared.select(mode.value)
+            self.refreshPermissionMode()
+            if let error = EnginePermission.shared.lastWriteError {
+                self.approvalNotice = error
+            }
+        }
     }
 
     // MARK: - 引擎通道
@@ -411,9 +567,17 @@ final class AppStore: ObservableObject {
             .store(in: &engineSinks)
         NearEngine.shared.$phase
             .receive(on: RunLoop.main)
-            .sink { phase in
+            .sink { [weak self] phase in
                 if phase == .running {
                     EngineChatService.shared.connect()
+                    // 引擎起来了才是拉真值的时候：模型清单 + 权限档。
+                    // 之前这两样都是写死的假数据，界线就在这儿
+                    Task { @MainActor in
+                        await EngineSettings.shared.refresh()
+                        await EnginePermission.shared.refreshCatalog()
+                        self?.refreshModelTitle()
+                        self?.refreshPermissionMode()
+                    }
                 } else if phase == .idle || phase == .error || phase == .notInstalled {
                     EngineChatService.shared.disconnect()
                 }
@@ -439,6 +603,94 @@ final class AppStore: ObservableObject {
     /// 通道断着的时候给用户一个「再试一次」，别只能重启引擎
     func reconnectEngineChannel() {
         EngineChatService.shared.retryConnect()
+    }
+
+    // MARK: - 引擎事件 → 界面（`items` 的唯一写入口）
+
+    /// 一条引擎事件进来。
+    ///
+    /// 历史是 `EngineHistory` → `HistoryParser` → 同一个 `EngineEventReducer`；
+    /// 实时是 `EngineChatService.onEngineEvent` → 这里。**两条路一个解析器**，
+    /// 结果必然一致（`seq` 去重负责重叠的部分）。
+    ///
+    /// 除了「历史整片替换」和「乐观更新」这两处，`items` 不许有别的写入口
+    private func ingest(_ event: EngineSessionEvent) {
+        applyEngineDelta(reducer.feed(event))
+    }
+
+    private func applyEngineDelta(_ delta: EngineReduceDelta) {
+        for item in delta.upserts { upsert(item) }
+        applyRunState(delta.state, elapsedMs: delta.elapsedMs)
+        let empty = items.isEmpty
+        if isEmptySession != empty { isEmptySession = empty }
+    }
+
+    /// 按 id 就地替换，没有就追加。
+    ///
+    /// 引擎的 `user/message` 回来时，把同一句话的**乐观条目**摘掉 ——
+    /// 不摘就是界面上两条一模一样的话
+    private func upsert(_ item: ChatItem) {
+        if case .msg(let m) = item, m.role == .me {
+            if let pid = optimistic.removeValue(forKey: m.text),
+               let i = items.firstIndex(where: { $0.id == pid }) {
+                items.remove(at: i)
+            }
+        }
+        if let i = items.firstIndex(where: { $0.id == item.id }) {
+            items[i] = item
+        } else {
+            items.append(item)
+        }
+    }
+
+    /// 运行态 → `busy` / `stateKey` / `stateText` / `elapsed`。
+    ///
+    /// 全部判等再写：引擎一秒能推几十条分片，每个 `@Published` 都赋值的话
+    /// 整页会跟着重算几十次
+    private func applyRunState(_ state: EngineRunState, elapsedMs: Double?) {
+        runState = state
+
+        let blocking = state.isRunning || state.blocksInput
+        if busy != blocking { busy = blocking }
+
+        let key: String
+        let text: String
+        switch state {
+        case .idle:
+            key = "idle"; text = "在呢"
+        case .running:
+            key = "running"; text = "引擎在跑…"
+        case .waitingApproval:
+            key = "waiting"; text = "等你确认"
+        case .waitingQuestion:
+            key = "waiting"; text = "等你回答"
+        case .failed:
+            key = "fail"; text = "没弄成"
+        }
+        let keyChanged = stateKey != key
+        if keyChanged { stateKey = key }
+        if stateText != text { stateText = text }
+
+        if let ms = elapsedMs {
+            elapsedKnown = true
+            let seconds = Int(ms / 1000)
+            if elapsed != seconds { elapsed = seconds }
+        } else {
+            elapsedKnown = false
+            if elapsed != 0 { elapsed = 0 }
+        }
+
+        // 角色那侧跟运行态走（表情是本地偏好，但"现在在跑"这件事是引擎说的）。
+        // 传给网页的那几个 key 必须还是它认识的老四个（idle / thinking /
+        // writing / fail）—— 网页端（`live2d.html`）只认这套，换成
+        // "running"/"waiting" 它就不动了
+        if keyChanged {
+            switch key {
+            case "running", "waiting": pump(.state("thinking"))
+            case "fail": pump(.state("fail"))
+            default: pump(.state("idle"))
+            }
+        }
     }
 
     // MARK: - 通用设置存盘
@@ -469,25 +721,37 @@ final class AppStore: ObservableObject {
 
     // MARK: - 新会话
 
+    /// 删掉一条气泡（**只删本地显示**）。
+    ///
+    /// 引擎那边没有「删一条消息」的 RPC（`session` 命名空间实测只有
+    /// create / cancel / fork / rename / page / events / prompt …），
+    /// 所以删了只是这一屏不显示，下次点进这条会话它还会从 `session/page` 回来。
+    /// 界面不要假装删掉了
     func deleteMessage(_ id: UUID) {
         items.removeAll { item in
             if case .msg(let m) = item { return m.id == id }
             return false
         }
-        // 删完要跟着更新空态并落盘，不然删光了还是一片空白、下次打开又冒出来
+        optimistic = optimistic.filter { entry in
+            items.contains(where: { $0.id == entry.value })
+        }
         isEmptySession = items.isEmpty
         persistSession()
     }
 
     func clearMessages() {
         items = []
-        history = []
+        optimistic.removeAll()
+        reducer.reset()
         isEmptySession = true
-        stateKey = "idle"
-        stateText = "在呢"
+        applyRunState(.idle, elapsedMs: nil)
     }
 
-    /// 从这里分叉：把这条之前的上下文整段留下，后面的砍掉，当成一个新会话接着聊
+    /// 从这里分叉：把这条之前的上下文整段留下，后面的砍掉，当成一个新会话接着聊。
+    ///
+    /// **本地只做"这一屏显示什么"**：真正的分叉在引擎那边是 `session/fork`，
+    /// 这一轮没接（未实测）。不收窄的话，下一句话会带着半截上下文进**原来那条**
+    /// 引擎会话，看着像分叉其实没分
     func fork(from id: UUID) {
         guard let idx = items.firstIndex(where: {
             if case .msg(let m) = $0 { return m.id == id }
@@ -496,38 +760,45 @@ final class AppStore: ObservableObject {
 
         let keep = Array(items.prefix(through: idx))
         items = keep
-        history = keep.compactMap { item in
-            guard case .msg(let m) = item else { return nil }
-            return ["role": m.role == .me ? "user" : "assistant", "content": m.text]
+        optimistic = optimistic.filter { entry in
+            keep.contains(where: { $0.id == entry.value })
         }
         isEmptySession = keep.isEmpty
-        stateKey = "idle"
-        stateText = "在呢"
         chromeHidden = false
+        // 分叉出去就是一屏新的：引擎会话绑定摘掉，下一句话由引擎新开一条
+        sessionId = ""
+        EngineChatService.shared.unbindEngineSession()
+        reducer.reset()
+        applyRunState(.idle, elapsedMs: nil)
     }
 
     func startNewSession() {
-        // 走 newSession 那条路，会话 ID 会换成新的、当前这屏先落盘
+        // 走 newSession 那条路：会话 ID 清掉（等引擎给真的）、当前这屏先落盘
         persistSession()
         newSession()
-        stateKey = "idle"
-        stateText = "在呢"
         showSessions = false
-        pump(.state("idle"))
     }
 
     // MARK: - 调试指令
 
-    /// 测试用：输入「动作 自拍」「表情 脸红」「状态 思考」「情绪 shy」，她直接做，不花 token
+    /// 调试指令的反馈。**不进对话**：这些是 App 自己的提示（"做了：自拍"），
+    /// 不是引擎说的话。`ChatView` 想显示就显示，不显示也不影响任何状态
+    @Published var debugNotice: String? = nil
+
+    /// 测试用：输入「动作 自拍」「表情 脸红」「状态 思考」「情绪 shy」，她直接做，不花 token。
+    ///
+    /// **它只管角色演出**（动作 / 表情 / 情绪 / 隐藏部件都是 App 本地偏好），
+    /// 不碰对话：
+    ///   · 不往 `items` 里插气泡（那会变成"前端自己攒的对话内容"）
+    ///   · 不改 `busy` / `stateKey`（运行态只由引擎事件决定）
+    ///   · 不冒充引擎的指令解析 —— 引擎那边没有这套语法
+    /// 所以它只 `pump` 角色指令 + 设一句 `debugNotice`，然后把这个输入吞掉
     private func handleDebugCommand(_ text: String) -> Bool {
         let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
             .map { String($0) }
 
-        func say(_ s: String) {
-            isEmptySession = false
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                items.append(.msg(ChatMessage(role: .her, text: s)))
-            }
+        func notice(_ s: String) {
+            debugNotice = s
         }
 
         guard let first = parts.first else { return false }
@@ -547,28 +818,28 @@ final class AppStore: ObservableObject {
 
         if parts.count == 1 {
             if first == "动作" || first == "动作列表" || first == "列出动作" || first == "motionlist" {
-                say(motions.isEmpty ? "还没读到动作，等她加载完再说" :
+                notice(motions.isEmpty ? "还没读到动作，等她加载完再说" :
                         "动作：\(motions.joined(separator: "、"))")
                 return true
             }
             if first == "表情" || first == "表情列表" || first == "列出表情" || first == "exprlist" {
-                say(expressions.isEmpty ? "还没读到表情，等她加载完再说" :
+                notice(expressions.isEmpty ? "还没读到表情，等她加载完再说" :
                         "表情：\(expressions.joined(separator: "、"))")
                 return true
             }
             if motions.contains(where: { $0.lowercased() == first.lowercased() }) {
                 pump(.motion(first))
-                say("做了：\(first)")
+                notice("做了：\(first)")
                 return true
             }
             if let hit = expressions.first(where: { $0 == first || $0.contains(first) }) {
                 pump(.expression(hit))
-                say("表情：\(hit)")
+                notice("表情：\(hit)")
                 return true
             }
             if let tag = moodAlias[first] {
                 pump(.emotion(tag))
-                say("\(first) → \(tag)")
+                notice("\(first) → \(tag)")
                 return true
             }
             return false
@@ -580,24 +851,24 @@ final class AppStore: ObservableObject {
         switch key {
         case "动作", "motion":
             pump(.motion(value))
-            say("做了：\(value)")
+            notice("做了：\(value)")
             return true
         case "表情", "expression", "expr":
             pump(.expression(value))
-            say("表情：\(value)")
+            notice("表情：\(value)")
             return true
         case "状态", "state":
             pump(.state(value))
-            say("状态：\(value)")
+            notice("状态：\(value)")
             return true
         case "情绪", "emotion":
             pump(.emotion(value))
-            say("情绪：\(value)")
+            notice("情绪：\(value)")
             return true
         case "部件":
             // 「部件 关」把鼻子藏起来，「部件 开」露出来
             role.hideNose = (value == "关" || value == "关掉" || value == "hide")
-            say(role.hideNose ? "鼻子藏起来了" : "鼻子露出来了")
+            notice(role.hideNose ? "鼻子藏起来了" : "鼻子露出来了")
             return true
         default:
             return false
@@ -606,43 +877,35 @@ final class AppStore: ObservableObject {
 
     // MARK: - 发送
 
+    /// 发一条。
+    ///
+    /// **这里只发指令，不画正文**：
+    ///   · 自己那句 → 先画一条乐观条目（`.local`），引擎的 `user/message` 一到就顶掉
+    ///   · 她的正文 → 全靠引擎的 `assistant/attempt` 事件，reducer 拼出来
+    ///   · 忙不忙 → 全靠 `turn/start` / `turn/end`，前端不猜
+    ///
+    /// 为什么乐观条目可以留：主人按下发送，屏幕上立刻要有反应。但它必须
+    /// **可去重** —— `optimistic` 记着它的 id，引擎那条一到就删它，绝不留两条。
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // 只发图、没打字也要能发出去
         guard !text.isEmpty || !pendingImages.isEmpty, !busy else { return }
         input = ""
+        debugNotice = nil
 
-        // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，直接喂给角色，不进 AI
+        // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，只喂给角色（本地演出），
+        // **不进对话、不改运行态、不发给引擎**（见 `handleDebugCommand`）
         if handleDebugCommand(text) { return }
 
         // 发消息时把沉下去的底栏叫回来
         if chromeHidden { chromeHidden = false }
-
-        isEmptySession = false
-        // 先把这一轮要发的图在本地留一份，界面才画得出来。
-        // base64 就是原始字节，转回去给气泡显示
-        let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-            items.append(.msg(ChatMessage(role: .me, text: text, images: outgoingPictures)))
-        }
-        history.append(["role": "user", "content": text])
-
-        busy = true
-        elapsed = 0
-        startTimer()
-        setState("incoming")
-        pump(.state("incoming"))
 
         // 只走本机引擎。云端那条（ChatService）代码留着但不接 ——
         // 主人要的是真的 Harness：会话、工具、插件全在本机，不偷偷绕回云端。
         // 引擎没起来就老实说，别假装能聊
         guard EngineChatService.shared.isAvailable,
               NearEngine.shared.phase == .running else {
-            let notice = ChatMessage(role: .her, text: "本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                items.append(.msg(notice))
-            }
-            finish(busy: false, state: "fail")
+            appendNotice("本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
             return
         }
 
@@ -650,123 +913,149 @@ final class AppStore: ObservableObject {
         // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人
         let link = EngineChatService.shared.connection
         if link.blocksSending {
-            let notice = ChatMessage(role: .her,
-                                     text: "跟引擎的通道断着（\(link.label)）。\(link.detail)。")
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                items.append(.msg(notice))
-            }
-            finish(busy: false, state: "fail")
+            appendNotice("跟引擎的通道断着（\(link.label)）。\(link.detail)。")
             return
         }
 
+        isEmptySession = false
+        // 图片在本地留一份，界面才画得出来。base64 就是原始字节
+        let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
+        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures)
+        optimistic[text] = mine.id
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            items.append(.msg(mine))
+        }
+
+        busy = true
+        let images = pendingImages
+        pendingImages = []
+
+        // 接收引擎事件：**这是正文和运行态的唯一来源**
+        EngineChatService.shared.onEngineEvent = { [weak self] event in
+            Task { @MainActor in self?.ingest(event) }
+        }
+        // 工具行走 reducer（`tool/call` / `tool/result`），旁路那条不再用 ——
+        // 两条都挂的话同一张卡会被画两遍
+        EngineChatService.shared.onTool = nil
+
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
-        // for try await 还在跑，每来一个 token 继续往 items 里写 ——
-        // 用户看到的「已停」是假的，再发一条就是两个流同时写同一个 items
+        // for try await 还在跑 —— 用户看到的「已停」是假的
         streamTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard busy, !Task.isCancelled else { return }
-            setState("thinking")
-            pump(.state("thinking"))
-
-            var placeholder = ChatMessage(role: .her, text: "")
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                items.append(.msg(placeholder))
-            }
-            setState("writing")
-            pump(.state("writing"))
-
-            var collected = ""
-            var thinking = ""
             var lastWordPing = Date.distantPast
-            // 工具调用走旁路：引擎那边吐一条就画一张卡。
-            // 同一个 callId 会来两次（running / done），靠 ToolLine.id 认领替换
-            EngineChatService.shared.onTool = { [weak self] line in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    if let i = self.items.firstIndex(where: { $0.id == line.id }) {
-                        self.items[i] = .tool(line)
-                    } else {
-                        self.items.append(.tool(line))
-                    }
-                }
-            }
-            let images = pendingImages
-            pendingImages = []
             do {
                 let stream = EngineChatService.shared.stream(text: text,
-                                                             history: history,
-                                                             appSession: sessionId,
+                                                             appSession: Self.appSessionKey(sessionId),
                                                              images: images)
                 for try await piece in stream {
                     if Task.isCancelled { break }
-                    switch piece {
-                    case .thinking(let t):
-                        thinking += t
-                        placeholder.thinking = thinking
-                        replace(placeholder)
-                    case .content(let c):
-                        // 每个 token 都喊一声太重（一秒几十次跨进程 JS 调用），
-                        // 只在第一个字喊一次又只张一下嘴。0.4 秒一次，嘴能一直动
-                        if Date().timeIntervalSince(lastWordPing) > 0.4 {
-                            lastWordPing = Date()
-                            pump(CharacterCommand(js: "dshNear.word()"))
-                        }
-                        collected += c
-                        placeholder.text = collected
-                        replace(placeholder)
+                    // 正文不进这里 —— reducer 已经画好了。这里只借分片的节奏
+                    // 让角色的嘴动起来（0.4 秒一次：每个 token 都喊太重）
+                    if case .content = piece,
+                       Date().timeIntervalSince(lastWordPing) > 0.4 {
+                        lastWordPing = Date()
+                        pump(CharacterCommand(js: "dshNear.word()"))
                     }
                 }
             } catch {
-                // 现在只走引擎，错误也只会是引擎那边的。云端那个 ChatError
-                // 留着当兜底，但正常情况下轮不到
                 let msg = (error as? EngineChatService.EngineChatError)?.errorDescription
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
-                placeholder.text = collected.isEmpty ? "断了：\(msg)" : collected
-                replace(placeholder)
-                finish(busy: false, state: "fail")
-                return
+                appendNotice("断了：\(msg)")
             }
 
-            // 末尾的情绪词剥出来给角色，气泡里不显示
-            let moods = ["happy", "shy", "annoyed", "love", "sad", "sleepy", "thinking", "surprised"]
-            var shown = collected
-            let lines = collected.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            if let last = lines.last?.lowercased(), moods.contains(last) {
-                shown = collected.replacingOccurrences(
-                    of: "\n?\\s*[a-zA-Z]+\\s*$",
-                    with: "",
-                    options: .regularExpression
-                ).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            placeholder.text = shown
-            replace(placeholder)
-            if !shown.isEmpty {
-                history.append(["role": "assistant", "content": shown])
-            }
+            await finishRound()
 
-            finish(busy: false, state: "success")
-
-            if let last = lines.last?.lowercased(), moods.contains(last) {
-                try? await Task.sleep(nanoseconds: 60_000_000)
-                pump(.emotion(last))
+            // 末尾的情绪词给角色（气泡里不显示是 reducer 的事，这里只管表情）
+            if let last = lastAssistantText(),
+               let mood = Self.trailingMood(last) {
+                pump(.emotion(mood))
             }
         }
+    }
+
+    /// 一轮收尾：摘掉事件回调、落盘、让列表跟着变、必要时推一条通知。
+    ///
+    /// **不改 `busy` / `stateKey`** —— 那两样由引擎的 `turn/end` 决定。
+    /// 只有"引擎连不上、压根没推 `turn/end`"这种收尾才兜一下
+    private func finishRound() async {
+        EngineChatService.shared.onEngineEvent = nil
+        EngineChatService.shared.onTool = nil
+
+        // 引擎没给结局（断线 / 流异常退出）时别一直转圈
+        if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
+
+        persistSession()
+
+        // 这一轮说完，列表上的时间 / 摘要得跟着变：
+        //   ① 引擎的 `updatedAt` / `lastPromptAt` 变了 → 重拉一次列表
+        //   ② 列表上那句预览不在 `session/list` 里（实测没有这个字段）→ 单独补这一条
+        // 只在收尾时打这一次，不是每秒轮询
+        let sid = sessionId
+        await EngineState.shared.refreshSessions()
+        await EngineState.shared.refreshSummaries(ids: [sid])
+        PinStore.shared.prune(keeping: Set(EngineState.shared.sessions.map { $0.id }))
+
+        // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
+        if case .failed = runState {
+            Notifier.shared.failed("这轮没答完，进来看看")
+        } else if let last = lastAssistantText(), !last.isEmpty {
+            Notifier.shared.reply(session: sessionName, preview: last)
+        }
+    }
+
+    /// 最后一条她说的正文
+    private func lastAssistantText() -> String? {
+        for item in items.reversed() {
+            guard case .msg(let m) = item, m.role == .her, !m.text.isEmpty else { continue }
+            return m.text
+        }
+        return nil
+    }
+
+    /// 正文末尾那一个情绪词（`happy` / `shy` …）。没有就 nil
+    private static func trailingMood(_ text: String) -> String? {
+        let moods: Set<String> = ["happy", "shy", "annoyed", "love", "sad",
+                                  "sleepy", "thinking", "surprised"]
+        let last = text.split(separator: "\n").last
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        let word = last.lowercased()
+        return moods.contains(word) ? word : nil
+    }
+
+    /// 引擎会话 → `EngineChatService` 里那张映射表的键。
+    ///
+    /// 还没开会话（`sessionId` 为空）时给一个固定的占位键：**前端不再为
+    /// 这件事编一个 uuid**，真正的 id 由引擎 `session/create` 回来之后写进
+    /// `sessionId`（见 `EngineChatService.ensureSession`）
+    private static func appSessionKey(_ sessionId: String) -> String {
+        sessionId.isEmpty ? "pending" : sessionId
+    }
+
+    /// App 自己的提示（"引擎没起来"这类），**不是引擎正文**。
+    ///
+    /// 标 `.local` 让 `ChatView` 能跟引擎来的气泡分开显示；不写进 reducer，
+    /// 也不改运行态 —— 它只说明"这次没发出去"
+    private func appendNotice(_ text: String) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            items.append(.msg(ChatMessage(role: .her, text: text)))
+        }
+        isEmptySession = false
+        persistSession()
     }
 
     func cancel() {
         streamTask?.cancel()
         streamTask = nil
-        tickTask?.cancel()
-        tickTask = nil
-        busy = false
+        EngineChatService.shared.onEngineEvent = nil
+        EngineChatService.shared.onTool = nil
+        // 停止是**主人的动作**，不用等引擎回 `turn/end`：先把界面收回来。
+        // 引擎那边随后会推 `turn/end(aborted)`，reducer 收到也只是再置一次 idle
+        applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         // 被打断时那条还没吐字的空气泡留在列表里很难看，收掉
         if let last = items.last, case .msg(let m) = last,
            m.role == .her, m.text.isEmpty, m.thinking.isEmpty {
             items.removeLast()
         }
-        setState("idle")
-        pump(.state("idle"))
     }
 
     private func replace(_ msg: ChatMessage) {
@@ -775,70 +1064,6 @@ final class AppStore: ObservableObject {
             return false
         }) {
             items[idx] = .msg(msg)
-        }
-    }
-
-    private func finish(busy flag: Bool, state: String) {
-        busy = flag
-        tickTask?.cancel()
-        tickTask = nil
-        // 这一轮收尾，把工具回调摘掉 —— 不摘的话上一轮残留的流
-        // 还会往 items 里塞卡片，跟下一条消息抢
-        EngineChatService.shared.onTool = nil
-        setState(state)
-        pump(.state(state))
-        // 一轮说完就落盘。iOS 说杀就杀，等到退出再存等于没存
-        persistSession()
-
-        // 这一轮说完，列表上的时间 / 摘要得跟着变：
-        //   ① 引擎的 `updatedAt` / `lastPromptAt` 变了 → 重拉一次列表
-        //   ② 列表上那句预览不在 `session/list` 里（实测没有这个字段）→ 单独补这一条
-        // 只在收尾时打这一次，不是每秒轮询
-        let sid = sessionId
-        Task { @MainActor in
-            await EngineState.shared.refreshSessions()
-            await EngineState.shared.refreshSummaries(ids: [sid])
-            PinStore.shared.prune(keeping: Set(EngineState.shared.sessions.map { $0.id }))
-        }
-
-        // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
-        switch state {
-        case "success":
-            if let last = items.last, case .msg(let m) = last, m.role == .her {
-                Notifier.shared.reply(session: sessionName, preview: m.text)
-            }
-        case "fail":
-            Notifier.shared.failed("这轮没答完，进来看看")
-        default:
-            break
-        }
-    }
-
-    private func startTimer() {
-        tickTask?.cancel()
-        tickTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled { break }
-                elapsed += 1
-            }
-        }
-    }
-
-    private func setState(_ key: String) {
-        stateKey = key
-        switch key {
-        case "idle": stateText = "在呢"
-        case "thinking": stateText = "正在想…"
-        case "writing": stateText = "写着呢…"
-        case "success": stateText = "办好了"
-        case "fail": stateText = "没弄成"
-        case "incoming": stateText = "来消息了"
-        case "idleLong": stateText = "睡着了…"
-        default: stateText = "在呢"
-        }
-        if key == "idle" || key == "success" || key == "fail" {
-            elapsed = 0
         }
     }
 

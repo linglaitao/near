@@ -15,8 +15,12 @@ struct SessionsView: View {
     /// 0 = 按时间，1 = 按名称
     @State private var sortBy = 0
     @State private var search = ""
-    @State private var pickedWS = "默认工作区"
-    @State private var pickedMode = "标准模式"
+    /// 新会话用哪个工作区 / 哪一档权限。
+    ///
+    /// 两个初值都不再是写死的文案：工作区引擎没给清单（空就是空），
+    /// 权限档从引擎 catalog 里取第一档（`AgentMode.all`，引擎给几档就是几档）
+    @State private var pickedWS = "引擎没给"
+    @State private var pickedMode = AgentMode.all.first?.name ?? "引擎没给"
     @State private var newModel = "flash"
     @State private var wsExpanded = false
     @State private var modeExpanded = false
@@ -481,11 +485,25 @@ struct SessionsView: View {
                     expandRow(icon: "folder", title: "工作区", value: pickedWS, expanded: $wsExpanded)
                     if wsExpanded {
                         VStack(spacing: 0) {
-                            ForEach(["DS Bot", "默认工作区"], id: \.self) { name in
+                            // **不再是写死的 ["DS Bot", "默认工作区"]**：
+                            // 引擎这一轮没给工作区清单（`workspace` 命名空间只有
+                            // workspaceController / directoryPickerController，
+                            // 没验到列举 / 切换接口），所以列表就是空的，照实说
+                            ForEach(store.workspaces.map { $0.name }, id: \.self) { name in
                                 optionLine(name, on: pickedWS == name) {
                                     pickedWS = name
                                     wsExpanded = false
                                 }
+                            }
+                            if store.workspaces.isEmpty {
+                                HStack {
+                                    Text("引擎没给工作区清单，这一项暂时选不了")
+                                        .font(.system(.footnote))
+                                        .foregroundStyle(Palette.inkSoft)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
                             }
                             optionLine("＋ 添加工作区", on: false) {
                                 openSettings("home")
@@ -530,7 +548,12 @@ struct SessionsView: View {
                 .background(cardBG)
 
                 Button {
-                    store.currentMode = AgentMode.all.first { $0.name == pickedMode } ?? AgentMode.all[0]
+                    // 「模式」这一行现在读的是引擎 `permissionPresets/catalog` 的真值
+                    // （`AgentMode.all`）。引擎没给档位时列表是空的，
+                    // 这里必须兜一个占位而不是 `[0]` —— 空数组取下标会直接崩
+                    store.currentMode = AgentMode.all.first { $0.name == pickedMode }
+                        ?? AgentMode.all.first
+                        ?? .engineUnknown
                     store.currentWorkspace = pickedWS
                     store.startNewSession()
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }

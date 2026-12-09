@@ -1,0 +1,70 @@
+{
+ "note": "合成记录（不是实测）。按 SessionEventMap 的 wire 形状手写，用来盖住隔离实例走不到的路径：没有 API key → 引擎不会真的调工具，也没有审批。这些只验 reducer 的分支逻辑，不能当成「实测过」",
+ "source": "@deepseek-ai/dsh-api-session-controller/lib/typert.host.js 里的 SessionEventMap / AssistantStreamRecord 声明",
+ "records": [
+  {
+   "type": "event",
+   "event": {
+    "type": "assistant/attempt",
+    "seq": 100,
+    "time": 1796821600000,
+    "data": {
+     "turn": 9,
+     "step": 1,
+     "stream": [
+      {
+       "type": "text-chunks",
+       "time0": 1796821600000,
+       "index": 0,
+       "dt": [1, 1],
+       "texts": ["你好", "，主人"]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "event",
+   "event": {
+    "type": "tool/call",
+    "seq": 101,
+    "time": 1796821600100,
+    "data": {
+     "turn": 9,
+     "step": 1,
+     "callId": "toolu_x",
+     "name": "pwsh",
+     "arguments": "{\"command\":\"whoami\",\"description\":\"看用户\"}"
+    }
+   }
+  },
+  {
+   "type": "event",
+   "event": {
+    "type": "tool/result",
+    "seq": 102,
+    "time": 1796821600200,
+    "data": {
+     "turn": 9,
+     "step": 1,
+     "message": {
+      "role": "tool",
+      "source": { "kind": "tool", "callId": "toolu_x" },
+      "toolCallId": "toolu_x",
+      "content": [{ "type": "text", "text": "desktop\\admin" }],
+      "isError": false
+     }
+    }
+   }
+  },
+  {
+   "type": "event",
+   "event": {
+    "type": "turn/end",
+    "seq": 103,
+    "time": 1796821601000,
+    "data": { "turn": 9, "reason": { "kind": "completed" } }
+   }
+  }
+ ]
+}

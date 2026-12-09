@@ -1,0 +1,753 @@
+import Foundation
+
+// MARK: - 引擎事件 → 界面状态（唯一的一处解析）
+//
+// 这个文件是「前端不许自己攒真相」的落地：`items` 上的每一个气泡、`busy` /
+// `stateKey` 上的每一个状态，都只能从**引擎事件**推出来。前端不再猜、不再拼。
+//
+// ## 为什么历史 record 和实时帧要进同一个函数
+//
+// 实测（隔离实例 3984，两轮真实会话）两条路的**事件对象结构完全一样**：
+//
+//   历史 `session/page` → {"cursor":27,"hasMore":true,"records":[
+//                            {"type":"event","event":{…}}]}
+//   实时 `session/observeEvent` → {"type":"item","streamId":"obs-…",
+//                                   "value":{"type":"event","event":{…}}}
+//
+// 剥掉外面那层信封，里面都是 `{type, seq, time, data, surfaceOp?}`。
+// 所以两条路都先归一化成 `EngineSessionEvent`，再喂 `EngineEventReducer`——
+// 两个入口一个函数，结果必然一致。**不许给实时流另写一套解析。**
+//
+// ## 幂等
+//
+// 历史翻页会和实时流重叠（翻页拉的是同一段日志）。`seq` 是引擎日志里
+// 单调递增的序号，用它去重：同一条事件喂两次，第二次什么也不产出。
+//
+// ## 事件全集从哪来
+//
+// 三个来源，可信度从高到低：
+//   1. 本文件实测的 15 种（隔离实例真抓到、真进了 `session/page`）
+//   2. 引擎声明的 63 种（`@deepseek-ai/dsh-session/lib/types/known-event-types.js`
+//      的 `KNOWN_SESSION_EVENT_TYPES`——引擎自己拒绝解释集合外的事件）
+//   3. `SessionEventMap` 的 wire 形状（`dsh-api-session-controller` 的
+//      `typert.host.js`，逐字段的 TS 声明）
+// 认不出来的一律**不改 items、不改 state**，只把类型记进 `unknownTypes`，
+// 让缺口可见 —— 不再是 `default: continue` 那种静默丢弃。
+
+// MARK: - 归一化事件
+
+/// 一条引擎会话事件。历史 record 和实时帧都先变成它。
+struct EngineSessionEvent {
+
+    let type: String
+    /// 引擎日志里的序号。历史翻页和实时流靠它去重
+    let seq: Int?
+    /// 引擎给的时间，**毫秒**（实测 1796821528752）。
+    /// 不是 Date() —— 前端不许拿本地钟当引擎的时间
+    let timeMs: Double?
+    let data: [String: Any]
+    /// 只有 message 类事件带：`append` / 其它 surface 意图。
+    /// 实测 `user/message` / `system/message` 上是 `"append"`
+    let surfaceOp: String?
+
+    /// 历史 record `{"type":"event","event":{…}}` 和实时帧的 `value`
+    /// `{"type":"event","event":{…}}` **是同一个形状** —— 所以一个入口。
+    /// 顺手也容忍直接把 event 本体递进来（测试里好写）
+    init?(record: [String: Any]) {
+        let event = (record["event"] as? [String: Any]) ?? record
+        guard let type = event["type"] as? String, !type.isEmpty else { return nil }
+        self.type = type
+        self.seq = EngineJSON.int(event["seq"])
+        self.timeMs = EngineJSON.double(event["time"])
+        self.data = event["data"] as? [String: Any] ?? [:]
+        self.surfaceOp = event["surfaceOp"] as? String
+    }
+}
+
+// MARK: - 运行态
+
+/// 这一轮引擎在干什么。**这是 `busy` / `stateKey` 的唯一来源**。
+enum EngineRunState: Equatable {
+    /// 没有活动轮次
+    case idle
+    /// 某一轮正在跑（`turn/start` 到 `turn/end` 之间）
+    case running(turnId: Int)
+    /// 引擎在等一句「行不行」（工具执行前的确认）。不属于会话事件流，
+    /// 但 reducer 仍认历史里那两条 `approval/asked` / `approval/decided`
+    case waitingApproval(id: String)
+    /// 引擎在等主人回答一个问题（`user-questions` waterfall）
+    case waitingQuestion
+    /// 这一轮是**失败了**结束的。`reason` 是引擎给的原话，直接能摆给人看
+    case failed(reason: String)
+
+    /// 要不要挡住输入条。等人类回答的时候也挡住 —— 那会儿发出去的话
+    /// 引擎会排进队列，看着像"发了没反应"
+    var blocksInput: Bool {
+        switch self {
+        case .idle: return false
+        case .running, .failed: return false
+        case .waitingApproval, .waitingQuestion: return true
+        }
+    }
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+}
+
+// MARK: - 增量
+
+/// 一次 `feed` 的产出。**是增量不是全量**：`upserts` 里只放新增或改过的条目，
+/// 上层按 `id` upsert 就地替换（流式追加就靠这个，不用整片重画）。
+struct EngineReduceDelta {
+    var upserts: [ChatItem] = []
+    var state: EngineRunState = .idle
+    /// 从 `turn/start` 到**最后一条事件**的毫秒数。
+    ///
+    /// 注意这是**引擎口径**的时间：引擎不发事件它就不动，不是每秒跳的秒表。
+    /// 引擎没给 `time` 时是 nil —— 那时候界面上就该不显示，不许拿本地钟冒充
+    var elapsedMs: Double?
+    /// 这一条事件有没有真的改变什么。false = 幂等命中或与界面无关的事件
+    var changed = false
+}
+
+// MARK: - reducer
+
+/// 引擎事件 → `[ChatItem]` 增量 + 运行态。
+///
+/// 有状态，但**行为是确定的**：同一串事件喂出来的结果永远一样（`seq` 去重保证
+/// 重复喂没影响）。所以 `#if DEBUG` 的 selfCheck 能拿真实 record 断言。
+final class EngineEventReducer {
+
+    // MARK: 对外只读状态
+
+    private(set) var items: [ChatItem] = []
+    private(set) var state: EngineRunState = .idle
+    private(set) var elapsedMs: Double?
+
+    /// 认不出来的事件类型（去重、保序）。给调试面板看"缺口"长什么样 ——
+    /// 以前 `default: continue` 把不认识的扔了，查都没法查
+    private(set) var unknownTypes: [String] = []
+
+    // MARK: 内部
+
+    /// 已经处理过的 seq。历史翻页和实时流重叠时全靠它
+    private var seenSeqs: Set<Int> = []
+    /// "turn-step" → assistant 气泡在 items 里的下标
+    private var assistantAt: [String: Int] = [:]
+    /// callId → 工具行在 items 里的下标
+    private var toolAt: [String: Int] = [:]
+    /// 这一轮 `turn/start` 的时间（毫秒）
+    private var turnStartMs: Double?
+    /// 见过的最大事件时间（毫秒）。elapsed 拿它减 turnStartMs
+    private var lastEventMs: Double?
+
+    func reset() {
+        items = []
+        state = .idle
+        elapsedMs = nil
+        unknownTypes = []
+        seenSeqs = []
+        assistantAt = [:]
+        toolAt = [:]
+        turnStartMs = nil
+        lastEventMs = nil
+    }
+
+    // MARK: 喂一条事件
+
+    @discardableResult
+    func feed(_ event: EngineSessionEvent) -> EngineReduceDelta {
+
+        // ① 幂等：这条 seq 已经处理过
+        if let seq = event.seq {
+            if seenSeqs.contains(seq) {
+                var same = EngineReduceDelta()
+                same.state = state
+                same.elapsedMs = elapsedMs
+                return same          // changed 保持 false
+            }
+            seenSeqs.insert(seq)
+        }
+
+        // ② 时间线：只往前走（引擎重启后 seq 会从 0 再来，时间也可能回退）
+        if let ms = event.timeMs, ms > (lastEventMs ?? -Double.greatestFiniteMagnitude) {
+            lastEventMs = ms
+        }
+
+        var delta = EngineReduceDelta()
+        let previousState = state
+
+        switch event.type {
+
+        case "turn/start":
+            let turn = EngineJSON.int(event.data["turn"]) ?? 0
+            turnStartMs = event.timeMs
+            elapsedMs = 0
+            state = .running(turnId: turn)
+
+        case "turn/end":
+            settleOpenTools(into: &delta)
+            let reason = event.data["reason"] as? [String: Any] ?? [:]
+            state = Self.stateAfterTurnEnd(reason)
+            if let start = turnStartMs, let end = event.timeMs, end >= start {
+                elapsedMs = end - start
+            }
+            turnStartMs = nil
+
+        case "step/start":
+            let turn = EngineJSON.int(event.data["turn"]) ?? 0
+            // 一个 turn 里多个 step：状态还是 running，别重复弹"开始了"
+            if case .running = state {} else { state = .running(turnId: turn) }
+
+        case "step/end":
+            // step 结束不代表轮次结束，`turn/end` 才作数。这里什么都不改
+            break
+
+        case "user/message":
+            if let msg = Self.userMessage(event) {
+                delta.upserts.append(.msg(msg))
+            }
+
+        case "assistant/attempt":
+            if let msg = appendAttempt(event, into: &delta) {
+                delta.upserts.append(.msg(msg))
+            }
+
+        case "assistant/message":
+            if let msg = appendWholeMessage(event, into: &delta) {
+                delta.upserts.append(.msg(msg))
+            }
+
+        case "tool/call":
+            if let line = startTool(event, into: &delta) {
+                delta.upserts.append(.tool(line))
+            }
+
+        case "tool/result":
+            if let line = finishTool(event, into: &delta) {
+                delta.upserts.append(.tool(line))
+            }
+
+        case "approval/asked":
+            // wire 形状（`SessionEventMap`）：{ id, toolName, callId?, reason? }
+            // **未在隔离实例上实测到** —— 没有 API key，引擎走不到要审批那一步
+            let id = (event.data["id"] as? String) ?? ""
+            state = .waitingApproval(id: id)
+
+        case "approval/decided":
+            // { id, outcome }。结论一落地就回到 idle —— 轮次自己会跟着
+            // `turn/start` 再起来，不在这儿猜
+            state = .idle
+
+        default:
+            // 引擎内部账本 / 给模型的系统提示 / 投影快照 —— 都不上气泡。
+            // 但**要留痕**：记进 unknownTypes，调试面板能看见
+            if !Self.silentTypes.contains(event.type) {
+                if !unknownTypes.contains(event.type) { unknownTypes.append(event.type) }
+            }
+        }
+
+        // ③ elapsed 跟着最后一条事件走（引擎口径，不跳秒）
+        if case .running = state, let start = turnStartMs, let last = lastEventMs, last >= start {
+            elapsedMs = last - start
+        }
+
+        delta.state = state
+        delta.elapsedMs = elapsedMs
+        delta.changed = !delta.upserts.isEmpty || state != previousState
+        return delta
+    }
+
+    /// `turn/end` 的 `reason.kind` → 运行态。
+    ///
+    /// `TurnEndReasonMap`（源码实证，`typert.host.js`）一共七个值：
+    ///   completed / aborted / blocked / error / max-tokens / interrupted / forked
+    /// 只有 `error` 带 `error:{message,code}`（实测 MISSING_CREDENTIAL 就是这个形状）。
+    /// 其余都不算"失败"：`aborted` / `interrupted` 是主人按了停止，
+    /// `max-tokens` 是长度到顶（内容还在，只是这轮截断了）
+    private static func stateAfterTurnEnd(_ reason: [String: Any]) -> EngineRunState {
+        let kind = reason["kind"] as? String ?? ""
+        switch kind {
+        case "error":
+            let err = reason["error"] as? [String: Any] ?? [:]
+            let message = (err["message"] as? String) ?? "这一轮引擎出错了"
+            return .failed(reason: message)
+        case "completed", "max-tokens", "aborted", "interrupted", "blocked", "forked", "":
+            return .idle
+        default:
+            return .idle
+        }
+    }
+
+    // MARK: - user/message
+
+    /// 主人真发的那句话。
+    ///
+    /// **过滤规则（实测，四种 kind）**：一轮对话里 `user/message` 会来好几条，
+    /// `source.kind` 只有 `"user"` 那条是主人说的，其余都是引擎自己灌的上下文：
+    ///   - `runtime-context`（工作目录 / 沙箱策略 / 审批策略 / 身份）
+    ///   - `skill-catalog`（技能清单，几千字）
+    ///   - `time-context`（时间戳）
+    /// 实测那条会话 4 条 user/message 里只有 1 条是 `"user"`。
+    /// 不滤的话界面上一屏系统提示。
+    ///
+    /// 规则写成「kind 存在且不是 user 就丢」而不是「只认 runtime-context/time-context」：
+    /// `MessageSourceMap` 里 kind 有十几种（model / tool / system-prompt /
+    /// model-selection / tool-registry / action-cards / team-message / …），
+    /// 逐个列必然漏。**白名单只留 user，其余一律当注入**。
+    private static func userMessage(_ event: EngineSessionEvent) -> ChatMessage? {
+        // surfaceOp 存在且不是 append = 这条是在改已有的 surface 条目，不是新消息。
+        // 实测老记录里 user/message 全是 append
+        if let op = event.surfaceOp, op != "append" { return nil }
+
+        let source = event.data["source"] as? [String: Any]
+        if let kind = source?["kind"] as? String, kind != "user" { return nil }
+
+        let content = event.data["content"] as? [[String: Any]] ?? []
+        var parts: [String] = []
+        var images: [Data] = []
+        for part in content {
+            switch part["type"] as? String {
+            case "text":
+                if let t = part["text"] as? String, !t.isEmpty { parts.append(t) }
+            case "image":
+                // 历史里图片只留了引用，正文读不回来（引擎那边是 attachment）。
+                // 这里补一句占位，总比整条消息消失好
+                if let d = part["data"] as? String, let raw = Data(base64Encoded: d) {
+                    images.append(raw)
+                } else {
+                    parts.append("【图片】")
+                }
+            default:
+                continue
+            }
+        }
+        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !images.isEmpty else { return nil }
+        return ChatMessage(role: .me, text: text, images: images, origin: .history)
+    }
+
+    // MARK: - assistant/attempt
+
+    /// `assistant/attempt` 的正文。
+    ///
+    /// `AssistantStreamRecord`（源码实证）有**四种**形态，不是一种：
+    ///   {type:"chunk", chunk:{type:"text-delta"|"reasoning-delta"|…, text}}
+    ///   {type:"text-chunks",      time0, index, dt:[…], texts:[…]}
+    ///   {type:"reasoning-chunks", time0, index, dt:[…], texts:[…]}
+    ///   {type:"tool-call-chunks", time0, index, dt:[…], id, name?, args:[…]}
+    /// 旧的 `HistoryParser` 只认第一种 —— 历史里真的出现批量形态时正文会整段丢。
+    /// 这里四种都收。
+    ///
+    /// **累积还是增量**：引擎在同一条 step 上可能重复发 attempt（重试、或者
+    /// 一次给全量）。不猜，用前缀关系判：
+    ///   新文本以旧文本开头 → 是同一份的更完整版本，替换
+    ///   旧文本以新文本开头 → 新的更短，保留旧的
+    ///   互不为前缀         → 是增量分片，拼上去
+    private func appendAttempt(_ event: EngineSessionEvent,
+                               into delta: inout EngineReduceDelta) -> ChatMessage? {
+        let key = Self.stepKey(event.data)
+        let stream = event.data["stream"] as? [[String: Any]] ?? []
+
+        var text = ""
+        var thinking = ""
+        for entry in stream {
+            switch entry["type"] as? String {
+            case "chunk":
+                if let chunk = entry["chunk"] as? [String: Any] {
+                    Self.takeChunk(chunk, text: &text, thinking: &thinking)
+                }
+            case "text-chunks":
+                text += (entry["texts"] as? [String] ?? []).joined()
+            case "reasoning-chunks":
+                thinking += (entry["texts"] as? [String] ?? []).joined()
+            case "tool-call-chunks":
+                // 工具行的建立走 tool/call 事件（source of truth）。
+                // 这里只顺手把名字和参数拼起来当兜底信号 —— 有些版本不给 tool/call
+                let id = entry["id"] as? String ?? ""
+                if !id.isEmpty {
+                    let args = (entry["args"] as? [String] ?? []).joined()
+                    _ = startTool(callId: id,
+                                  name: entry["name"] as? String ?? "",
+                                  arguments: args,
+                                  into: &delta)
+                }
+            default:
+                continue
+            }
+        }
+
+        // 只有 finish / usage / block 边界，没有正文 —— 别建一条空气泡
+        guard !text.isEmpty || !thinking.isEmpty else { return nil }
+
+        if let idx = assistantAt[key], idx < items.count, case .msg(var old) = items[idx] {
+            old.text = Self.merge(old.text, text)
+            if !thinking.isEmpty { old.thinking = Self.merge(old.thinking, thinking) }
+            items[idx] = .msg(old)
+            return old
+        }
+
+        var msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
+        if let seq = event.seq { msg.engineSeq = seq }
+        assistantAt[key] = items.count
+        items.append(.msg(msg))
+        return msg
+    }
+
+    /// `assistant/message`：整条消息一次性给出（有些路径只发这个）。
+    /// 结构 { turn, step, message:{content:[…]}, stream:[…], usage? }
+    private func appendWholeMessage(_ event: EngineSessionEvent,
+                                    into delta: inout EngineReduceDelta) -> ChatMessage? {
+        let key = Self.stepKey(event.data)
+        let message = event.data["message"] as? [String: Any] ?? [:]
+        let content = message["content"] as? [[String: Any]] ?? []
+
+        var text = ""
+        for part in content {
+            switch part["type"] as? String {
+            case "text":
+                text += part["text"] as? String ?? ""
+            case "tool-call":
+                let id = part["id"] as? String ?? ""
+                if !id.isEmpty {
+                    _ = startTool(callId: id,
+                                  name: part["name"] as? String ?? "",
+                                  arguments: part["arguments"] as? String ?? "",
+                                  into: &delta)
+                }
+            default:
+                continue
+            }
+        }
+        guard !text.isEmpty else { return nil }
+
+        if let idx = assistantAt[key], idx < items.count, case .msg(var old) = items[idx] {
+            // 已经由 attempt 拼出来了：两份取更全的那个
+            old.text = Self.merge(old.text, text)
+            items[idx] = .msg(old)
+            return old
+        }
+        let msg = ChatMessage(role: .her, text: text, origin: .history)
+        assistantAt[key] = items.count
+        items.append(.msg(msg))
+        return msg
+    }
+
+    // MARK: - 工具
+
+    /// `tool/call`（`SessionEventMap` 实证）：{ turn, step, callId, name, arguments }
+    /// `arguments` 在 wire 上是**原样的 JSON 字符串**（引擎没替你解开）
+    private func startTool(_ event: EngineSessionEvent,
+                           into delta: inout EngineReduceDelta) -> ToolLine? {
+        startTool(callId: event.data["callId"] as? String ?? "",
+                  name: event.data["name"] as? String ?? "",
+                  arguments: event.data["arguments"] as? String ?? "",
+                  into: &delta)
+    }
+
+    private func startTool(callId: String,
+                           name: String,
+                           arguments: String,
+                           into delta: inout EngineReduceDelta) -> ToolLine? {
+        guard !callId.isEmpty else { return nil }
+        let label = EngineChatService.toolLabel(name.isEmpty ? "工具" : name,
+                                                arguments: arguments)
+        if let idx = toolAt[callId], idx < items.count, case .tool(var line) = items[idx] {
+            // 同一个 callId 又来了（参数在分片里补全 / 重试）：原地刷新文字，
+            // 状态不动（还在跑就还是 running）
+            line.text = label
+            items[idx] = .tool(line)
+            return line
+        }
+        let line = ToolLine(text: label, style: .running)
+        toolAt[callId] = items.count
+        items.append(.tool(line))
+        return line
+    }
+
+    /// `tool/result`：{ turn, step, message:{role:"tool", source:{kind:"tool",callId},
+    ///   toolCallId, content:[…], isError?}, error?:{name,code,reason?}, meta? }
+    private func finishTool(_ event: EngineSessionEvent,
+                            into delta: inout EngineReduceDelta) -> ToolLine? {
+        let message = event.data["message"] as? [String: Any] ?? [:]
+        let callId = (message["toolCallId"] as? String)
+            ?? ((message["source"] as? [String: Any])?["callId"] as? String)
+            ?? ""
+        guard !callId.isEmpty else { return nil }
+
+        let failed = (message["isError"] as? Bool == true) || (event.data["error"] != nil)
+        let reason = failed ? Self.failureReason(event.data, message: message) : nil
+
+        // 有的版本只发 result 不发 call：补一行，别让结果凭空消失
+        if toolAt[callId] == nil {
+            _ = startTool(callId: callId, name: "", arguments: "", into: &delta)
+        }
+        guard let idx = toolAt[callId], idx < items.count, case .tool(var line) = items[idx] else {
+            return nil
+        }
+        line.style = failed ? .failed : .done
+        if let reason = reason { line.text = line.text + " · " + reason }
+        items[idx] = .tool(line)
+        return line
+    }
+
+    /// 这一轮结束了还有没收尾的工具行 —— 别让它在界面上一直转圈
+    private func settleOpenTools(into delta: inout EngineReduceDelta) {
+        for (_, idx) in toolAt where idx < items.count {
+            guard case .tool(var line) = items[idx], line.style == .running else { continue }
+            line.style = .done
+            items[idx] = .tool(line)
+            delta.upserts.append(.tool(line))
+        }
+    }
+
+    // MARK: - 小工具
+
+    /// `text-delta` / `reasoning-delta` / 其它分片
+    static func takeChunk(_ chunk: [String: Any],
+                          text: inout String,
+                          thinking: inout String) {
+        switch chunk["type"] as? String {
+        case "text-delta":
+            text += chunk["text"] as? String ?? ""
+        case "reasoning-delta":
+            thinking += chunk["text"] as? String ?? ""
+        default:
+            // block-start / block-end / usage / finish / tool-call-delta
+            // 都不带正文，跳过（工具 delta 走 tool-call-chunks 那条）
+            break
+        }
+    }
+
+    /// 两份同源文本怎么合：前缀关系判累积/增量（见 `appendAttempt` 的注释）
+    static func merge(_ old: String, _ new: String) -> String {
+        guard !new.isEmpty else { return old }
+        guard !old.isEmpty else { return new }
+        if new.hasPrefix(old) { return new }
+        if old.hasPrefix(new) { return old }
+        return old + new
+    }
+
+    /// "turn-step"。没有 turn/step 的老格式退化成一条
+    static func stepKey(_ data: [String: Any]) -> String {
+        "\(EngineJSON.int(data["turn"]) ?? -1)-\(EngineJSON.int(data["step"]) ?? -1)"
+    }
+
+    /// `tool/result` 失败时说人话：优先 `error.code`，其次结果正文首行
+    private static func failureReason(_ data: [String: Any],
+                                      message: [String: Any]) -> String? {
+        if let err = data["error"] as? [String: Any] {
+            for key in ["code", "reason", "name"] {
+                if let s = err[key] as? String, !s.isEmpty {
+                    return EngineChatService.oneLine(s, limit: 40)
+                }
+            }
+            return "工具报错"
+        }
+        if message["isError"] as? Bool == true {
+            for part in (message["content"] as? [[String: Any]] ?? []) {
+                if let s = part["text"] as? String, !s.isEmpty {
+                    return EngineChatService.oneLine(s, limit: 40)
+                }
+            }
+            return "工具报错"
+        }
+        return nil
+    }
+
+    /// 这一类事件**永远不上气泡、也不算未知**：引擎内部账本、给模型的系统提示、
+    /// 投影快照。列在这儿是明确的"我们知道它，故意不画"
+    ///
+    /// 上半段是本文件实测见过的（隔离实例 3984 的真实日志），
+    /// 下半段按 `KNOWN_SESSION_EVENT_TYPES` 补全
+    static let silentTypes: Set<String> = [
+        // —— 实测见过 ——
+        "permission/preset", "sandbox/mode", "approval/policy",
+        "agent/inbox/spliced", "system/message",
+        "request/header", "request/context",
+        "session/title", "session/title-llm-request",
+        "agent-preset/selected", "model/selection", "working-directory/change",
+        // —— 引擎声明过、但跑不到界面上 ——
+        "session/end-seed", "developer/message",
+        "compaction/start", "compaction/end", "compaction/prune", "compaction/summary",
+        "feedback/message-delete", "feedback/message-put", "feedback/record",
+        "goal/change", "hook/invoked", "hook/result",
+        "image/offload", "job/registered", "job/settled",
+        "llm/retry", "llm/retry-started",
+        "plan/mode", "schedule/change",
+        "session-log-deepseek/delivery-accepted",
+        "subagent/catalog", "subagent/descriptor", "subagent/model-selection-policy",
+        "team/member", "team/message/delivered", "team/message/queued", "team/mode", "team/task",
+        "todo/write", "deliverables/presented",
+        "tool-workflow/agent-end", "tool-workflow/agent-start",
+        "tool-workflow/run-end", "tool-workflow/run-start",
+        "tool/ptc-dispatch", "tool/ptc-dispatch-start",
+        "web/deepseek-search-llm-request", "workspace/changes",
+        "command/done", "command/run"
+    ]
+}
+
+// MARK: - JSON 取值（JSONSerialization 把布尔也桥成 NSNumber，别把 true 当数字）
+
+enum EngineJSON {
+
+    static func int(_ any: Any?) -> Int? {
+        guard let any = any, !(any is Bool) else { return nil }
+        if let n = any as? Int { return n }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String { return Int(s) }
+        return nil
+    }
+
+    static func double(_ any: Any?) -> Double? {
+        guard let any = any, !(any is Bool) else { return nil }
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let s = any as? String { return Double(s) }
+        return nil
+    }
+}
+
+// MARK: - 自检
+//
+// 规矩：**断言的是真实抓到的 record**，不是手编的。
+//
+// 数据放在 `Resources/fixtures/` 里，跟设置页那轮存 `settings-describe.json`
+// 一个路子 —— 原样 JSON 落成文件，比在源码里转义一遍可信（也免得一长串
+// 引号把括号自检工具带偏）：
+//   session-page-records.real.json       隔离实例 3984 上 `session/page` 的原样回包
+//                                        （会话 `session-7cb30b62-…`，`maxMessages:200`，
+//                                        共 20 条、`hasMore:false`），按 seq 挑了 8 条
+//   session-page-records.synthetic.json  **合成**的，明确标了不是实测
+//                                        （没 API key → 引擎不会真调工具、也没有审批）
+#if DEBUG
+enum EngineEventReducerSelfCheck {
+
+    /// 从 bundle 里读 fixture。读不到就是 nil —— 那种情况**报失败**，
+    /// 不许静默当成"全过"
+    static func records(_ name: String) -> [[String: Any]]? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "json", subdirectory: "fixtures")
+                ?? Bundle.main.url(forResource: name, withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj["records"] as? [[String: Any]]
+    }
+
+    static func textItems(_ items: [ChatItem]) -> [(String, String)] {
+        items.compactMap { item in
+            guard case .msg(let m) = item else { return nil }
+            return (m.role == .me ? "me" : "her", m.text)
+        }
+    }
+
+    static func toolItems(_ items: [ChatItem]) -> [(String, String)] {
+        items.compactMap { item in
+            guard case .tool(let t) = item else { return nil }
+            let style: String
+            switch t.style {
+            case .running: style = "running"
+            case .done: style = "done"
+            case .failed: style = "failed"
+            }
+            return (style, t.text)
+        }
+    }
+
+    /// 跑一遍所有断言，返回失败项（空 = 全过）
+    static func run() -> [String] {
+        var failures: [String] = []
+
+        func check(_ ok: Bool, _ what: String) {
+            if !ok { failures.append(what) }
+        }
+
+        guard let realJSON = records("session-page-records.real") else {
+            return ["读不到 fixtures/session-page-records.real.json —— 自检等于没跑"]
+        }
+        guard let syntheticJSON = records("session-page-records.synthetic") else {
+            return ["读不到 fixtures/session-page-records.synthetic.json"]
+        }
+
+        // ① 真实 8 条 → 只应有 1 条气泡（主人那句），state 是 failed
+        let r = EngineEventReducer()
+        for record in realJSON {
+            guard let event = EngineSessionEvent(record: record) else {
+                failures.append("真实 record 解不开：\(record)")
+                continue
+            }
+            r.feed(event)
+        }
+        let texts = textItems(r.items)
+        check(texts.count == 1, "真实 8 条应只出 1 条气泡，实际 \(texts.count) 条：\(texts)")
+        check(texts.first?.0 == "me", "那一条应是主人说的（me），实际 \(texts.first?.0 ?? "nil")")
+        check(texts.first?.1 == "observe 探针：一句话", "那一条正文不对：\(texts.first?.1 ?? "nil")")
+        check(toolItems(r.items).isEmpty, "真实数据里没有工具调用，不该出工具行")
+        if case .failed(let reason) = r.state {
+            check(reason.contains("no API key"), "失败原因应带引擎原话，实际：\(reason)")
+        } else {
+            failures.append("turn/end kind=error，state 应是 .failed，实际 \(r.state)")
+        }
+        // elapsed：turn/start 1796821528752 → turn/end 1796821529082 = 330ms
+        check(r.elapsedMs == 330,
+              "elapsed 应是 330ms（引擎时间戳算出来的），实际 \(r.elapsedMs.map(String.init) ?? "nil")")
+        check(r.unknownTypes.isEmpty, "真实这 8 条全认识，不该有未知类型：\(r.unknownTypes)")
+
+        // ② 幂等：同一批再喂一遍，一条都不许变
+        let before = textItems(r.items)
+        let beforeState = r.state
+        for record in realJSON {
+            guard let event = EngineSessionEvent(record: record) else { continue }
+            let delta = r.feed(event)
+            check(delta.upserts.isEmpty,
+                  "幂等失败：重喂 \(event.type) seq=\(event.seq.map(String.init) ?? "nil") 又产出了 \(delta.upserts.count) 条")
+        }
+        check(textItems(r.items) == before, "幂等失败：重喂之后气泡变了")
+        check(r.state == beforeState, "幂等失败：重喂之后状态变了")
+
+        // ③ 合成的工具链路
+        let t = EngineEventReducer()
+        for record in syntheticJSON {
+            guard let event = EngineSessionEvent(record: record) else {
+                failures.append("合成 record 解不开：\(record)")
+                continue
+            }
+            t.feed(event)
+        }
+        let tt = textItems(t.items)
+        check(tt.count == 1 && tt[0].0 == "her", "合成数据应出 1 条 her 气泡，实际 \(tt)")
+        check(tt.first?.1 == "你好，主人", "text-chunks 批量形态没拼对：\(tt.first?.1 ?? "nil")")
+        let tools = toolItems(t.items)
+        check(tools.count == 1, "应出 1 条工具行，实际 \(tools.count)")
+        check(tools.first?.0 == "done", "工具收尾后应是 done，实际 \(tools.first?.0 ?? "nil")")
+        check(tools.first?.1.contains("pwsh") == true, "工具行里应有工具名 pwsh：\(tools.first?.1 ?? "nil")")
+        check(t.state == .idle, "completed 收尾后应是 idle，实际 \(t.state)")
+
+        // ④ 未知事件要留痕，但不许动界面
+        let u = EngineEventReducer()
+        let unknown: [String: Any] = ["type": "event",
+                                      "event": ["type": "brand-new/thing",
+                                                "seq": 1, "time": 1, "data": [String: Any]()]]
+        if let event = EngineSessionEvent(record: unknown) {
+            let d = u.feed(event)
+            check(d.upserts.isEmpty, "未知事件不该产出气泡")
+            check(u.unknownTypes == ["brand-new/thing"], "未知事件应记进 unknownTypes：\(u.unknownTypes)")
+        }
+
+        return failures
+    }
+
+    /// 启动时跑一遍（只在 DEBUG 里，release 不编译这段）
+    static func report() {
+        let failures = run()
+        if failures.isEmpty {
+            print("[EngineEventReducer] selfCheck 全过：真实 8 条 + 合成 4 条，幂等/过滤/工具/失败态都对")
+        } else {
+            print("[EngineEventReducer] selfCheck 失败 \(failures.count) 项：")
+            for f in failures { print("  · \(f)") }
+        }
+    }
+}
+#endif

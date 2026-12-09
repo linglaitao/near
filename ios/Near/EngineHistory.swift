@@ -7,7 +7,7 @@ import Foundation
 //   历史分页和一套事件解析，那个类会奔着两千行去。历史这一半的生命周期也不一样：
 //   列表是"全量、一条"、历史是"按会话、一页一页"。
 //
-// 协议（实测，不是猜的。隔离实例 3986 上真发过请求）：
+// 协议（实测，不是猜的。隔离实例 3986 / 3984 上真发过请求）：
 //   POST /api/session/page
 //   args: {"request":{"address":{"kind":"session","sessionId":"session-…"},
 //                     "maxMessages": 20, "beforeSeq": <?>}}
@@ -24,6 +24,11 @@ import Foundation
 //   · `cursor` 是**整条日志的末尾 seq**，不是本页末尾，别拿它当分页游标
 //   · 同一条会话被别的进程占着写时读是允许的（写才会回 `session/writer-held`）
 //
+//   **实测（3984，本轮）**：`session/observeEvent` **不回放已落盘的历史** ——
+//   订阅一条有 20 条记录的会话，不发 prompt 时 8 秒内收到 **0 条事件**。
+//   所以历史只能靠这条分页接口，实时只推订阅之后的新事件。两条路天然不重叠，
+//   边界上偶尔重叠的那几条靠 `seq` 去重（reducer 负责）。
+//
 // 消息在历史里的长相（实测抓到的原始帧）：
 //   user/message   {"content":[{"type":"text","text":"回复一个字：好"}],
 //                   "source":{"kind":"user","rpcId":"…"},"role":"user","id":"…"}
@@ -35,10 +40,11 @@ import Foundation
 //                             "isError":false}}
 //   session/title  {"title":"…","messageSeqs":[8],"source":{"kind":"fallback"}}
 //
-// **噪声必须滤掉**：一次对话里 user/message 会来好几条，其中 `source.kind` 是
-// `runtime-context` / `time-context` 的是引擎自己灌进去的上下文（system-reminder、
-// 技能清单、时间戳），不是主人说的话。实测第一条会话 4 条 user/message 里只有
-// 1 条是 `kind:"user"`，其余全是注入。不滤的话界面上全是几千字的系统提示。
+// **噪声必须滤掉**：一次对话里 user/message 会来好几条，`source.kind` 不是
+// `"user"` 的全是引擎自己灌进去的上下文。实测一条会话里出现过四种 kind：
+// `user` / `runtime-context` / `skill-catalog` / `time-context`——
+// 4 条 user/message 里只有 1 条是主人真说的。规则在
+// `EngineEventReducer.userMessage`，**只有它一处**，别在这儿再写一遍。
 @MainActor
 final class EngineHistory {
 
@@ -124,199 +130,35 @@ struct EngineHistoryPage {
     var hasMore = false
     /// 这一页原始 record 条数（诊断用：0 条 = 引擎这会话真没记录）
     var rawCount = 0
+    /// 这一页里 reducer 没认出来的事件类型。非空就说明引擎加了新东西，
+    /// 界面上少了内容 —— 别静默
+    var unknownTypes: [String] = []
 }
 
 // MARK: - 解析
 
 /// 把 `session/page` 的 records 还原成界面上那一串气泡。
 ///
-/// 纯函数、不碰网络，方便单独核对：给它一堆真实抓到的 record，看吐出来什么。
+/// **这里不再有第二套解析**：全部委托给 `EngineEventReducer` ——
+/// 实时流走的是同一个 reducer，两条路必然产出一致的结果。
+/// 这个 enum 只是"把一批 records 变成一页"的适配层。
 enum HistoryParser {
 
     static func parse(records: [[String: Any]]) -> EngineHistoryPage {
         var page = EngineHistoryPage()
-
-        /// (turn, step) → 正在拼的那条她的气泡在数组里的下标
-        var assistantAt: [String: Int] = [:]
-        /// callId → 工具行在数组里的下标
-        var toolAt: [String: Int] = [:]
+        let reducer = EngineEventReducer()
 
         for record in records {
-            guard let event = record["event"] as? [String: Any] else { continue }
-            let seq = intValue(event["seq"])
-            if let seq = seq {
+            guard let event = EngineSessionEvent(record: record) else { continue }
+            if let seq = event.seq {
                 page.oldestSeq = min(page.oldestSeq ?? seq, seq)
             }
-            let type = event["type"] as? String ?? ""
-            let data = event["data"] as? [String: Any] ?? [:]
-
-            switch type {
-            case "user/message":
-                guard let text = userText(data) else { continue }
-                page.items.append(.msg(ChatMessage(role: .me, text: text, origin: .history)))
-
-            case "assistant/attempt":
-                appendAttempt(data, into: &page.items, at: &assistantAt)
-
-            case "assistant/message":
-                appendMessage(data, into: &page.items, at: &assistantAt)
-
-            case "tool/call":
-                let callId = data["callId"] as? String ?? ""
-                guard !callId.isEmpty else { continue }
-                let label = EngineChatService.toolLabel(data["name"] as? String ?? "工具",
-                                                        arguments: data["arguments"] as? String ?? "")
-                if let idx = toolAt[callId] {
-                    page.items[idx] = .tool(ToolLine(id: page.items[idx].id, text: label, style: .running))
-                } else {
-                    let line = ToolLine(text: label, style: .running)
-                    toolAt[callId] = page.items.count
-                    page.items.append(.tool(line))
-                }
-
-            case "tool/result":
-                let msg = data["message"] as? [String: Any] ?? [:]
-                let callId = (msg["toolCallId"] as? String)
-                    ?? ((msg["source"] as? [String: Any])?["callId"] as? String)
-                    ?? ""
-                guard !callId.isEmpty else { continue }
-                let failed = (msg["isError"] as? Bool == true) || (data["error"] != nil)
-                if let idx = toolAt[callId] {
-                    // 认领：同一行从 running 换成 done / failed，位置不动
-                    let existing = page.items[idx].id
-                    let text = labelOf(page.items[idx])
-                    page.items[idx] = .tool(ToolLine(id: existing, text: text,
-                                                     style: failed ? .failed : .done))
-                }
-
-            default:
-                // session/title、turn/*、step/*、request/header、request/context、
-                // agent/inbox/spliced、system/message、permission/*、sandbox/*、
-                // approval/* 都不上气泡 —— 它们要么是引擎内部账本，要么是给模型的
-                // 系统提示。**报错事件（turn/end 里的 reason.error）也不渲染**：
-                // 隔离实例没 key 时每条消息都会带一条 MISSING_CREDENTIAL，
-                // 画出来就是一屏"出错了"，那不是主人说过的话
-                continue
-            }
+            reducer.feed(event)
         }
 
+        page.items = reducer.items
+        page.unknownTypes = reducer.unknownTypes
         return page
-    }
-
-    // MARK: 单个事件的解析
-
-    /// 主人真发的那句话。`source.kind` 不是 `user` 的一律当注入的上下文
-    private static func userText(_ data: [String: Any]) -> String? {
-        let source = data["source"] as? [String: Any]
-        let kind = source?["kind"] as? String
-        // 没有 source 的（老格式）按主人发的算
-        if let kind = kind, kind != "user" { return nil }
-
-        let content = data["content"] as? [[String: Any]] ?? []
-        var parts: [String] = []
-        for part in content {
-            switch part["type"] as? String {
-            case "text":
-                if let t = part["text"] as? String, !t.isEmpty { parts.append(t) }
-            case "image":
-                // 历史里图片只留了个记录，正文读不回来（引擎那边是附件）
-                parts.append("【图片】")
-            default:
-                continue
-            }
-        }
-        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
-    }
-
-    /// `assistant/attempt`：正文和思考都是增量分片，攒到同一条气泡里
-    private static func appendAttempt(_ data: [String: Any],
-                                      into items: inout [ChatItem],
-                                      at map: inout [String: Int]) {
-        let key = stepKey(data)
-        let stream = data["stream"] as? [[String: Any]] ?? []
-
-        var text = ""
-        var thinking = ""
-        for entry in stream {
-            if let chunk = entry["chunk"] as? [String: Any] {
-                switch chunk["type"] as? String {
-                case "text-delta":
-                    text += chunk["text"] as? String ?? ""
-                case "reasoning-delta":
-                    thinking += chunk["text"] as? String ?? ""
-                default:
-                    // finish（含错误收尾）之类：没有正文可拼
-                    continue
-                }
-                continue
-            }
-            // 工具分片在 surface 上是单独事件（tool/call），这里不重复建行
-        }
-
-        if text.isEmpty && thinking.isEmpty {
-            // 这一 attempt 只有 finish/error —— 别建一条空气泡
-            return
-        }
-
-        if let idx = map[key] {
-            guard case .msg(let old) = items[idx] else { return }
-            // 同一 turn/step 重试：只有一个真有内容时用有内容的那次
-            var merged = old
-            if !text.isEmpty { merged.text = text }
-            if !thinking.isEmpty { merged.thinking = thinking }
-            items[idx] = .msg(merged)
-            return
-        }
-
-        let msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
-        map[key] = items.count
-        items.append(.msg(msg))
-    }
-
-    /// `assistant/message`：整条消息一次性给出（老版本 / 兜底路径）
-    private static func appendMessage(_ data: [String: Any],
-                                      into items: inout [ChatItem],
-                                      at map: inout [String: Int]) {
-        let key = stepKey(data)
-        let message = data["message"] as? [String: Any] ?? [:]
-        let content = message["content"] as? [[String: Any]] ?? []
-
-        var text = ""
-        for part in content where (part["type"] as? String) == "text" {
-            text += part["text"] as? String ?? ""
-        }
-        if text.isEmpty { return }
-
-        if let idx = map[key], case .msg(let old) = items[idx] {
-            // 已经由 attempt 拼出来了：优先留更长的那份（同一个 step 的完整文本）
-            if old.text.count >= text.count { return }
-            items[idx] = .msg(ChatMessage(id: old.id, role: .her, text: text,
-                                          thinking: old.thinking, origin: .history))
-            return
-        }
-        let msg = ChatMessage(role: .her, text: text, origin: .history)
-        map[key] = items.count
-        items.append(.msg(msg))
-    }
-
-    // MARK: 小工具
-
-    private static func stepKey(_ data: [String: Any]) -> String {
-        "\(intValue(data["turn"]) ?? -1)-\(intValue(data["step"]) ?? -1)"
-    }
-
-    private static func labelOf(_ item: ChatItem) -> String {
-        if case .tool(let t) = item { return t.text }
-        return "工具"
-    }
-
-    private static func intValue(_ any: Any?) -> Int? {
-        guard let any = any, !(any is Bool) else { return nil }
-        if let n = any as? Int { return n }
-        if let n = any as? NSNumber { return n.intValue }
-        if let s = any as? String { return Int(s) }
-        return nil
     }
 }
 
