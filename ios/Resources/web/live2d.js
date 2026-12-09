@@ -345,6 +345,11 @@
       "ParamAngleX", "ParamAngleY", "ParamAngleZ",
       "ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ",
       "HipAngleX", "HipAngleZ",
+      // 物理真正的输入。必须一起缓存 —— setP 找不到句柄会直接跳过，
+      // 「跟手不动」就卡在这儿。名字是从模型的 physics3.json 里读出来的：
+      // AngleX/Y/Z 驱动头，PositionX/Y/Z 驱动身体和臀部
+      "AngleX", "AngleY", "AngleZ",
+      "PositionX", "PositionY", "PositionZ",
       "ParamEyeBallX", "ParamEyeBallY", "ParamBreath",
       "ParamEyeLOpen", "ParamEyeROpen",
       "ribbonX1", "ribbonX2", "ribbonX3", "ribbonY1", "ribbonY2",
@@ -606,11 +611,24 @@
       setP("HipAngleX", hx);
       setP("HipAngleZ", hz);
 
-      // 大鱼的 physics3.json 里，ParamAngleX/Y/Z 和 HipAngleX 既在 Input 也在 Output：
-      // 物理会把它们当输出重新写一遍，我在这儿设的值等于白设 —— 结果就是
-      // 头一点不动、只有眼球跟手（眼球不在物理输出里）。
-      // 所以把这一批记下来，物理跑完在 beforeModelUpdate 里再写一次：
-      // 头发用的是物理刚算出的值，模型算的是我写的值，两边都齐
+      // 光写 Param* 不够。这类模型（大鱼的 physics3.json 就是）
+      // 把 ParamAngle* / ParamBodyAngle* / HipAngle* 全交给物理当**输出**算，
+      // 我写进去的值物理一跑就盖掉了 —— 表现是：表情能动、点她会抖，
+      // 头和身体一动不动。
+      //
+      // 物理真正的**输入**是 AngleX / AngleY / AngleZ / BodyAngleX ...，
+      // 写这些它才会照着算（写完头发、裙子、身体都会跟着）。模型没有的参数
+      // setP 会自己跳过，所以两边一起写是安全的
+      setP("AngleX", ax);
+      setP("AngleY", ay);
+      setP("AngleZ", az);
+      // 身体和臀部吃的是 PositionX / PositionY / PositionZ（不是 BodyAngle*）。
+      // 直接从模型的 physics3.json 里读出来的对应关系：
+      //   PositionX → ParamBodyAngleX、PositionZ → ParamBodyAngleZ、PositionX → HipAngleX
+      setP("PositionX", bx);
+      setP("PositionY", by);
+      setP("PositionZ", bz);
+
       physEcho = { ax: ax, ay: ay, az: az, bx: bx, by: by, bz: bz, hx: hx, hz: hz };
       setP("ParamEyeBallX", gazeX * 0.95);
       setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
