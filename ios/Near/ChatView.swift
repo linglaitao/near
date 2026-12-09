@@ -1624,29 +1624,57 @@ struct RichText: View {
     let text: String
     var role: ChatMessage.Role = .her
 
-    private var looksLikeTable: Bool {
-        text.contains("|---") || text.contains("| ---") || text.contains("|--|")
+    /// 一块一块切。以前是「整段里只要有一个表格竖线就全按表格排」——
+    /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
+    /// 整屏都是 `|---|` 和 `**星号**`。现在按行切：连续的 | 行归表格，
+    /// 其余归正文，各走各的
+    private var blocks: [(table: Bool, body: String)] {
+        var out: [(Bool, String)] = []
+        var buf: [String] = []
+        var inTable = false
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            let isTable = line.trimmingCharacters(in: .whitespaces).hasPrefix("|")
+            if isTable != inTable {
+                if !buf.isEmpty {
+                    out.append((inTable, buf.joined(separator: "\n")))
+                    buf = []
+                }
+                inTable = isTable
+            }
+            buf.append(line)
+        }
+        if !buf.isEmpty { out.append((inTable, buf.joined(separator: "\n"))) }
+        return out
     }
 
-    private var attributed: AttributedString {
+    private func attributed(_ s: String) -> AttributedString {
         (try? AttributedString(
-            markdown: text,
+            markdown: s,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(text)
+        )) ?? AttributedString(s)
     }
 
     var body: some View {
-        if looksLikeTable {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(text)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                if block.table {
+                    // 表格按等宽排、能横滚。不硬解成格子（那得写一个真正的表格渲染器），
+                    // 但至少对齐、不把正文也拖下水
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(block.body)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(attributed(block.body))
+                        .font(.system(.callout))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(attributed)
-                .font(.system(.callout))
         }
     }
 }
