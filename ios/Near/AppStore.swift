@@ -410,16 +410,12 @@ final class AppStore: ObservableObject {
         setState("incoming")
         pump(.state("incoming"))
 
-        // 走本机引擎就不看云端那把 key 了 —— 引擎自己有钥匙。
-        // 三个条件都要：开关打开、引擎报了地址和令牌、而且它真的在 running。
-        // 少最后一个的话，引擎刚崩、baseUrl 还没被轮询清掉那几秒，
-        // 界面写着「云端」，实际却往引擎发，然后直接「断了」
-        let viaEngine = useLocalEngine
-            && EngineChatService.shared.isAvailable
-            && NearEngine.shared.phase == .running
-        guard viaEngine || ChatService.shared.isConfigured else {
-            // 没 key：老实说，不装成能聊
-            let notice = ChatMessage(role: .her, text: "还没配 Key 呢，主人。把 Info.plist 里的 DSKey 填上我就能真说话了。")
+        // 只走本机引擎。云端那条（ChatService）代码留着但不接 ——
+        // 主人要的是真的 Harness：会话、工具、插件全在本机，不偷偷绕回云端。
+        // 引擎没起来就老实说，别假装能聊
+        guard EngineChatService.shared.isAvailable,
+              NearEngine.shared.phase == .running else {
+            let notice = ChatMessage(role: .her, text: "本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                 items.append(.msg(notice))
             }
@@ -447,9 +443,9 @@ final class AppStore: ObservableObject {
             var thinking = ""
             var lastWordPing = Date.distantPast
             do {
-                let stream = viaEngine
-                    ? EngineChatService.shared.stream(text: text, history: history, appSession: sessionId)
-                    : ChatService.shared.stream(history: history)
+                let stream = EngineChatService.shared.stream(text: text,
+                                                             history: history,
+                                                             appSession: sessionId)
                 for try await piece in stream {
                     if Task.isCancelled { break }
                     switch piece {
@@ -470,7 +466,11 @@ final class AppStore: ObservableObject {
                     }
                 }
             } catch {
-                let msg = (error as? ChatService.ChatError)?.errorDescription ?? error.localizedDescription
+                // 现在只走引擎，错误也只会是引擎那边的。云端那个 ChatError
+                // 留着当兜底，但正常情况下轮不到
+                let msg = (error as? EngineChatService.EngineChatError)?.errorDescription
+                    ?? (error as? ChatService.ChatError)?.errorDescription
+                    ?? error.localizedDescription
                 placeholder.text = collected.isEmpty ? "断了：\(msg)" : collected
                 replace(placeholder)
                 finish(busy: false, state: "fail")
