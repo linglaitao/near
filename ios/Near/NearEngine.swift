@@ -93,6 +93,18 @@ final class NearEngine: ObservableObject {
     private var guestRoot: URL { guestDir.appendingPathComponent("root", isDirectory: true) }
     private var dshHome: URL { guestRoot.appendingPathComponent(".dsh", isDirectory: true) }
     private var workspace: URL { guestRoot.appendingPathComponent("workspace", isDirectory: true) }
+
+    /// **会话的工作目录必须是这个**，不是 iOS 的 Documents。
+    ///
+    /// 引擎里的虚拟 shell 有一份「授权工作区」白名单，构造的时候就把
+    /// `guest/root/workspace` 写进去了；App 这边却把 `session/create` 的 cwd
+    /// 传成 Documents —— 两个路径不在同一个空间，于是不管换成哪个目录，
+    /// bash 都回 `EACCES: 工作目录不在授权工作区内`。
+    /// 文件读写之所以不受影响，是因为它们走的是另一条 fs 链路。
+    ///
+    /// 用 realpath 后的路径（`/private/var/…`）：引擎那边比较前也会 realpath，
+    /// 不归一化就会误判
+    var workspacePath: String { real(workspace).path }
     /// 宿主除了 .dsh 和 workspace，还硬性要求 $HOME/.agents 存在（host_core.cpp 的
     /// `expected_agents = user_home + "/.agents"`，四条 layout 路径都得真实存在且不是符号链接）。
     /// 以前放在 support/agents，等于这一条也没满足

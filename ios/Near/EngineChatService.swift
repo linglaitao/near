@@ -613,7 +613,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     }
                     setConnection(.connecting)
                     try await handshake(t)
-                    let cwd = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+                    // 工作目录用**引擎自己的 workspace**，不是 iOS 的 Documents。
+                    // 虚拟 shell 的白名单里只有 guest/root/workspace；传 Documents
+                    // 进去就是那句「工作目录不在授权工作区内」，换哪个目录都一样
+                    let cwd = NearEngine.shared.workspacePath
                     let sid = try await ensureSession(t, cwd: cwd, appSession: appSession)
 
                     // 接管 socket：重连泵可能正占着它，先停掉再开
