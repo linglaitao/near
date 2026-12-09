@@ -25,6 +25,7 @@ struct EnginePage: View {
             detailCard
             connectionCard
             chunkCountCard
+            selfCheckCard
             unknownEventCard
         }
         .padding(.horizontal, 16)
@@ -467,5 +468,52 @@ struct EnginePage: View {
             return "引擎一个 reasoning-delta 都没发（正文 \(t) 片）。思考不显示是引擎侧的事，不是前端把它丢了。"
         }
         return "引擎发了 \(r) 片 reasoning-delta。要是界面上还是看不到，那就是 reducer 那边没接住。"
+    }
+
+    /// 启动自检的结果。
+    ///
+    /// 为什么要在 Release 里也摆出来：改 reducer 的人（我）手里没有编译器，
+    /// 一轮云端构建四十几分钟。以前改完只能靠猜，错了就是主人装上、试、
+    /// 截图、回来骂一轮。现在装上第一条消息都不用发，看这张卡就知道
+    /// 气泡剥离 / 幂等 / 工具链路 / 半行缓冲 / **reasoning part** 这几条断言过不过。
+    private var selfCheckCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("启动自检")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.dim)
+                Spacer()
+                if store.selfCheckFailures.isEmpty {
+                    Label("全过", systemImage: "checkmark.circle.fill")
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(Palette.green)
+                } else {
+                    Label("\(store.selfCheckFailures.count) 项红",
+                          systemImage: "exclamationmark.circle.fill")
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(Palette.warn)
+                }
+            }
+
+            if store.selfCheckFailures.isEmpty {
+                Text("气泡剥离 / 幂等 / 工具链路 / 未知事件 / 半行缓冲 / 重发去重 / reasoning part —— 七组断言全过")
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.hintGray)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(Array(store.selfCheckFailures.enumerated()), id: \.offset) { _, item in
+                    Text("· " + item)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Palette.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
+        )
     }
 }

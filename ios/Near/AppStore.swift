@@ -446,6 +446,11 @@ final class AppStore: ObservableObject {
 
     /// 引擎各类型分片到过几次。诊断「思考为什么不发」用（见 `EngineChatService.chunkCounts`）
     @Published var chunkCounts: [String: Int] = [:]
+
+    /// 启动自检的失败项。**空数组 = 全过**。
+    /// Release 也会跑（数据在 `Resources/fixtures`，打进包里了），
+    /// 结果显示在「设置 → 引擎」，装上就能知道这版改对没改对
+    @Published var selfCheckFailures: [String] = []
     /// 引擎在等一次提问的回答（`ask_user_question`）。不回它，引擎就永久卡着。
     /// **纯展示容器**：这里只镜像 `EngineChatService` 上的那一条，不参与 `items` / `busy`
     @Published var userQuestion: EngineChatService.UserQuestion? = nil
@@ -492,6 +497,10 @@ final class AppStore: ObservableObject {
         // 数据在 Resources/fixtures/session-page-records.*.json
         EngineEventReducerSelfCheck.report()
         #endif
+        // **Release 也跑**，结果摆到「设置 → 引擎」页。
+        // 以前只在 DEBUG 跑，而主人装的是 Release 包 —— 自检等于没写，
+        // 「改没改对」只能靠他自己在手机上试
+        selfCheckFailures = EngineEventReducerSelfCheck.run()
     }
 
     /// 盯住引擎那几样"真值"，一变就刷新 App 上的显示。

@@ -767,7 +767,9 @@ enum EngineJSON {
 //                                        共 20 条、`hasMore:false`），按 seq 挑了 8 条
 //   session-page-records.synthetic.json  **合成**的，明确标了不是实测
 //                                        （没 API key → 引擎不会真调工具、也没有审批）
-#if DEBUG
+// 以前整段包在 `#if DEBUG` 里 —— 结果 Release 包（也就是主人手机上的那个）
+// 一个字都不编，自检等于没写。现在 release 也编，启动跑一遍，
+// 结果摆到「设置 → 引擎」页，主人装上就能看见哪条红了，不用等我翻日志
 enum EngineEventReducerSelfCheck {
 
     /// 从 bundle 里读 fixture。读不到就是 nil —— 那种情况**报失败**，
@@ -931,6 +933,40 @@ enum EngineEventReducerSelfCheck {
         }
         check(again.count == 1, "全量重发两次，事件应只出 1 条，实际 \(again.count)")
 
+        // ⑦ **推理内容走的是 content 里的独立 part，不是 chunk 里的 reasoning-delta**
+        //
+        // 实测（06:49 那一屏「没认出来的事件」）引擎发的是：
+        //   {"type":"reasoning","text":"Still denied. So bash is blocked…"}
+        // 挂在 `assistant/message` 的 `message.content` 数组里。
+        // 以前的 switch 只有 text / tool-call，reasoning 掉进 default 被扔掉 ——
+        // 这就是「设了高思考深度却一个字都没有、而同一条消息在云端 API 那边显示正常」的全部原因。
+        // 这条自检盯着它，谁再把 case 删了会立刻红。
+        let th = EngineEventReducer()
+        let withReasoning: [String: Any] = ["event": [
+            "type": "assistant/message", "seq": 950, "time": 950.0,
+            "data": [
+                "turn": 1, "step": 1,
+                "message": ["content": [
+                    ["type": "reasoning", "text": "先看 22 开没开"],
+                    ["type": "text", "text": "好"]
+                ]]
+            ]
+        ]]
+        if let event = EngineSessionEvent(record: withReasoning) {
+            th.feed(event)
+            let her = th.items.compactMap { item -> ChatMessage? in
+                guard case .msg(let m) = item, m.role == .her else { return nil }
+                return m
+            }
+            check(her.count == 1, "带 reasoning 的 assistant/message 应出 1 条 her 气泡，实际 \(her.count)")
+            check(her.first?.thinking == "先看 22 开没开",
+                  "reasoning part 没进 thinking（「想过 N 字」永远不出现就是这儿）：实际 \(her.first?.thinking ?? "nil")")
+            check(her.first?.text == "好",
+                  "正文应只包含 text part：实际 \(her.first?.text ?? "nil")")
+        } else {
+            failures.append("reasoning 用的那条 record 解不开")
+        }
+
         return failures
     }
 
@@ -945,4 +981,3 @@ enum EngineEventReducerSelfCheck {
         }
     }
 }
-#endif
