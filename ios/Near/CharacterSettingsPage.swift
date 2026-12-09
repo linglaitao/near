@@ -8,6 +8,8 @@ struct CharacterSettingsPage: View {
     var toast: (String) -> Void
 
     @StateObject private var bridge = Live2DBridge()
+    /// 推配置的请求序号，用来压掉拖动滑杆时那一串高频推送
+    @State private var pushToken: Int = 0
 
     // 预览尺寸：圆圈是方的，全身是竖的
     private var isFacePreview: Bool { !store.role.fullBody }
@@ -75,7 +77,7 @@ struct CharacterSettingsPage: View {
                             .foregroundStyle(Palette.ink)
                         Spacer()
                         NearSegment(
-                            options: ["圆圈", "全身", "记住上次"],
+                            options: ["圆圈", "全身"],
                             pick: Binding(
                                 get: { store.role.fullBody ? 1 : 0 },
                                 set: { store.setFullBody($0 == 1) }
@@ -183,6 +185,17 @@ struct CharacterSettingsPage: View {
             }
         }
         .onChange(of: store.role) { _ in
+            pushRoleSoon()
+        }
+    }
+
+    /// 拖滑杆的时候 role 每帧都变，每帧推一次等于一秒六十次跨进程 evaluateJavaScript。
+    /// 攒 120 毫秒推一次，只推最后那一下，松手之后的值一定推得到
+    private func pushRoleSoon() {
+        pushToken &+= 1
+        let mine = pushToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            guard mine == pushToken else { return }
             store.pushRoleConfig()
         }
     }
@@ -379,8 +392,8 @@ struct CharacterSettingsPage: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(.caption))
-                .foregroundStyle(Palette.dim)
                 .tracking(0.6)
+                .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
 
             content()

@@ -255,8 +255,8 @@ struct SettingsView: View {
             if let title = g.title {
                 Text(title)
                     .font(.system(.caption))
-                    .foregroundStyle(Palette.dim)
                     .tracking(0.6)
+                    .foregroundStyle(Palette.dim)
                     .padding(.horizontal, 6)
             }
 

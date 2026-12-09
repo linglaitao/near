@@ -91,9 +91,19 @@ struct Live2DView: UIViewRepresentable {
         applyCorner()
         // SwiftUI 的 clipShape 只裁绘制结果，管不到 WKWebView 自己那一层。
         // 刚进 updateUIView 时 bounds 往往还是 0，那时设 cornerRadius 等于没设，
-        // 圆形底下就会露出一块方角。布局落定前后各补几次
-        for d in [0.03, 0.12, 0.35, 0.8] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyCorner)
+        // 圆形底下就会露出一块方角。布局落定前后各补几次。
+        //
+        // 但 updateUIView 会被高频调用（流式输出、滚动、键盘都会让 body 重算），
+        // 每次都排四个 asyncAfter，一秒能往主队列塞两百多个闭包，每个还要重建一次
+        // CAShapeLayer。上一批没跑完就别再排了，够用
+        if !c.cornerFixing {
+            c.cornerFixing = true
+            for d in [0.03, 0.12, 0.35, 0.8] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: applyCorner)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak c] in
+                c?.cornerFixing = false
+            }
         }
 
         // 尺寸变了就喊网页重新取景。连点形态键时动画一帧一个尺寸，
@@ -150,6 +160,8 @@ struct Live2DView: UIViewRepresentable {
         var lastSettings: CharacterSettings?
         var lastFaceMode: Bool?
         var lastBounds: CGSize = .zero
+        /// 补圆角那一串 asyncAfter 正在排队，别在它跑完前再排一批
+        var cornerFixing = false
         var isReady = false
         var pending: [String] = []
 

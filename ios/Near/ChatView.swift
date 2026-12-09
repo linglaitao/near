@@ -729,8 +729,8 @@ struct ChatView: View {
 
             Text("探索未至之境")
                 .font(.system(.largeTitle, weight: .bold))
-                .foregroundStyle(Palette.iconDeep)
                 .tracking(0.6)
+                .foregroundStyle(Palette.iconDeep)
 
             HStack(spacing: 10) {
                 pill(icon: "folder", text: store.currentWorkspace) {
@@ -1445,8 +1445,8 @@ struct ChatView: View {
                                     .foregroundStyle(Palette.ink)
                                 Text(mode.desc)
                                     .font(.system(.subheadline))
-                                    .foregroundStyle(Palette.inkMuted)
                                     .lineSpacing(3)
+                                    .foregroundStyle(Palette.inkMuted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)

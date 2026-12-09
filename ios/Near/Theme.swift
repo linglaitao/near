@@ -445,8 +445,8 @@ struct NamePill: View {
         VStack(spacing: 1.5) {
             Text(title)
                 .font(.system(.footnote, weight: .semibold))
-                .foregroundStyle(Color(hex: 0x2E343C))
                 .tracking(0.4)
+                .foregroundStyle(Color(hex: 0x2E343C))
 
             if !status.isEmpty {
                 HStack(spacing: 5) {

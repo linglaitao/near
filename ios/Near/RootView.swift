@@ -28,7 +28,9 @@ struct RootView: View {
         .onChange(of: tab) { newValue in
             guard newValue == .her else { return }
             store.toggleFaceMode()
-            tab = .chat
+            // 在同一轮里改 tab 本身，SwiftUI 会报 "Modifying state during view update"，
+            // 那次更新还可能被整个丢掉。挪到下一轮再弹回去
+            DispatchQueue.main.async { tab = .chat }
         }
         // 前后台要记着：只有真在后台才发通知，人在看着屏幕就别吵
         .onChange(of: phase) { p in

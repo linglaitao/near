@@ -163,7 +163,7 @@ final class AppStore: ObservableObject {
 
     // MARK: 角色
     @Published var role: CharacterSettings = .default {
-        didSet { persistRole() }
+        didSet { schedulePersistRole() }
     }
     @Published var characterReady: Bool = false
     @Published var characterError: String? = nil
@@ -616,9 +616,23 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 防抖用：挂着的那次落盘
+    private var persistRoleWork: DispatchWorkItem?
+
     private func persistRole() {
         guard let data = try? JSONEncoder().encode(role) else { return }
         UserDefaults.standard.set(data, forKey: roleKey)
+    }
+
+    /// 拖动滑杆时 role 每帧都变。原来 didSet 里直接落盘，等于一秒六十次 JSON 编码
+    /// 加六十次 UserDefaults 写，手指跟着发涩。攒 300 毫秒再写一次，最后一帧的值不会丢
+    private func schedulePersistRole() {
+        persistRoleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.persistRole()
+        }
+        persistRoleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     // MARK: - 设置值（摆设页）
