@@ -3,6 +3,10 @@ import SwiftUI
 struct SettingsView: View {
 
     @ObservedObject var store: AppStore
+    /// 引擎设置的镜像。这一层只读引擎，不存任何副本 ——
+    /// 界面上凡是跟引擎有关的行，值都从这儿取
+    @ObservedObject private var engineSettings = EngineSettings.shared
+    @ObservedObject private var engine = NearEngine.shared
     var entry: String
     var close: () -> Void
 
@@ -41,6 +45,19 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
             Button("好") {
                 let v = editText.trimmingCharacters(in: .whitespacesAndNewlines)
+                // 权限默认档位：这是引擎的字段，改完立刻发回去
+                if editingRow?.label == "改档位" {
+                    Task { @MainActor in
+                        let error = await engineSettings.update(ns: "permission",
+                                                               patch: ["defaultPreset": v])
+                        if let error = error {
+                            showToast(error)
+                        } else {
+                            showToast("默认档位写成 \(v) 了")
+                        }
+                    }
+                    return
+                }
                 if editingRow?.label == "更换 Key" {
                     Keychain.shared.set(v, for: "near.apikey")
                     showToast(v.isEmpty ? "Key 清空了" : "Key 存进钥匙串了，下一条就生效")
@@ -150,6 +167,19 @@ struct SettingsView: View {
                     EnginePage(store: store, push: push, toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "model" {
+                // 模型这一页整页由引擎驱动：清单来自 llm-deepseek.value.models，
+                // 切换写 agent-default-model
+                ScrollView(.vertical, showsIndicators: false) {
+                    EngineModelPage(toast: showToast, push: push)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
+            } else if current == "engineconfig" {
+                // 22 个配置域照 schema 自动渲染
+                ScrollView(.vertical, showsIndicators: false) {
+                    EngineSettingsPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))
@@ -158,6 +188,10 @@ struct SettingsView: View {
             }
         }
         .frame(maxHeight: .infinity)
+        .task {
+            // 进设置就顺手把引擎那边的值读一遍（拉过就不再拉，页面里还有「重读」）
+            if engineSettings.namespaces.isEmpty { await engineSettings.refresh() }
+        }
     }
 
     private func pageBody(_ page: SettingPage) -> some View {
@@ -351,7 +385,7 @@ struct SettingsView: View {
                 if let go = go { push(go) } else { showToast("\(r.label)还没接上") }
             } label: {
                 rowShell(r) {
-                    Text(r.value)
+                    Text(rowValue(r))
                         .font(.system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
@@ -392,15 +426,22 @@ struct SettingsView: View {
 
         case .readonly(let value):
             rowShell(r) {
-                Text(liveValue(r) ?? store.texts[r.label] ?? value)
+                Text(liveValue(r) ?? (store.texts[r.label] ?? (value.isEmpty ? "—" : value)))
                     .font(.system(.subheadline))
                     .foregroundStyle(Palette.dim)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .multilineTextAlignment(.trailing)
             }
 
         case .action(let cta, let go):
             Button {
+                // 权限默认档位：引擎侧就是 permission.defaultPreset 一个自由字符串
+                if r.label == "改档位" {
+                    editingRow = r
+                    editText = engineSettings.string("permission", "defaultPreset") ?? ""
+                    showEditor = true
+                    return
+                }
                 if r.label == "更换 Key" {
                     editingRow = r
                     editText = ChatService.shared.apiKey
@@ -457,13 +498,120 @@ struct SettingsView: View {
         }
     }
 
-    /// 有些行该显示真实值，不能拿常量糊过去
+    /// 有些行该显示真实值，不能拿常量糊过去。
+    ///
+    /// 引擎相关的行 → 一律从 `EngineSettings` 读（它是引擎那边的镜像，本地不留副本）；
+    /// App 自己的 → 读本地。**没有第三种来源**，也不许在这里编值
     private func liveValue(_ r: SettingRow) -> String? {
+        if let value = engineValue(r.label) { return value }
         switch r.label {
-        case "Base URL": return ChatService.shared.baseURL
-        case "API Key": return ChatService.shared.maskedKey
         case "版本": return "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+        case "Key 环境变量": return engineSettings.string("llm-deepseek", "apiKeyEnv")
         default: return nil
+        }
+    }
+
+    /// 行上显示什么：真值 → 常量 → 破折号
+    private func rowValue(_ r: SettingRow) -> String {
+        if let live = liveValue(r) { return live }
+        if !r.value.isEmpty { return r.value }
+        return "—"
+    }
+
+    /// 引擎里那个字段现在是什么。名字对不上就返回 nil，让别人去兜底
+    private func engineValue(_ label: String) -> String? {
+        let s = engineSettings
+        let noEngine = s.namespaces.isEmpty
+
+        switch label {
+        case "模型":
+            if let entry = s.currentModelEntry { return entry.name }
+            if let id = s.currentModelId { return id }
+            return noEngine ? "引擎没跑 · 读不到" : "引擎没给模型"
+
+        case "权限", "档位", "当前值":
+            let preset = s.string("permission", "defaultPreset")
+            if let preset = preset, !preset.isEmpty { return preset }
+            return noEngine ? "引擎没跑 · 读不到" : "没设置（引擎用默认）"
+
+        case "记忆":
+            return "引擎没有这一域"
+
+        case "插件", "MCP 服务":
+            let servers = s.namespace("mcp-manager")?.value["servers"] as? [String: Any]
+            let count = servers?.count ?? 0
+            if noEngine && label == "MCP 服务" { return "读不到" }
+            return count == 0 ? "0 个 MCP 服务" : "\(count) 个 MCP 服务"
+
+        case "联网搜索":
+            let set = s.namespace("web-search-deepseek")?.secretState("apiKey")
+            let model = s.string("web-search-deepseek", "model") ?? ""
+            var text = (set == true) ? "Key 已配" : "Key 没配"
+            if !model.isEmpty { text += " · " + model }
+            return text
+
+        case "引擎设置":
+            return noEngine ? "没读到" : "\(s.namespaces.count) 个配置域"
+
+        case "引擎进程":
+            return engine.phase.label
+
+        case "DeepSeek 官方":
+            let count = s.modelCatalog.count
+            return count == 0 ? "清单还没读到" : "\(count) 个模型"
+
+        case "第三方服务商":
+            let providers = s.namespace("llm-pi-ai")?.value["providers"] as? [String: Any]
+            return "\(providers?.count ?? 0) 个（只读）"
+
+        case "添加渠道":
+            return "引擎不支持 · 去网页端"
+
+        case "Base URL":
+            let base = s.string("llm-deepseek", "baseURL") ?? ""
+            return base.isEmpty ? "默认（引擎自己填）" : base
+
+        case "API Key":
+            // 引擎那侧只有「Key 从哪个环境变量来」，Key 本体在钥匙串里
+            let env = s.string("llm-deepseek", "apiKeyEnv")
+            let masked = ChatService.shared.maskedKey
+            if let env = env, !env.isEmpty {
+                return masked + "（引擎读 $" + env + "）"
+            }
+            return masked
+
+        case "测试连接":
+            return "引擎不支持"
+
+        case "搜索模型":
+            return s.string("web-search-deepseek", "model") ?? "—"
+
+        case "服务地址":
+            let base = s.string("web-search-deepseek", "baseURL") ?? ""
+            return base.isEmpty ? "默认" : base
+
+        case "接口版本":
+            return s.string("web-search-deepseek", "apiVersion") ?? "—"
+
+        case "Key 状态":
+            guard let set = s.namespace("web-search-deepseek")?.secretState("apiKey") else {
+                return noEngine ? "读不到" : "引擎没给这个字段"
+            }
+            return set ? "已设置（值读不回来）" : "未设置"
+
+        case "每次最多 token":
+            return SettingsJSON.number(s.namespace("web-search-deepseek")?.value["maxTokens"])
+                .map { SettingsJSON.shortNumber($0) } ?? "—"
+
+        case "最多用几次":
+            return SettingsJSON.number(s.namespace("web-search-deepseek")?.value["maxUses"])
+                .map { SettingsJSON.shortNumber($0) } ?? "—"
+
+        case "引擎语言":
+            return s.string("locale", "preference") ?? "未设置"
+
+        default:
+            return nil
         }
     }
 

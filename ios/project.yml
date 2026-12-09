@@ -24,6 +24,11 @@ targets:
       - path: Resources/web
         type: folder
         buildPhase: resources
+      # 真实 settings/describe 的回包，用来给 schema 解析器做回归自检
+      # （DEBUG 下「引擎设置 → 解析自检」读它）
+      - path: Resources/fixtures
+        type: folder
+        buildPhase: resources
       - path: Resources/engine-runtime.zip
         buildPhase: resources
     dependencies:
