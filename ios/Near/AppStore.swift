@@ -70,6 +70,11 @@ final class AppStore: ObservableObject {
     /// **宁可晚半秒出现，也不许一个内容两条**
     private var optimistic: [String: UUID] = [:]
 
+    /// 还没刷进 `items` 的事件。见 `ingest(_:)` —— 攒 80ms 一起收口，
+    /// 不然每个分片都全屏重绘一次，主线程会饱和
+    private var pendingEvents: [EngineSessionEvent] = []
+    private var flushScheduled = false
+
     // MARK: 会话
     /// **引擎的** sessionId（形如 `session-…`）。
     ///
@@ -657,7 +662,50 @@ final class AppStore: ObservableObject {
     ///
     /// 除了「历史整片替换」和「乐观更新」这两处，`items` 不许有别的写入口
     private func ingest(_ event: EngineSessionEvent) {
-        applyEngineDelta(reducer.feed(event))
+        // **攒一小会儿再刷**，不要来一个分片就改一次 `items`。
+        //
+        // 引擎吐正文是一秒几十片，每片都写一次 `@Published items` 的话，
+        // SwiftUI 会跟着重绘几十次；而气泡里的 `RichText` 每次求值都要把整段
+        // markdown 重新切块 + 重新解析一遍 —— 一条长回复就是几百轮，
+        // 主线程直接饱和，表现就是「后端有消息、前端点什么都没反应」。
+        //
+        // 80ms 是折中：视觉上还是流式的，一帧内最多刷一次
+        pendingEvents.append(event)
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self else { return }
+            self.flushScheduled = false
+            let batch = self.pendingEvents
+            self.pendingEvents.removeAll(keepingCapacity: true)
+            guard !batch.isEmpty else { return }
+            self.applyEngineBatch(batch)
+        }
+    }
+
+    /// 一批事件一次性收口：**只在最后写一次 `items`**
+    private func applyEngineBatch(_ batch: [EngineSessionEvent]) {
+        var collected: [ChatItem] = []
+        var state = runState
+        var elapsedMs: Double?
+
+        for event in batch {
+            let delta = reducer.feed(event)
+            if !delta.upserts.isEmpty { collected.append(contentsOf: delta.upserts) }
+            state = delta.state
+            if let ms = delta.elapsedMs { elapsedMs = ms }
+        }
+
+        if !collected.isEmpty {
+            var next = items
+            for item in collected { Self.upsert(item, into: &next, optimistic: &optimistic) }
+            if next.count != items.count || !collected.isEmpty {
+                items = next          // 一次赋值 = 一次通知
+            }
+        }
+        applyRunState(state, elapsedMs: elapsedMs)
+        let empty = items.isEmpty
+        if isEmptySession != empty { isEmptySession = empty }
     }
 
     private func applyEngineDelta(_ delta: EngineReduceDelta) {
@@ -665,6 +713,23 @@ final class AppStore: ObservableObject {
         applyRunState(delta.state, elapsedMs: delta.elapsedMs)
         let empty = items.isEmpty
         if isEmptySession != empty { isEmptySession = empty }
+    }
+
+    /// 批量版：在本地副本上改，不碰 `@Published`
+    private static func upsert(_ item: ChatItem,
+                                into list: inout [ChatItem],
+                                optimistic: inout [String: UUID]) {
+        if case .msg(let m) = item, m.role == .me {
+            if let pid = optimistic.removeValue(forKey: m.text),
+               let i = list.firstIndex(where: { $0.id == pid }) {
+                list.remove(at: i)
+            }
+        }
+        if let i = list.firstIndex(where: { $0.id == item.id }) {
+            list[i] = item
+        } else {
+            list.append(item)
+        }
     }
 
     /// 按 id 就地替换，没有就追加。
