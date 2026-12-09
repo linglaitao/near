@@ -13,6 +13,9 @@ window.CHARACTERS = {
     model: "./models/big/model.model3.json",
     scale: 0.92,
     offsetY: 0,
+    // 大鱼的瞳孔是靠「体型」表情挂上去的。不播这个，眼睛就是两个白圈
+    // （实测：默认状态眼白在、瞳孔贴图是空的；播了「默认体型」才对）
+    defaultExpr: "默认体型",
     faceZoom: 1.7,
     faceOrigin: "50% 12%",
     motions: ["Idle", "TapBody"],

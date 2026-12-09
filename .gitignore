@@ -5,3 +5,9 @@ node_modules/
 ios/Near.xcodeproj/
 ios/build/
 *.bak
+
+runs/
+web/_srv.log
+web/_srv.err
+tools/__task.txt
+

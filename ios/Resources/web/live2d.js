@@ -78,7 +78,7 @@
   }
 
   /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
-  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true, nativeGaze: false };
+  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true, nativeGaze: false, recycleParams: false };
   var faceMode = false;
   // 圆脸取景：设置页那两根滑杆推过来的，没推过就用角色表里的默认值
   var faceOverride = { center: null, zoom: null };
@@ -129,6 +129,28 @@
     neutral: []
   };
 
+  /* 情绪的第二层：程序叠的标准参数。
+     表情文件在小尺寸下只改一小块（爱心眼、眼泪基本看不出来），
+     所以每个情绪再往标准参数上叠一层 —— 脸红、眯眼、歪头、嘴角。
+     这一层和文件表情是**叠**的关系，不是替换：
+       脸红 / 嘴角走「取大」，文件写得比我们狠就听文件的；
+       眯眼走「乘」，跟眨眼一起算，不会互相盖掉。 */
+  var EMO = {
+    happy:     { cheek: 0.38, squint: 0.34, tilt:  3.2, mouth:  0.70, brow:  0.30 },
+    shy:       { cheek: 0.92, squint: 0.18, tilt: -6.0, mouth:  0.15, brow:  0.10 },
+    annoyed:   { cheek: 0.12, squint: 0.46, tilt:  4.8, mouth: -0.62, brow: -0.55 },
+    love:      { cheek: 0.88, squint: 0.24, tilt:  4.0, mouth:  0.52, brow:  0.22 },
+    sad:       { cheek: 0.16, squint: 0.52, tilt: -4.2, mouth: -0.78, brow: -0.70 },
+    sleepy:    { cheek: 0.08, squint: 0.88, tilt: -8.0, mouth:  0.08, brow: -0.15 },
+    thinking:  { cheek: 0.06, squint: 0.22, tilt:  6.8, mouth: -0.18, brow:  0.34 },
+    writing:   { cheek: 0.06, squint: 0.30, tilt: -3.0, mouth: -0.05, brow:  0.24 },
+    surprised: { cheek: 0.20, squint: 0.04, tilt:  0.0, mouth:  0.58, brow:  0.78 },
+    neutral:   { cheek: 0,    squint: 0,    tilt:  0,   mouth:  0,    brow:  0 }
+  };
+  var EMO_ZERO = EMO.neutral;
+  var emoTo = { cheek: 0, squint: 0, tilt: 0, mouth: 0, brow: 0 };
+  var emoNow = { cheek: 0, squint: 0, tilt: 0, mouth: 0, brow: 0 };
+
   var app, model, core, exprs = [], motions = [], idleGroup = "idle";
   var hiddenParts = [];
   var lastHideAt = 0;
@@ -143,10 +165,25 @@
     }
   }
 
+  // 画布尺寸一律问 #stage，不要直接用 window.innerWidth。
+  // App 里 #stage 是 inset:0，两者相等，行为不变；
+  // 但调试台（live2d-lab.html）把右边让出 380px 给面板，
+  // 这时还按 window 算就会把模型画到面板底下，看着像「取景偏了」。
+  function stageW() {
+    var el = stageEl;
+    var w = el ? el.clientWidth : 0;
+    return Math.max(1, w || window.innerWidth || 1);
+  }
+  function stageH() {
+    var el = stageEl;
+    var h = el ? el.clientHeight : 0;
+    return Math.max(1, h || window.innerHeight || 1);
+  }
+
   function makeApp() {
     app = new PIXI.Application({
-      width: Math.max(1, window.innerWidth),
-      height: Math.max(1, window.innerHeight),
+      width: stageW(),
+      height: stageH(),
       antialias: true,
       backgroundAlpha: 0,
       resolution: Math.min(window.devicePixelRatio || 1, 3),
@@ -160,8 +197,8 @@
   /* ---------- 取景 ---------- */
   function fit() {
     if (!model || !app) return;
-    var w = Math.max(1, window.innerWidth);
-    var h = Math.max(1, window.innerHeight);
+    var w = stageW();
+    var h = stageH();
     // 连点形态键的时候，SwiftUI 还在弹簧动画里挪尺寸，中间会读到高度接近 0 的一帧。
     // 那种帧算出来的比例几乎是零，模型就缩成一个点了 —— 直接躲开，等尺寸定下来再算。
     if (w < 40 || h < 40) return;
@@ -270,6 +307,7 @@
 
     // 参数名换句柄：每帧二十多次字符串查找太亏
     cacheHandles();
+    collectParams();
 
     fit();
     var n = 0;
@@ -292,6 +330,17 @@
     }
 
     startLoop();
+    // 动作播完就收尾巴（技能第 12 条）。
+    // 引擎的 onFinish 只在动作带声音时才调，得听 motionManager 的 motionFinish
+    try {
+      var mm0 = model.internalModel.motionManager;
+      if (mm0 && typeof mm0.on === "function") {
+        mm0.on("motionFinish", function () { startRecycle(); });
+      }
+    } catch (e) { hookErr("motion-finish", e); }
+    // 有默认表情先挂上。大鱼的眼睛和体型都是靠表情挂载的，
+    // 少这一步就是两个白圈瞪着你
+    if (ch.defaultExpr) { try { setExpr(ch.defaultExpr); } catch (e) {} }
     setState("idle");
     try { model.motion(idleGroup); } catch (e) {}
 
@@ -330,14 +379,51 @@
   }
 
   function setEmotion(tag) {
-    if (!tag) { setExpr(null); return true; }
+    if (!tag) { emoTo = EMO_ZERO; setExpr(null); return true; }
     var list = EMOTION[tag];
-    if (!list) return setExpr(tag);          // 直接传表情名也认
+    if (!list) { emoTo = EMO_ZERO; return setExpr(tag); }   // 直接传表情名也认
+    // 表情文件能找到就播，找不到也照样叠第二层 ——
+    // 以前找不到就整个返回 false，结果这个情绪什么都不发生
+    emoTo = EMO[tag] || EMO_ZERO;
     if (!list.length) { setExpr(null); return true; }
     for (var i = 0; i < list.length; i++) {
       if (hasExpr(list[i])) return setExpr(list[i]);
     }
-    return false;
+    setExpr(null);
+    return true;
+  }
+
+  // 读当前帧的这个参数（表情、眨眼都已经写过了，物理还没跑）
+  function getP(name) {
+    var h = HANDLES[name];
+    if (h === null || h === undefined) return null;
+    try {
+      var v = core.getParameterValueById(name);
+      return (typeof v === "number" && isFinite(v)) ? v : null;
+    } catch (e) { return null; }
+  }
+  // 叠加而不是覆盖：文件表情写得比我们狠，就听文件的
+  function blendMax(name, want) {
+    if (!want) return;
+    var cur = getP(name);
+    setP(name, cur === null ? want : Math.max(cur, want));
+  }
+  function blendMin(name, want) {
+    if (want >= 1) return;
+    var cur = getP(name);
+    setP(name, cur === null ? want : Math.min(cur, want));
+  }
+  // 脸红：把模型里所有 ParamCheek* 一起推上去。
+  // 这些是 0/1 开关型的红晕块，给满会变成两块死红，
+  // 乘 0.85 让最强的情绪也不会红得像关公
+  function blendCheek(amount) {
+    if (!amount || !CHEEK_IDS.length) return;
+    var v = amount * 0.85;
+    for (var i = 0; i < CHEEK_IDS.length; i++) {
+      var nm = CHEEK_IDS[i];
+      var cur = getP(nm);
+      setP(nm, cur === null ? v : Math.max(cur, v));
+    }
   }
 
   /* ---------- 参数 ---------- */
@@ -345,9 +431,11 @@
   // 按名字查一遍表；60fps 下就是一千多次字符串查找，模型里没有的参数还走异常路径。
   // 加载完一次性换成句柄，缺的置 null 后面直接跳过
   var HANDLES = {};
+  // 模型里所有叫 ParamCheek* 的参数（脸红可能是一堆开关，见 cacheHandles）
+  var CHEEK_IDS = [];
   // 钩子状态。跟手坏掉时先看这三个数：mode（哪条钩子挂上了）、poseCalls（tickPose 真的在跑吗）、
   // err（里面抛的异常 —— 以前被 catch 吞得一点痕迹都没有，只能靠猜）
-  var HOOK = { mode: null, poseCalls: 0, tickCalls: 0, err: null, writeFails: 0, last: null, errCount: 0 };
+  var HOOK = { mode: null, poseCalls: 0, tickCalls: 0, err: null, writeFails: 0, last: null, errCount: 0, custom: 0 };
   function hookErr(where, e) {
     var msg = where + ": " + ((e && (e.stack || e.message)) || e);
     HOOK.err = msg;
@@ -373,6 +461,11 @@
       "PositionX", "PositionY", "PositionZ",
       "ParamEyeBallX", "ParamEyeBallY", "ParamBreath",
       "ParamEyeLOpen", "ParamEyeROpen",
+      // 情绪第二层要写的标准参数。不缓存的话 setP 找不到句柄会直接跳过，
+      // 表现就是「表情叠了但脸上什么都没变」
+      "ParamCheek", "ParamMouthForm",
+      "ParamBrowLY", "ParamBrowRY", "ParamBrowLForm", "ParamBrowRForm",
+      "ParamBrowLAngle", "ParamBrowRAngle",
       "ribbonX1", "ribbonX2", "ribbonX3", "ribbonY1", "ribbonY2",
       "LRibbonX1", "RRibbonX1", "ShortPonytailX1", "ShortPonytailX2", "ShortPonytailY"
     ];
@@ -396,6 +489,17 @@
         }
       } catch (e) { h = null; }
       HANDLES[n] = h;
+    }
+
+    // 脸红只认**精确的** ParamCheek。
+    // 试过把 ParamCheek10 / 15 / 20 … 这些前缀变体一起推，结果是灾难：
+    // 那一堆不是红晕，是道具开关（墨镜、问号、汗滴、爪印、气泡），
+    // 全推到 0.85 之后她脸上糊了十几个贴图。技能第 22 条说的就是这种模型 ——
+    // 表情文件和「衣服、道具」在文件层面分不开，名字看着像也信不得。
+    // 没有精确 ParamCheek 就不做程序脸红，交给表情文件自己那条。
+    CHEEK_IDS = [];
+    if (HANDLES["ParamCheek"] !== undefined && HANDLES["ParamCheek"] !== null) {
+      CHEEK_IDS.push("ParamCheek");
     }
   }
 
@@ -434,7 +538,61 @@
     setPose(st.pose);
     if (st.mood) setEmotion(st.mood);
     if (st.back) stateTimer = setTimeout(function () { setState("idle"); }, st.back);
+    startRecycle();   // 换状态顺手把动作留下的自定义参数收一收
     post({ type: "state", state: key, text: st.text, busy: !!st.busy });
+  }
+
+  /* ---------- 动作残留回收（技能第 12 条） ----------
+     引擎不会把「上一个动作动过、新动作不管」的参数拉回去，
+     道具手会一直挂到下一个动作结束。换动作、动作播完、切状态时，
+     把**自定义参数**里被改歪的往默认值拉，约 0.1 秒收完。
+
+     标准参数（ParamAngle*、Eye*、Brow*、Mouth*、Cheek*…）一律不碰 ——
+     那些是表情和待机在用，回收会把正在演的情绪一起抹掉。 */
+  var PARAM_IDS = [], PARAM_DEFAULTS = [], CUSTOM_IDX = [], RECYCLE = null;
+  var STD_RE = /^Param(Angle|BodyAngle|Eye|Brow|Mouth|Cheek|Breath|Hair|Arm|Hand|Leg|Hitomi|Teraware|Mayu)/;
+
+  function collectParams() {
+    PARAM_IDS = []; PARAM_DEFAULTS = []; CUSTOM_IDX = [];
+    try {
+      var m = (typeof core.getModel === "function") ? core.getModel() : null;
+      var pm = m && m.parameters;
+      if (!pm || !pm.ids) return;
+      for (var i = 0; i < pm.ids.length; i++) {
+        var id = pm.ids[i];
+        PARAM_IDS.push(id);
+        PARAM_DEFAULTS.push(pm.defaultValues ? pm.defaultValues[i] : 0);
+        if (!STD_RE.test(id)) CUSTOM_IDX.push(i);
+      }
+      HOOK.custom = CUSTOM_IDX.length;
+    } catch (e) { hookErr("collect-params", e); }
+  }
+
+  function startRecycle() {
+    // 默认关。试过无条件回收，大鱼切个状态眼睛就变回白圈 ——
+    // 它的体型是靠表情写自定义参数挂上去的，481 个自定义参数里混着
+    // 体型、衣服、道具，全往默认值拉等于把人家扒了一层。
+    // 真要开（比如某个模型道具手确实收不回去）：
+    //   dshNear.setConfig({ recycleParams: true })
+    if (!cfg.recycleParams) return;
+    if (CUSTOM_IDX.length) RECYCLE = { t: 0 };
+  }
+
+  function recycleTick() {
+    if (!RECYCLE) return;
+    RECYCLE.t++;
+    var done = true;
+    for (var k = 0; k < CUSTOM_IDX.length; k++) {
+      var i = CUSTOM_IDX[k];
+      var name = PARAM_IDS[i];
+      var cur = getP(name);
+      if (cur === null) continue;
+      var def = PARAM_DEFAULTS[i];
+      if (Math.abs(cur - def) < 0.01) continue;
+      done = false;
+      setP(name, cur + (def - cur) * 0.3);
+    }
+    if (done || RECYCLE.t > 10) RECYCLE = null;
   }
 
   /* ---------- 交互：视线 / 摸她 ---------- */
@@ -445,7 +603,7 @@
     // nativeGaze：原生在驱动视线时，网页这套就不接了 ——
     // 两个源交替写 gazeTX/gazeTY 会让视线一跳一跳
     if (!cfg.followFinger || cfg.nativeGaze) return;
-    var w = window.innerWidth || 1, h = window.innerHeight || 1;
+    var w = stageW(), h = stageH();
     gazeTX = Math.max(-1, Math.min(1, (clientX / w) * 2 - 1));
     gazeTY = Math.max(-1, Math.min(1, (clientY / h) * 2 - 1));
     lastMove = performance.now();
@@ -534,7 +692,7 @@
       // 同上：原生在驱动摸头时不重复，否则一次点击会走两遍 bumpTouch
       if (cfg.nativeGaze) return;
       pointAt(clientX, clientY);
-      var w = window.innerWidth || 1, h = window.innerHeight || 1;
+      var h = stageH();
       var rel = clientY / h;
       // 圆脸模式：整块都是脸；全屏模式：上 26% 算头
       react(faceMode ? "head" : (rel < 0.26 ? "head" : "body"));
@@ -586,12 +744,13 @@
 
       if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
 
-      // 没人理就自己东张西望
+      // 没人理就自己瞟一眼别处。原来 2.6~6.4 秒一次，太勤了 ——
+      // 眼睛一直在扫，看着像紧张，不像闲着。拉到 9~20 秒一次，每次 1 秒左右回来
       if (now > nextGlance) {
         glanceTX = (Math.random() - 0.5) * 1.2;
         glanceTY = (Math.random() - 0.5) * 0.7;
         glanceUntil = now + 900 + Math.random() * 700;
-        nextGlance = now + 2600 + Math.random() * 3800;
+        nextGlance = now + 9000 + Math.random() * 11000;
       }
       var extra = now < glanceUntil ? 1 : 0;
       var tx = Math.max(-1, Math.min(1, gazeTX + glanceTX * extra * 0.35));
@@ -606,6 +765,14 @@
       pose.eyeY += (poseTo.eyeY - pose.eyeY) * 0.08;
       pose.eyeOpen += (poseTo.eyeOpen - pose.eyeOpen) * 0.12;
       pose.breath += (poseTo.breath - pose.breath) * 0.04;
+
+      // 情绪第二层：慢慢滑过去，别一下跳。
+      // 拽得太快（0.3 以上）看着像被人按了一下开关，不像表情
+      emoNow.cheek  += (emoTo.cheek  - emoNow.cheek)  * 0.085;
+      emoNow.squint += (emoTo.squint - emoNow.squint) * 0.10;
+      emoNow.tilt   += (emoTo.tilt   - emoNow.tilt)   * 0.06;
+      emoNow.mouth  += (emoTo.mouth  - emoNow.mouth)  * 0.09;
+      emoNow.brow   += (emoTo.brow   - emoNow.brow)   * 0.08;
 
       // 说话：嘴开合 + 头跟着点。
       // 以前只在第一个字来的时候喊一声 word()，之后嘴一动不动 ——
@@ -628,7 +795,7 @@
       // 放到 5~7 度，配上物理演算的头发裙摆，人才活过来
       var ax = gazeX * 26 + Math.sin(t * fr.x + ph.x) * 6 + nz * 3 + pose.headX;
       var ay = -gazeY * 18 + Math.sin(t * fr.y + ph.y) * 5 + nz * 3.5 + nod + pose.headY + (ch.lookUp || 0);
-      var az = lastZ * 1.8;
+      var az = lastZ * 1.8 + emoNow.tilt;
 
       // 被摸完的歪头：慢慢回正，不是一下弹回去
       touchLean += (0 - touchLean) * 0.022;
@@ -672,8 +839,25 @@
       setP("ParamEyeBallY", -gazeY * 0.9 + pose.eyeY);
       setP("ParamBreath", ((Math.sin(t * fr.breath + ph.breath) + 1) / 2) * pose.breath * 1.25);
 
-      // 眨眼。被摸的时候眼睛一起眯起来（touchSquint），跟眨眼叠着算
-      var squint = 1 - touchSquint * 0.55;
+      // ---- 情绪第二层：文件表情之外再叠一层 ----
+      // 脸红：这个模型没有 ParamCheek，是一堆 ParamCheek10/15/…/83，
+      // 所以走 blendCheek 统一推，取大不覆盖文件表情
+      blendCheek(emoNow.cheek);
+      // 嘴角：正值上扬、负值下撇
+      setP("ParamMouthForm", emoNow.mouth);
+      // 眉毛：抬 / 压，四个参数一起走，单写 LY 会一边高一边低
+      if (emoNow.brow !== 0) {
+        setP("ParamBrowLY", emoNow.brow);
+        setP("ParamBrowRY", emoNow.brow);
+        setP("ParamBrowLForm", emoNow.brow * 0.8);
+        setP("ParamBrowRForm", emoNow.brow * 0.8);
+        setP("ParamBrowLAngle", -emoNow.brow * 0.35);
+        setP("ParamBrowRAngle", -emoNow.brow * 0.35);
+      }
+
+      // 眨眼。被摸的时候眼睛一起眯起来（touchSquint），情绪的眯眼也乘进来。
+      // 三条是乘的关系：谁都不盖掉谁，困 + 被摸 + 正在眨眼 能叠在一起
+      var squint = (1 - touchSquint * 0.55) * (1 - emoNow.squint * 0.62);
       if (now > nextBlink && !blinkDur) {
         blinkDur = rnd(90, 150);
         blinkStart = now;
@@ -710,6 +894,9 @@
       setP("ShortPonytailX1", swayV * 0.85);
       setP("ShortPonytailX2", swayV * 1.1);
       setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4);
+
+      // 动作残留回收放最后：这一帧该写的都写完了，再把动作留下的尾巴收掉
+      recycleTick();
     }
 
     // 位置、隐藏部件、随机小动作——不碰参数，放物理之后没关系
@@ -907,6 +1094,7 @@
       if (obj.followFinger != null) cfg.followFinger = !!obj.followFinger;
       if (obj.nativeGaze != null) cfg.nativeGaze = !!obj.nativeGaze;
       if (obj.idleAnim != null) cfg.idleAnim = !!obj.idleAnim;
+      if (obj.recycleParams != null) cfg.recycleParams = !!obj.recycleParams;
       if (Object.prototype.toString.call(obj.hideParts) === "[object Array]") {
         hiddenParts = obj.hideParts.slice();
         applyHiddenParts();
@@ -929,6 +1117,41 @@
       react(part === "body" ? "body" : "head");
       return true;
     },
+    // 调姿态。这六个值原来是 states 表里写死的，想改只能动源码重打包；
+    // 有了这个口子，调试台和以后的「表情联动」都能实时推。
+    // 只覆盖传进来的键，没传的保持滑到目标值，不会把别的轴带偏。
+    pose: function (obj) {
+      obj = obj || {};
+      ["headX", "headY", "bodyX", "eyeY", "eyeOpen", "breath"].forEach(function (k) {
+        var v = obj[k];
+        if (v != null && isFinite(+v)) poseTo[k] = +v;
+      });
+      return true;
+    },
+    // 读当前**已经滑到**的值（不是目标值），调试台拿它回填滑杆
+    readPose: function () {
+      return {
+        headX: Math.round(pose.headX * 100) / 100,
+        headY: Math.round(pose.headY * 100) / 100,
+        bodyX: Math.round(pose.bodyX * 100) / 100,
+        eyeY: Math.round(pose.eyeY * 100) / 100,
+        eyeOpen: Math.round(pose.eyeOpen * 100) / 100,
+        breath: Math.round(pose.breath * 100) / 100
+      };
+    },
+    // 有哪些状态可以切，在调试台里铺成一排按钮
+    states: function () { return Object.keys(STATES); },
+    // 钩子挂在哪儿、tick 跑没跑 —— 头不转的时候先看这两个
+    hook: function () {
+      return {
+        mode: HOOK.mode, poseCalls: HOOK.poseCalls, writeFails: HOOK.writeFails,
+        custom: HOOK.custom,                       // 自定义参数个数（回收只碰这些）
+        recycle: RECYCLE ? RECYCLE.t : -1,         // -1 = 没在回收
+        err: HOOK.err || null
+      };
+    },
+    // 手动触发一次回收，调试用
+    recycleNow: function () { startRecycle(); return !!RECYCLE; },
     word: function () { try { window.__notifyWord && window.__notifyWord(); } catch (e) {} return true; },
     setCharacter: function (id) {
       var next = window.CHARACTERS[id];

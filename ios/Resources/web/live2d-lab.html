@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LIVE2D LAB · 角色调试台</title>
+<style>
+  html,body{margin:0;height:100%;background:#0a0d14;overflow:hidden;
+    font:12px/1.55 -apple-system,"PingFang SC",system-ui,sans-serif;color:#cfd9e6;
+    -webkit-user-select:none;user-select:none}
+  #stage{position:fixed;left:0;top:0;bottom:0;right:380px;overflow:hidden;
+    background:radial-gradient(circle at 50% 42%,#131a26 0%,#0a0d14 70%)}
+  #stage canvas{display:block}
+
+  /* ---------- 右侧面板 ---------- */
+  #lab{position:fixed;right:0;top:0;bottom:0;width:380px;display:flex;flex-direction:column;
+    background:linear-gradient(180deg,rgba(12,18,28,.985),rgba(8,12,20,.995));
+    border-left:1px solid rgba(120,180,255,.14);box-shadow:-16px 0 46px rgba(0,0,0,.55);z-index:10}
+  #lab .hd{padding:11px 14px 9px;border-bottom:1px solid rgba(120,180,255,.12);display:flex;align-items:center;gap:8px}
+  #lab .hd b{font-size:12px;letter-spacing:2.2px;color:#bfe0ff;font-weight:600}
+  #lab .hd .st{margin-left:auto;font:10px ui-monospace,Menlo,monospace;opacity:.6}
+  #lab .hd .st.ok{color:#5ee7a8;opacity:1}
+  #lab .hd .st.bad{color:#ff8fa8;opacity:1}
+
+  #lab .body{flex:1;overflow-y:auto;padding:10px 14px 16px;
+    display:flex;flex-direction:column;
+    scrollbar-width:thin;scrollbar-color:rgba(120,180,255,.25) transparent}
+  /* 探针和记录排最前：调试看的是数字，不是滑杆 */
+  #lab .sec{order:0}
+  #lab .sec.probe-first{order:-2}
+  #lab .sec.rec-second{order:-1}
+  #lab .body::-webkit-scrollbar{width:6px}
+  #lab .body::-webkit-scrollbar-thumb{background:rgba(120,180,255,.22);border-radius:3px}
+
+  #lab .sec{margin-bottom:13px}
+  #lab .sec>.t{font-size:9.5px;letter-spacing:1.6px;opacity:.45;margin:0 0 6px;
+    text-transform:uppercase;display:flex;align-items:center;gap:6px}
+  #lab .sec>.t span{margin-left:auto;letter-spacing:0;opacity:.75}
+
+  /* 滑杆 */
+  .row{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+  .row .k{width:56px;font:10px ui-monospace,Menlo,monospace;opacity:.62;flex:none}
+  .row input[type=range]{flex:1;height:16px;accent-color:#3fc8ff;background:transparent}
+  .row .v{width:46px;text-align:right;font:10px ui-monospace,Menlo,monospace;color:#8fe4ff;flex:none}
+
+  /* 按钮 */
+  .chips{display:flex;flex-wrap:wrap;gap:5px}
+  .chips button{padding:4px 9px;border-radius:7px;cursor:pointer;font-size:10.5px;
+    border:1px solid rgba(120,180,255,.2);background:rgba(20,34,52,.7);color:#9fc8e8;
+    transition:background .14s,border-color .14s}
+  .chips button:hover{background:rgba(30,54,80,.9);border-color:rgba(120,180,255,.4)}
+  .chips button:active{transform:scale(.96)}
+  .chips button.on{background:rgba(63,200,255,.24);color:#dff4ff;border-color:rgba(120,220,255,.6)}
+
+  /* 探针表 */
+  #probe{font:10px/1.62 ui-monospace,Menlo,monospace}
+  #probe .r{display:flex;justify-content:space-between;padding:1px 0;
+    border-bottom:1px solid rgba(120,180,255,.05)}
+  #probe .r .n{opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #probe .r .x{color:#8fe4ff;flex:none;margin-left:8px}
+  #probe .r.chg .x{color:#ffce5c}
+  #probe .r .x.nil{color:#ff8fa8}
+
+  /* 折线 */
+  #chart{width:100%;height:74px;display:block;border-radius:8px;
+    background:rgba(6,12,20,.8);border:1px solid rgba(120,180,255,.11)}
+
+  .note{font-size:10px;line-height:1.5;color:rgba(160,190,215,.55);margin-top:5px}
+  .warn{color:#ffce5c}
+  .kbd{display:inline-block;padding:0 4px;border-radius:4px;background:rgba(120,180,255,.14);
+    font:9.5px ui-monospace,Menlo,monospace;color:#9fc8e8}
+
+  /* 手机尺寸：面板变底部抽屉，默认收起，右下角一个按钮切换 */
+  #labToggle{display:none;position:fixed;right:14px;bottom:16px;width:46px;height:46px;
+    border-radius:14px;border:1px solid rgba(120,180,255,.35);background:rgba(14,24,38,.92);
+    color:#9fd8ff;font-size:19px;line-height:1;align-items:center;justify-content:center;
+    box-shadow:0 6px 22px rgba(0,0,0,.5);z-index:60;cursor:pointer}
+  #labToggle:active{transform:scale(.94)}
+
+  @media (max-width: 700px) {
+    #stage{right:0;bottom:0;transition:bottom .26s cubic-bezier(.3,.9,.3,1)}
+    /* 抽屉拉开时画布跟着缩上去，不然模型被压得只剩个头顶 */
+    body.lab-open #stage{bottom:62vh}
+    #labToggle{display:flex}
+    #lab{
+      right:0;left:0;top:auto;bottom:0;width:100vw;height:62vh;
+      border-left:none;border-top:1px solid rgba(120,180,255,.2);
+      border-radius:16px 16px 0 0;
+      transform:translateY(102%);transition:transform .26s cubic-bezier(.3,.9,.3,1);
+    }
+    #lab.on{transform:none}
+    #lab .hd{padding:9px 12px 7px}
+    #lab .body{padding:8px 12px 14px}
+    #lab .sec>.t{font-size:9px}
+    .row .k{width:48px;font-size:9px}
+    .chips button{padding:3px 7px;font-size:9.5px}
+    #chart{height:60px}
+    #probe{font-size:9px}
+  }
+</style>
+</head>
+<body>
+  <div id="stage"></div>
+  <button id="labToggle">☰</button>
+
+  <aside id="lab">
+    <div class="hd">
+      <b>LIVE2D LAB</b>
+      <span class="st" id="ready">加载中</span>
+    </div>
+    <div class="body">
+
+      <div class="sec">
+        <div class="t">钩子 <span id="hookMode">—</span></div>
+        <div class="note" id="hookNote">等模型加载完再看。头不转的时候先看这里挂的是 physics 还是 legacy-event。</div>
+      </div>
+
+      <div class="sec">
+        <div class="t">姿态 <span>实时推到 poseTo</span></div>
+        <div class="row"><span class="k">headX</span><input type="range" id="p_headX" min="-30" max="30" step="0.5"><span class="v" id="v_headX">0</span></div>
+        <div class="row"><span class="k">headY</span><input type="range" id="p_headY" min="-30" max="30" step="0.5"><span class="v" id="v_headY">0</span></div>
+        <div class="row"><span class="k">bodyX</span><input type="range" id="p_bodyX" min="-20" max="20" step="0.5"><span class="v" id="v_bodyX">0</span></div>
+        <div class="row"><span class="k">eyeY</span><input type="range" id="p_eyeY" min="-1" max="1" step="0.02"><span class="v" id="v_eyeY">0</span></div>
+        <div class="row"><span class="k">eyeOpen</span><input type="range" id="p_eyeOpen" min="0" max="1.3" step="0.02"><span class="v" id="v_eyeOpen">1</span></div>
+        <div class="row"><span class="k">breath</span><input type="range" id="p_breath" min="0" max="1.8" step="0.02"><span class="v" id="v_breath">1</span></div>
+        <div class="chips" style="margin-top:6px">
+          <button id="poseReset">归位</button>
+          <button id="poseCopy">复制当前姿态</button>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="t">状态 <span>dshNear.state()</span></div>
+        <div class="chips" id="states"></div>
+      </div>
+
+      <div class="sec">
+        <div class="t">表情 <span id="exprN">0</span></div>
+        <div class="chips" id="exprs"></div>
+      </div>
+
+      <div class="sec">
+        <div class="t">动作 <span id="motN">0</span></div>
+        <div class="chips" id="mots"></div>
+      </div>
+
+      <div class="sec">
+        <div class="t">取景 <span>setConfig</span></div>
+        <div class="row"><span class="k">scale</span><input type="range" id="c_scale" min="20" max="140" step="1"><span class="v" id="v_scale">65</span></div>
+        <div class="row"><span class="k">offsetY</span><input type="range" id="c_offsetY" min="-80" max="120" step="1"><span class="v" id="v_offsetY">40</span></div>
+        <div class="row"><span class="k">opacity</span><input type="range" id="c_opacity" min="0" max="100" step="1"><span class="v" id="v_opacity">100</span></div>
+        <div class="chips" style="margin-top:6px">
+          <button id="cfgFace">圆脸</button>
+          <button id="cfgIdle" class="on">待机动画</button>
+          <button id="cfgFollow" class="on">跟手</button>
+        </div>
+      </div>
+
+      <div class="sec probe-first">
+        <div class="t">探针 <span>window.__probe()</span></div>
+        <canvas id="chart" width="700" height="148"></canvas>
+        <div id="probe" style="margin-top:6px"></div>
+        <div class="note">黄字 = 跟上次比变了。这些是<b>画到屏幕上时</b>的值，不是源文件里的值。</div>
+      </div>
+
+      <div class="sec rec-second">
+        <div class="t">逐帧记录 <span id="recN">0 帧</span></div>
+        <div class="chips">
+          <button id="recStart">开始记</button>
+          <button id="recStop">停</button>
+          <button id="recCsv">导出 CSV</button>
+          <button id="recClear">清空</button>
+        </div>
+        <div class="note">技能第三条：别靠眼睛比。改前改后各记一遍，对着数字看。</div>
+      </div>
+
+    </div>
+  </aside>
+
+  <script src="./vendor/pixi.min.js"></script>
+  <script src="./vendor/live2dcubismcore.min.js"></script>
+  <script src="./vendor/cubism4.min.js"></script>
+  <script src="./characters.js"></script>
+  <script src="./live2d.js"></script>
+  <script>
+  (function () {
+    'use strict';
+    var POSE_KEYS = ['headX', 'headY', 'bodyX', 'eyeY', 'eyeOpen', 'breath'];
+    var DEFAULTS = { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 };
+    var $ = function (id) { return document.getElementById(id); };
+
+    function api() { return window.dshNear; }
+    $('labToggle').addEventListener('click', function () {
+      var on = document.getElementById('lab').classList.toggle('on');
+      document.body.classList.toggle('lab-open', on);
+      this.textContent = on ? '✕' : '☰';
+      // CSS 改了 #stage 的尺寸不会触发 resize，fit() 得自己喊一声，
+      // 不然模型还按全屏那张取景，被抽屉压得只剩头顶
+      var self = this;
+      [80, 320, 700].forEach(function (d) {
+        setTimeout(function () {
+          try { window.dshNear.setConfig({}); } catch (e) {}
+        }, d);
+      });
+    });
+
+    // ---------- 姿态滑杆 ----------
+    POSE_KEYS.forEach(function (k) {
+      var el = $('p_' + k), out = $('v_' + k);
+      el.value = DEFAULTS[k];
+      out.textContent = DEFAULTS[k];
+      el.addEventListener('input', function () {
+        out.textContent = el.value;
+        var o = {}; o[k] = +el.value;
+        try { api().pose(o); } catch (e) {}
+      });
+    });
+    $('poseReset').addEventListener('click', function () {
+      var o = {};
+      POSE_KEYS.forEach(function (k) {
+        $('p_' + k).value = DEFAULTS[k];
+        $('v_' + k).textContent = DEFAULTS[k];
+        o[k] = DEFAULTS[k];
+      });
+      try { api().pose(o); } catch (e) {}
+    });
+    $('poseCopy').addEventListener('click', function () {
+      var o = {};
+      POSE_KEYS.forEach(function (k) { o[k] = +$('p_' + k).value; });
+      var txt = JSON.stringify(o);
+      navigator.clipboard.writeText(txt).then(function () {
+        $('poseCopy').textContent = '已复制';
+        setTimeout(function () { $('poseCopy').textContent = '复制当前姿态'; }, 1200);
+      });
+    });
+
+    // ---------- 取景 ----------
+    var CFG = { scale: 65, offsetY: 40, opacity: 100 };
+    ['scale', 'offsetY', 'opacity'].forEach(function (k) {
+      var el = $('c_' + k), out = $('v_' + k);
+      el.value = CFG[k];
+      el.addEventListener('input', function () {
+        out.textContent = el.value;
+        var o = {}; o[k] = +el.value;
+        try { api().setConfig(o); } catch (e) {}
+      });
+    });
+    var flags = { face: false, idle: true, follow: true };
+    $('cfgFace').addEventListener('click', function () {
+      flags.face = !flags.face;
+      this.classList.toggle('on', flags.face);
+      try { api().face(flags.face); } catch (e) {}
+    });
+    $('cfgIdle').addEventListener('click', function () {
+      flags.idle = !flags.idle;
+      this.classList.toggle('on', flags.idle);
+      try { api().setConfig({ idleAnim: flags.idle }); } catch (e) {}
+    });
+    $('cfgFollow').addEventListener('click', function () {
+      flags.follow = !flags.follow;
+      this.classList.toggle('on', flags.follow);
+      try { api().setConfig({ followFinger: flags.follow }); } catch (e) {}
+    });
+
+    // ---------- 状态 / 表情 / 动作：等模型就绪再铺 ----------
+    function fill() {
+      var a = api();
+      if (!a || !a.isReady()) { setTimeout(fill, 400); return; }
+      $('ready').textContent = '就绪 · ' + a.character();
+      $('ready').className = 'st ok';
+
+      var box = $('states');
+      box.innerHTML = '';
+      (a.states() || []).forEach(function (s) {
+        var b = document.createElement('button');
+        b.textContent = s;
+        b.addEventListener('click', function () {
+          Array.prototype.forEach.call(box.children, function (x) { x.classList.remove('on'); });
+          b.classList.add('on');
+          a.state(s);
+        });
+        box.appendChild(b);
+      });
+
+      var ex = $('exprs');
+      var es = a.expressions() || [];
+      $('exprN').textContent = es.length;
+      es.forEach(function (n) {
+        var b = document.createElement('button');
+        b.textContent = n;
+        b.addEventListener('click', function () {
+          Array.prototype.forEach.call(ex.children, function (x) { x.classList.remove('on'); });
+          b.classList.add('on');
+          a.expression(n);
+        });
+        ex.appendChild(b);
+      });
+
+      var mo = $('mots');
+      var ms = a.motions() || [];
+      $('motN').textContent = ms.length;
+      ms.forEach(function (n) {
+        var b = document.createElement('button');
+        b.textContent = n;
+        b.addEventListener('click', function () {
+          Array.prototype.forEach.call(mo.children, function (x) { x.classList.remove('on'); });
+          b.classList.add('on');
+          a.motion(n);
+        });
+        mo.appendChild(b);
+      });
+
+      var h = a.hook ? a.hook() : null;
+      if (h) {
+        $('hookMode').textContent = h.mode || '—';
+        $('hookMode').className = h.mode === 'physics' ? 'warn' : '';
+        $('hookNote').textContent = h.err
+          ? '钩子报错：' + h.err
+          : '挂的是 ' + (h.mode || '?') + ' · tick 跑了 ' + h.poseCalls + ' 次' +
+            (h.writeFails ? ' · 写失败 ' + h.writeFails : '');
+      }
+    }
+    fill();
+
+    // ---------- 探针 ----------
+    var PLOT = ['ParamAngleX', 'ParamAngleY', 'AngleX', 'AngleY', 'ParamBodyAngleX'];
+    var PLOT_COLOR = ['#8fe4ff', '#3fc8ff', '#ffce5c', '#ff8a3d', '#5ee7a8'];
+    var series = PLOT.map(function () { return []; });
+    var prev = {};
+    var MAXP = 90;
+
+    var chart = $('chart');
+    var cctx = chart.getContext('2d');
+
+    function drawChart() {
+      var w = chart.width, h = chart.height;
+      cctx.clearRect(0, 0, w, h);
+      // 中线
+      cctx.strokeStyle = 'rgba(120,180,255,.10)';
+      cctx.lineWidth = 1;
+      cctx.beginPath(); cctx.moveTo(0, h / 2); cctx.lineTo(w, h / 2); cctx.stroke();
+
+      var all = [];
+      series.forEach(function (s) { s.forEach(function (v) { if (v != null) all.push(Math.abs(v)); }); });
+      var max = Math.max(1, Math.min(60, Math.max.apply(null, all.concat([1]))));
+
+      series.forEach(function (s, i) {
+        if (s.length < 2) return;
+        cctx.strokeStyle = PLOT_COLOR[i];
+        cctx.lineWidth = 1.6;
+        cctx.beginPath();
+        for (var j = 0; j < s.length; j++) {
+          var x = (j / (MAXP - 1)) * w;
+          var v = s[j] == null ? 0 : s[j];
+          var y = h / 2 - (v / max) * (h / 2 - 6);
+          if (j === 0) cctx.moveTo(x, y); else cctx.lineTo(x, y);
+        }
+        cctx.stroke();
+      });
+
+      // 图例
+      cctx.font = '19px ui-monospace, Menlo, monospace';
+      cctx.textAlign = 'left';
+      for (var k = 0; k < PLOT.length; k++) {
+        cctx.fillStyle = PLOT_COLOR[k];
+        cctx.fillText(PLOT[k], 8 + k * 132, 22);
+      }
+    }
+
+    function tickProbe() {
+      if (!window.__probe) return;
+      var p;
+      try { p = window.__probe(); } catch (e) { return; }
+
+      PLOT.forEach(function (n, i) {
+        var v = p[n];
+        series[i].push(typeof v === 'number' ? v : null);
+        if (series[i].length > MAXP) series[i].shift();
+      });
+      drawChart();
+
+      var box = $('probe');
+      var keys = Object.keys(p).filter(function (k) { return k !== 'hookErr'; });
+      var html = '';
+      keys.forEach(function (k) {
+        var v = p[k];
+        var chg = prev[k] !== undefined && prev[k] !== v;
+        var cls = (typeof v === 'number') ? (chg ? 'chg' : '') : 'nil';
+        // null = 这个模型的参数表里压根没有这个名字。
+        // 不是坏了：小模型没有 VTS 那套 AngleX/PositionX，物理直接吃 ParamAngle*
+        var disp = (typeof v === 'number') ? v : (v === null ? '—' : String(v));
+        html += '<div class="r ' + (chg ? 'chg' : '') + '"><span class="n">' + k +
+                '</span><span class="x ' + cls + '">' + disp + '</span></div>';
+        prev[k] = v;
+      });
+      box.innerHTML = html;
+
+      if (recording) {
+        rec.push({ t: Date.now(), p: p });
+        $('recN').textContent = rec.length + ' 帧';
+      }
+    }
+    setInterval(tickProbe, 100);
+
+    // ---------- 记录 ----------
+    var recording = false, rec = [];
+    $('recStart').addEventListener('click', function () {
+      recording = true; rec = [];
+      $('recN').textContent = '0 帧';
+      this.classList.add('on');
+    });
+    $('recStop').addEventListener('click', function () {
+      recording = false;
+      $('recStart').classList.remove('on');
+    });
+    $('recClear').addEventListener('click', function () {
+      rec = []; $('recN').textContent = '0 帧';
+    });
+    $('recCsv').addEventListener('click', function () {
+      if (!rec.length) { $('recN').textContent = '没东西可导'; return; }
+      var keys = Object.keys(rec[0].p).filter(function (k) { return k !== 'hookErr'; });
+      var lines = ['t,' + keys.join(',')];
+      var t0 = rec[0].t;
+      rec.forEach(function (r) {
+        lines.push((r.t - t0) + ',' + keys.map(function (k) {
+          var v = r.p[k];
+          return typeof v === 'number' ? v : '';
+        }).join(','));
+      });
+      var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'live2d-probe-' + Date.now() + '.csv';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+    });
+
+    // 键盘：方向键微调头，方便对着数字调
+    window.addEventListener('keydown', function (e) {
+      var d = e.shiftKey ? 1 : 5;
+      var k = null, sgn = 0;
+      if (e.key === 'ArrowLeft') { k = 'headX'; sgn = -1; }
+      else if (e.key === 'ArrowRight') { k = 'headX'; sgn = 1; }
+      else if (e.key === 'ArrowUp') { k = 'headY'; sgn = 1; }
+      else if (e.key === 'ArrowDown') { k = 'headY'; sgn = -1; }
+      if (!k) return;
+      e.preventDefault();
+      var el = $('p_' + k);
+      el.value = (+el.value) + sgn * d;
+      el.dispatchEvent(new Event('input'));
+    });
+
+    drawChart();
+  })();
+  </script>
+</body>
+</html>
