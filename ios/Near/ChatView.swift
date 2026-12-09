@@ -2525,42 +2525,59 @@ struct QuestionCard: View {
 
     // MARK: 审批形态
 
+    @ViewBuilder
     private var approvalBody: some View {
-        let item = question.items[0]
-        let intent = approval
-        let title = (intent?.question?.isEmpty == false) ? intent!.question! : item.question
-        let detail = (intent?.detail?.isEmpty == false) ? intent!.detail : item.detail
+        // `items` 是引擎给的数组，**不能假设非空**：
+        // 以前这里直接写 `question.items[0]`，数组一空就是下标越界、
+        // Process 直接被杀 —— 表现就是"点一下就闪退"
+        if let item = question.items.first {
+            let intent = approval
+            let title = (intent?.question?.isEmpty == false) ? intent!.question! : item.question
+            let detail = (intent?.detail?.isEmpty == false) ? intent!.detail : item.detail
 
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(.callout))
-                .foregroundStyle(Palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let d = detail, !d.isEmpty {
-                Text(d)
-                    .font(.system(.footnote))
-                    .foregroundStyle(Palette.ink.opacity(0.72))
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-            }
 
-            VStack(spacing: 8) {
-                actionButton(intent?.approveText ?? "同意",
-                             value: intent?.approve ?? "同意", style: .strong)
-                if let always = intent?.always, !always.isEmpty {
-                    actionButton("永久允许", value: always, style: .plain)
+                if let d = detail, !d.isEmpty {
+                    Text(d)
+                        .font(.system(.footnote))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                actionButton("拒绝", value: intent?.reject ?? "拒绝", style: .danger)
+
+                VStack(spacing: 8) {
+                    actionButton(intent?.approveText ?? "同意",
+                                 value: intent?.approve ?? "同意",
+                                 questionId: item.id,
+                                 style: .strong)
+                    if let always = intent?.always, !always.isEmpty {
+                        actionButton("永久允许", value: always, questionId: item.id, style: .plain)
+                    }
+                    actionButton("拒绝",
+                                 value: intent?.reject ?? "拒绝",
+                                 questionId: item.id,
+                                 style: .danger)
+                }
             }
+        } else {
+            Text("这条提问没带内容，引擎那头可能已经撤回了")
+                .font(.system(.footnote))
+                .foregroundStyle(Palette.dimFaint)
         }
     }
 
     private enum ActionStyle { case strong, plain, danger }
 
-    private func actionButton(_ title: String, value: String, style: ActionStyle) -> some View {
+    private func actionButton(_ title: String,
+                              value: String,
+                              questionId: String,
+                              style: ActionStyle) -> some View {
         Button {
             Haptics.select()
-            answer([EngineChatService.Answer(id: question.items[0].id,
+            answer([EngineChatService.Answer(id: questionId,
                                              selected: [value],
                                              custom: nil)])
         } label: {

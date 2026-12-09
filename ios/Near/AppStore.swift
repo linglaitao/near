@@ -113,6 +113,13 @@ final class AppStore: ObservableObject {
         optimistic.removeAll()
         sessionId = ""
         isEmptySession = true
+        // **审批 / 提问卡片也要收掉**。
+        // 它们属于上一条会话：留着不清，新的一屏既没有引擎会话可对，
+        // 卡片自己又可能在渲染时读到空数组 —— 表现就是「点新会话直接闪退」
+        approval = nil
+        approvalNotice = nil
+        userQuestion = nil
+        userQuestionNotice = nil
         applyRunState(.idle, elapsedMs: nil)
         // 新一屏不是任何引擎会话的回放：历史状态全清掉，
         // 否则发了第一条消息之后还有人去翻上一屏的"更早消息"
