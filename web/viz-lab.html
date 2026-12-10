@@ -677,12 +677,28 @@
   var warnEl = document.getElementById('warn');
   var total = 0, rateCount = 0, rateTimer = 0;
 
+  // 球面大圆插值。**ctrl 参数留着只是为了不动调用点** —— 真正算的是 slerp。
+  //
+  // 以前这里是二次贝塞尔，控制点靠 `ctrlBetween` 往上抬。两个问题：
+  //   · 不是球面上的最短路径，跨半个地球的弧会歪到别处
+  //   · 抬升只作用在中段，端点还好，但中段的形状跟真实弹道没关系
+  // 换成 slerp 之后弧是大圆，抬升改成「钟形」：
+  //   lift = 1 + min(ω/π, 1) * 0.35 * sin(πt)
+  // 两端 sin 为 0，**精确落在球面上**（所以弧能接到钉子上），中间才鼓起来。
+  // 0.35 这个高度是早先定的，一直用着。
   function bezier(p0, p1, ctrl, t) {
-    var mt = 1 - t;
+    var a = norm(p0), b = norm(p1);
+    var dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+    var omega = Math.acos(dot);
+    var lift = 1.0 + Math.min(omega / Math.PI, 1) * 0.35 * Math.sin(Math.PI * t);
+    var so = Math.sin(omega);
+    var s1, s2;
+    if (Math.abs(so) < 1e-6) { s1 = 1 - t; s2 = t; }
+    else { s1 = Math.sin((1 - t) * omega) / so; s2 = Math.sin(t * omega) / so; }
     return {
-      x: mt * mt * p0.x + 2 * mt * t * ctrl.x + t * t * p1.x,
-      y: mt * mt * p0.y + 2 * mt * t * ctrl.y + t * t * p1.y,
-      z: mt * mt * p0.z + 2 * mt * t * ctrl.z + t * t * p1.z
+      x: (s1 * a.x + s2 * b.x) * lift,
+      y: (s1 * a.y + s2 * b.y) * lift,
+      z: (s1 * a.z + s2 * b.z) * lift
     };
   }
   function norm(p) {
@@ -928,6 +944,16 @@
   //   kind 取 COLORS 的键：scout / probe / brute / load / hit / own / data
   window.__event = function (ev) {
     ev = ev || {};
+
+    // 收线：这条 job 的弧压暗、过几秒退场。
+    // 不带 `kind` 也行 —— 它不画新线，只是给已有那条打个标记
+    if (ev.close) {
+      for (var ci = 0; ci < arcs.length; ci++) {
+        if (arcs[ci].job === ev.close) { arcs[ci].done = true; break; }
+      }
+      return true;
+    }
+
     var c = COLORS[ev.kind] || COLORS.hit;
     var kind = { tag: ev.tag || c.name, c: c };
 
@@ -949,6 +975,35 @@
     }
     if (!a || !b) return;
 
+    // 一条真弧：**留住**，不走完就扔。
+    //
+    // `persist` 让它一直是整条（tail=0），`stops` 是走过的阶段色 ——
+    // Swift 那边每推一条 stage 事件，`kind` 就变一次，这里把新颜色追加进去，
+    // 整条弧按 t 在色串里插值，就是「起点淡青、终点按最后阶段定色」那个彩虹。
+    // `job` 是给收线用的：job_end 的时候按它把弧标成 done，压暗退场
+    var jobId = ev.job || '';
+    var existing = null;
+    if (jobId) {
+      for (var ai = 0; ai < arcs.length; ai++) {
+        if (arcs[ai].job === jobId && !arcs[ai].done) { existing = arcs[ai]; break; }
+      }
+    }
+    if (existing) {
+      // 同一条 job 的下一个阶段：只追加颜色、换标签，不新开一条线
+      var hexNow = (kind.c && kind.c.hex) || '7EE7FF';
+      if (!existing.stops) existing.stops = [hexNow];
+      if (existing.stops[existing.stops.length - 1] !== hexNow) existing.stops.push(hexNow);
+      existing.kind = kind;
+      total++;
+      pushFeed(
+        (ev.from && ev.from.ip) || (SELF && SELF.ip) || 'LOCAL',
+        (ev.to && ev.to.ip) || (TGT && TGT.ip) || 'TARGET',
+        kind
+      );
+      updateStatus();
+      return true;
+    }
+
     arcs.push({
       p0: a, p1: b,
       ctrl: ctrlBetween(a, b),
@@ -956,7 +1011,11 @@
       speed: 0.0085,
       kind: kind,
       fixed: true,
-      real: true
+      real: true,
+      persist: true,
+      job: jobId,
+      stops: [(kind.c && kind.c.hex) || '7EE7FF'],
+      alpha: 1
     });
 
     total++;
@@ -1288,12 +1347,37 @@
     }
   }
 
+  // 两条颜色之间插值，`stops` 用
+  function lerpHex(a, b, t) {
+    a = String(a).replace('#', ''); b = String(b).replace('#', '');
+    var ar = parseInt(a.substr(0, 2), 16), ag = parseInt(a.substr(2, 2), 16), ab = parseInt(a.substr(4, 2), 16);
+    var br = parseInt(b.substr(0, 2), 16), bg = parseInt(b.substr(2, 2), 16), bb = parseInt(b.substr(4, 2), 16);
+    var r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
+    return (r < 16 ? '0' : '') + r.toString(16) + (g < 16 ? '0' : '') + g.toString(16) + (bl < 16 ? '0' : '') + bl.toString(16);
+  }
+
+  // 一条弧在 t 处什么颜色。
+  // `arc.stops` 是**走过的阶段色**（recon→probe→…→exfil 一路攒下来的），
+  // 整条弧按 t 在串里插值，就是那条「起点淡青、终点按最后阶段定色」的彩虹。
+  // 没有 stops（演示弧那种）就退回单色
+  function arcColorAt(arc, t) {
+    var st = arc.stops;
+    if (!st || !st.length) return null;
+    if (st.length === 1) return st[0];
+    var f = Math.max(0, Math.min(0.999999, t)) * (st.length - 1);
+    var i = Math.floor(f);
+    return lerpHex(st[i], st[i + 1], f - i);
+  }
+
   function drawArcLine(arc, tail, head, colRGB, width) {
     // 分段画，按深度分死活：正面亮、背面不画。
     // 以前按 z 一律跳过背面，随机两点的中点落到背面时整条弧全被吃掉，
     // 屏幕上只剩球外边缘那一点线头，看着像没画
     var N = 26;
     ctx.lineCap = 'round';
+    var alpha = (arc.alpha === undefined ? 1 : arc.alpha);
+    if (alpha <= 0.02) return;
+    var gradient = !!(arc.stops && arc.stops.length);
     for (var s = 0; s < N; s++) {
       var t0 = tail + (head - tail) * (s / N);
       var t1 = tail + (head - tail) * ((s + 1) / N);
@@ -1301,13 +1385,17 @@
       var qb = project(bezier(arc.p0, arc.p1, arc.ctrl, t1));
       if (!(qa.z > 0 && qb.z > 0)) continue;   // 背面那一截被地球挡掉
 
+      var rgb = gradient ? arcColorAt(arc, (t0 + t1) / 2) : colRGB;
+      // 尾淡头亮，再乘整条的透明度（收线之后会压暗）
+      var a = (0.13 + 0.8 * (s / N)) * alpha;
+
       ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
-      ctx.strokeStyle = 'rgba(' + colRGB + ',0.13)';
+      ctx.strokeStyle = 'rgba(' + rgb + ',' + (a * 0.16).toFixed(3) + ')';
       ctx.lineWidth = width * 5.5;
       ctx.stroke();
 
       ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
-      ctx.strokeStyle = 'rgba(' + colRGB + ',0.92)';
+      ctx.strokeStyle = 'rgba(' + rgb + ',' + a.toFixed(3) + ')';
       ctx.lineWidth = width;
       ctx.stroke();
     }
@@ -1316,22 +1404,40 @@
   function drawArcs(dt) {
     for (var i = arcs.length - 1; i >= 0; i--) {
       var arc = arcs[i];
-      arc.t += arc.speed * dt * 60;
+      if (arc.t < 1) arc.t += arc.speed * dt * 60;
+
+      // 收线之后压暗、再退场。
+      // 演示弧（`persist` 没有）还是老样子 —— 跑完就扔，因为它本来就是背景噪音；
+      // 真事件来的弧（`window.__event` 打的 `persist: true`）要留住轨迹，
+      // job 结束之后再慢慢淡掉，别让一堆死线杵在球上挡视线
+      if (arc.alpha === undefined) arc.alpha = 1;
+      if (arc.done && !arc.doneAt) arc.doneAt = Date.now();
+      var want = 1;
+      if (arc.done) {
+        var age = (Date.now() - arc.doneAt) / 1000;
+        if (age < 3.5) want = 0.46;
+        else want = Math.max(0, 0.46 * (1 - (age - 3.5) / 2.5));
+      }
+      arc.alpha += (want - arc.alpha) * Math.min(1, dt * 4);
+      if (arc.done && arc.alpha < 0.02) { arcs.splice(i, 1); continue; }
 
       var head = Math.min(1, arc.t);
-      var tail = Math.max(0, arc.t - 0.44);
+      // 真弧画整条（走到哪停在哪儿），演示弧还是拖尾
+      var tail = arc.persist ? 0 : Math.max(0, arc.t - 0.44);
       var colRGB = hexToRgb(arc.kind.c && arc.kind.c.hex);
 
-      drawArcLine(arc, tail, head, colRGB, 1.4);
+      drawArcLine(arc, tail, head, colRGB, arc.persist ? 1.8 : 1.4);
 
       // 头部亮点
       if (head < 1) {
+        var hc = arcColorAt(arc, head);
+        var hRGB = hc ? hexToRgb(hc) : colRGB;
         var hp = bezier(arc.p0, arc.p1, arc.ctrl, head);
         var hq = project(hp);
         if (hq.z > 0) {
           var rg = ctx.createRadialGradient(hq.x, hq.y, 0, hq.x, hq.y, 10);
-          rg.addColorStop(0, 'rgba(' + colRGB + ',0.95)');
-          rg.addColorStop(1, 'rgba(' + colRGB + ',0)');
+          rg.addColorStop(0, 'rgba(' + hRGB + ',' + (0.95 * arc.alpha).toFixed(3) + ')');
+          rg.addColorStop(1, 'rgba(' + hRGB + ',0)');
           ctx.fillStyle = rg;
           ctx.beginPath();
           ctx.arc(hq.x, hq.y, 10, 0, Math.PI * 2);
@@ -1355,7 +1461,7 @@
         }
       }
 
-      if (arc.t >= 1.15) arcs.splice(i, 1);
+      if (!arc.persist && arc.t >= 1.15) arcs.splice(i, 1);
     }
   }
 
