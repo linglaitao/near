@@ -1782,13 +1782,20 @@ struct ChatView: View {
     /// 跑完就整条收掉 —— 空闲时不该在输入条上多一行字
     @ViewBuilder
     private var statusDock: some View {
+        // **重试中要单独说一句。**
+        //
+        // 引擎在 provider 出错时会自己重试（`llm-retry`：发一个 kind=error 的
+        // finish 分片 → 等一会儿 → 再发一次）。这期间这一轮还在跑，
+        // 界面上什么都没变 —— 看着像卡住。把那次失败的原因摆出来，
+        // 主人就知道「它在重试，不是断了」
+        let retryNote = EngineChatService.shared.lastAttemptFailure
         let line = Self.statusLine(store.stateKey,
                                   busy: store.busy,
                                   elapsed: store.elapsed,
                                   elapsedKnown: store.elapsedKnown)
         let tasks = store.backgroundTasks
 
-        if line != nil || tasks > 0 {
+        if line != nil || tasks > 0 || (retryNote != nil && store.busy) {
             HStack(spacing: 8) {
                 if let line {
                     HStack(spacing: 5) {
@@ -1800,6 +1807,20 @@ struct ChatView: View {
                             .foregroundStyle(Palette.dimFaint)
                             .lineLimit(1)
                     }
+                }
+
+                if let retryNote, store.busy {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 9, weight: .semibold))
+                        // 原因只取一行、截短：输入条上放不下整段 provider 原文，
+                        // 完整那句在「设置 → 引擎 → 诊断」里能看到
+                        Text("引擎在重试 · \(EngineChatService.oneLine(retryNote, limit: 28))")
+                            .font(.system(.caption2, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .foregroundStyle(Palette.warn)
                 }
 
                 Spacer(minLength: 0)

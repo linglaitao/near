@@ -304,24 +304,24 @@ final class EngineEventReducer {
 
     /// `turn/end` 的 `reason.kind` → 运行态。
     ///
-    /// `FinishReasonMap`（`dsh-llm/src/types.ts` 实证）一共五个值：
-    ///   stop / tool-calls / max-tokens / aborted / error
-    /// 其中 `aborted` 和 `error` 都带 **`failure: LlmFailure`** ——
-    /// 注意字段名是 `failure` 不是 `error`（`LlmFailure` 里面才有 message / code）。
-    /// 以前这里找 `reason["error"]`，永远找不到，原因就退化成那句干巴巴的
-    /// 「这一轮引擎出错了」；`Insufficient Balance` 这种真话全被吞掉
+    /// **`turn/end` 用的是 `TurnEndReasonMap`**（`dsh-api-session-controller`
+    /// 的 typert 声明实证），七个值：
+    ///   completed / aborted / blocked / error / max-tokens / interrupted / forked
+    /// `error` 带 **`reason.error: LlmFailure`**，`aborted` 带 `reason.reason`。
     ///
-    /// `max-tokens` 不算失败：内容还在，只是这轮截断了。
-    /// `aborted` 是主人按了停止，也不该报错 —— 那是他要的
+    /// ⚠️ 这个跟 chunk 的 `finish`（`FinishReasonMap`，字段叫 `failure`）
+    /// 是两个类型。上一版把它们当成一个、按 `failure` 找，于是这一处永远 miss，
+    /// 原因退化成「这一轮引擎出错了」—— 自检里那条
+    /// 「失败原因应带引擎原话」红的就是这个。
+    ///
+    /// `aborted` 是主人按了停止，不算失败；`max-tokens` 内容还在，只是截断
     private static func stateAfterTurnEnd(_ reason: [String: Any]) -> EngineRunState {
         let kind = reason["kind"] as? String ?? ""
         switch kind {
         case "error":
-            let message = EngineChatService.failureFrom(reason: reason) ?? "这一轮引擎出错了"
+            let message = EngineChatService.turnEndReason(reason) ?? "这一轮引擎出错了"
             return .failed(reason: message)
-        case "stop", "tool-calls", "max-tokens", "aborted", "completed",
-             "interrupted", "blocked", "forked", "":
-            // `completed` 那批是遥测侧老叫法，留着兼容
+        case "completed", "blocked", "aborted", "interrupted", "max-tokens", "forked", "":
             return .idle
         default:
             return .idle

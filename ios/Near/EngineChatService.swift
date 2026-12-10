@@ -517,6 +517,13 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private static let reconnectLimit = 5
     /// 一轮对话正在跑：这期间 socket 归它，重连别来抢
     private var streaming = false
+    /// 最近一次 provider 调用失败的原因（`finish` 分片里那个）。
+    ///
+    /// **只是留个证，不影响流的生死** —— 引擎自己会重试，
+    /// 真失败会由 `turn/end` 带最终原因上来。
+    /// 公开出去是为了让界面能说一句「这次调用失败了，引擎在重试」，
+    /// 否则一轮里安静得像卡住
+    @Published private(set) var lastAttemptFailure: String?
 
     /// 引擎起来没有
     private var target: (base: String, token: String)? {
@@ -1762,11 +1769,13 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
         case "turn/end":
             settleOpenTools()
-            // **`reason.failure`，不是 `reason.error`**（详见 `failureFrom`）。
-            // 按旧字段名找一定会漏，这一轮就静默结束 —— 界面上看着像
-            // 「发出去没反应」，其实引擎早说了余额不足
+            // 这一轮完了：不管成没成，重试痕迹都清掉。
+            // 不清的话下一轮开头就挂着上一轮那句「引擎在重试」
+            onMain { [weak self] in self?.lastAttemptFailure = nil }
+            // **用 `turnEndReason`，字段是 `reason.error`**（见那个函数的注释）。
+            // 注意别跟 chunk 的 `finish` 混 —— 那个字段叫 `failure`
             if let reason = data["reason"] as? [String: Any],
-               let why = Self.failureFrom(reason: reason) {
+               let why = Self.turnEndReason(reason) {
                 continuation.finish(throwing: EngineChatError.remote("turn/error", why))
                 return true
             }
@@ -1790,28 +1799,48 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// 从一段 `finish` 分片 / `turn/end` 的 `reason` 里捞出人话原因。
+    /// `turn/end` 的 `reason` 里捞人话原因。
     ///
-    /// **字段名是 `failure`，不是 `error`。** 引擎（`dsh-llm/src/types.ts`）：
-    ///   'aborted': { kind: 'aborted'; failure: LlmFailure }
-    ///   'error':   { kind: 'error';   failure: LlmFailure }
-    /// `LlmFailure` = { message, code, status?, requestId? }
+    /// **用 `error` 字段。** `turn/end` 用的是 `TurnEndReasonMap`
+    /// （`dsh-api-session-controller/lib/typert.host.js` 的声明实证）：
+    ///   error:        { kind: 'error';        error: LlmFailure }
+    ///   aborted:      { kind: 'aborted';      reason: TurnEndCancelCause }
+    ///   completed / blocked / max-tokens / interrupted / forked
+    /// 注意 `aborted` 带的是 `reason` 不是 `error`，而且它不算失败（主人按了停止）
     ///
-    /// 以前两处都按 `reason["error"]` 找 —— 永远找不到，于是：
-    ///   ① `turn/end` 不抛错，这一轮**静默结束**，界面上什么提示都没有
-    ///   ② reducer 的 `stateAfterTurnEnd` 也只认 error，原因写成那句干巴巴的
-    ///      「这一轮引擎出错了」，`Insufficient Balance` 这种真话全丢了
-    /// 主人截图里那条 `reason.failure.message` 就是这么被吞的
-    static func failureFrom(reason: [String: Any]) -> String? {
-        let kind = reason["kind"] as? String ?? ""
-        guard kind == "error" || kind == "aborted" else { return nil }
-        let f = reason["failure"] as? [String: Any] ?? [:]
+    /// ⚠️ **别跟 chunk 的 `finish` 混**：那是 `FinishReasonMap`，字段叫 `failure`。
+    /// 两个类型长得像、字段名不一样，用错就全捞不到（上一版就是这么错的）
+    static func turnEndReason(_ reason: [String: Any]) -> String? {
+        guard (reason["kind"] as? String) == "error" else { return nil }
+        let f = reason["error"] as? [String: Any] ?? [:]
+        return describe(f)
+    }
+
+    /// 一段 `LlmFailure` → 一句人话。两个类型共用同一个描述逻辑
+    private static func describe(_ f: [String: Any]) -> String {
         let message = (f["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let code = (f["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !message.isEmpty && !code.isEmpty { return "\(message)（\(code)）" }
         if !message.isEmpty { return message }
         if !code.isEmpty { return code }
-        return kind == "aborted" ? "这一轮被中止了" : "这一轮引擎出错了"
+        return "这一轮引擎出错了"
+    }
+
+    /// 一段 `finish` 分片里的 `LlmFailure` → 一句人话。
+    ///
+    /// **只用来记和提示，绝对不许拿它 `continuation.finish(throwing:)`。**
+    ///
+    /// 这是主人那个「模型重连前端直接显示断了」的根因：引擎的重试策略
+    /// （`dsh-llm-retry`）在 provider 出错时**先发一个 kind=error 的 finish 分片**，
+    /// 然后 append `llm/retry`、延迟、再重试 —— 这个 error 是「这次调用失败了，
+    /// 我要重试」，不是「这一轮完了」。上一版拿它抛错，等于把引擎自己正在
+    /// 自救的过程当成人死，界面立刻显示断开。而实际上几秒后它就重接连上了。
+    ///
+    /// 这一轮真正的界是 `turn/end`，只有它说什么才算什么
+    static func finishFailure(_ reason: [String: Any]) -> String? {
+        guard (reason["kind"] as? String) == "error" else { return nil }
+        let f = reason["failure"] as? [String: Any] ?? [:]
+        return describe(f)
     }
 
     private func emitChunk(_ chunk: [String: Any],
@@ -1824,20 +1853,22 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         case "reasoning-delta":
             if let s = chunk["text"] as? String, !s.isEmpty { continuation.yield(.thinking(s)) }
         case "finish":
-            // **这一片就是收尾信号，而且带着真原因。**
+            // **这一片不结束流。** 理由见 `finishFailure` 的注释 ——
+            // `kind=error` 在这里是「这次 provider 调用失败、引擎要重试」，
+            // 不是「这一轮完了」。真完了会走 `turn/end`。
             //
-            // 以前它在 default 里被记成「没认出来的流分片」然后扔掉 ——
-            // 所以主人换了个能用的 API，第一句正常、第二句直接断，
-            // 界面上只写「没认出来」，真正那句
-            // `Insufficient Balance (request_id: …)` 谁也看不到。
-            //
-            // `finish.reason.kind` 只有 `stop` / `tool-calls` / `max-tokens`
-            // 是正常收，`error` / `aborted` 才要抛
+            // 先记一笔（记成正常已知类型，不进「没认出来」那个缓冲）：
+            // 重试几次之后要是还没成，`turn/end` 会把最终原因带上来
             if let reason = chunk["reason"] as? [String: Any],
-               let why = Self.failureFrom(reason: reason) {
-                continuation.finish(throwing: EngineChatError.remote("turn/error", why))
+               let why = Self.finishFailure(reason) {
+                // **必须走 onMain。** 这里是流式读线程，直接写 `@Published`
+                // 就是那个 `crashDueToApplicationCallingMainThreadOnlyWebKitAPI
+                // FromBackgroundThread` 的老坑
+                onMain { [weak self] in self?.lastAttemptFailure = why }
             }
-            // 正常收（stop / tool-calls）什么都不用做：`turn/end` 才是这一轮的界
+        case "usage", "block-start", "block-end", "tool-call-delta":
+            // 已知的正常分片，界面上不单独画
+            break
         default:
             // 没认出来的分片类型：可能是新版本加了东西，进缓冲留个证
             recordUnknown("chunk:\(chunk["type"] as? String ?? "?")", raw: chunk, note: "没认出来的流分片")
