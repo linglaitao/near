@@ -1202,9 +1202,14 @@ struct ChatView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // 视觉只有 12pt 高，命中区补到 44。HIG 的最小可点面积，
+                // 一根细字条不补的话手指根本点不准
+                .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(summary.isEmpty ? "思考" : "思考：\(summary)")
+            .accessibilityHint(open ? "双击收起" : "双击展开全文")
 
             if open {
                 thinkingBody(m)
