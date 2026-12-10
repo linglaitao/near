@@ -68,8 +68,6 @@ struct ChatView: View {
     /// 哪几条消息的思考过程被展开了
     /// 点开「想过 N 字」弹的面板（跟工具详情一个路数）
     @State private var inspectThinking: ChatMessage? = nil
-    /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
-    @State private var expandBody: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
@@ -879,9 +877,6 @@ struct ChatView: View {
         min(Screen.width * 0.82, 360)
     }
 
-    /// 正文折叠的高度（约 12 行 + 内边距）
-    private static let bodyFoldHeight: CGFloat = 300
-
     /// 最后一条**她自己说的**正文长度。
     ///
     /// 流式回复时 `items.count` 不变，涨的只有这一条的字 —— 自动滚动要盯它。
@@ -893,29 +888,8 @@ struct ChatView: View {
         return 0
     }
     /// 折叠判定：callout 一行大约 18~20 个汉字
-    private static let charsPerLine = 20
-    private static let foldLineLimit = 12
-
-    /// 估一下这条正文会不会超过折叠高度。
-    ///
-    /// 不真量高度：气泡在 `LazyVStack` 里，量一次就是两趟布局，
-    /// 长列表滚动会跟着抖。按字数 + 换行数估算足够判断「该不该折」，
-    /// 折了之后 `frame(maxHeight:)` 才管实际裁切
-    private static func wouldOverflowBody(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        var lines = 0
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            lines += max(1, (raw.count + charsPerLine - 1) / charsPerLine)
-            if lines > foldLineLimit { return true }
-        }
-        return false
-    }
 
     private func bubble(_ m: ChatMessage) -> some View {
-        let folded = !expandBody.contains(m.id)
-        let foldable = Self.wouldOverflowBody(m.text)
-        let fadeBase: Color = m.role == .me ? Palette.meBottom : Palette.card
-
         return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
         // 思考块不在这儿了，挪到正文下面（见本函数末尾）
         // 带图的消息：图单独一排，画在气泡上方。
@@ -932,48 +906,13 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 18) }
 
-            // 正文。超长的默认折到 12 行，底部给「展开全部」——
-            // 折叠只裁**显示**：contextMenu / 选择文本 / 复制 / 分享都还挂着，
-            // 表格和代码块也不改布局，只是没展开的那段看不到
+            // **正文不折叠。**
+            //
+            // 以前超过 12 行就裁掉、底下给一个「展开全部」。可这是聊天记录，
+            // 她一条回复说了什么，本来就该完整摆在那儿 —— 读一半还得点一下，
+            // 而且折叠之后复制/选择文本都对不上眼睛看到的。长就长，滚动就是了
             VStack(alignment: .leading, spacing: 0) {
-                if foldable, folded {
-                    RichText(text: m.text, role: m.role)
-                        .frame(maxHeight: Self.bodyFoldHeight, alignment: .top)
-                        .clipped()
-                        .overlay(alignment: .bottom) {
-                            // 底部渐隐，让人看出来「下面还有」。用气泡自己的底色收尾，
-                            // 不然蓝气泡底下会压出一条白边
-                            LinearGradient(
-                                colors: [fadeBase.opacity(0), fadeBase],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: 34)
-                            .allowsHitTesting(false)
-                        }
-                } else {
-                    RichText(text: m.text, role: m.role)
-                }
-
-                if foldable {
-                    Button {
-                        Haptics.tap()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                            if folded { expandBody.insert(m.id) } else { expandBody.remove(m.id) }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(folded ? "展开全部" : "收起")
-                            Image(systemName: folded ? "chevron.down" : "chevron.up")
-                                .font(.system(size: 8, weight: .semibold))
-                        }
-                        .font(.system(.caption2, weight: .medium))
-                        .foregroundStyle(m.role == .me ? Palette.ink.opacity(0.66) : Palette.blue)
-                        .padding(.top, 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                RichText(text: m.text, role: m.role)
             }
                 .lineSpacing(5.6)
                 // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
