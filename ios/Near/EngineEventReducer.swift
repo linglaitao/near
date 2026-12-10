@@ -242,6 +242,13 @@ final class EngineEventReducer {
 
         case "user/message":
             if let msg = Self.userMessage(event) {
+                // **`items` 也要记一笔。**
+                // `appendAttempt` / `appendWholeMessage` / `startTool` 三处都往
+                // `self.items` 里追加了，唯独这条漏了 —— 于是启动自检拿 real.json
+                // 喂 8 条，期待「1 条气泡（主人说的）」，实际拿到 0 条，三项全红。
+                // 界面上看不出来（`AppStore` 只吃 `delta.upserts`），
+                // 但自检和幂等判断都以 `items` 为准
+                items.append(.msg(msg))
                 delta.upserts.append(.msg(msg))
             }
 
