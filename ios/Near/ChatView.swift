@@ -157,17 +157,18 @@ struct ChatView: View {
             }
             t.onTap = { p in
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
-                if store.faceMode {
-                    let top = Screen.top + CGFloat(store.role.faceTop)
-                    let side = CGFloat(store.role.faceSize)
-                    let cx = Screen.width / 2
-                    guard abs(p.x - cx) < side / 2,
-                          p.y > top, p.y < top + side else { return }
-                    bridge.send("window.dshNear && dshNear.pat('head')")
-                    return
-                }
-                guard p.y > Screen.top + 56, p.y < stageH * 0.8 else { return }
-                let head = p.y < stageH * 0.42
+                // **圆脸模式别再发 pat。**
+                //
+                // 圆脸时 `Live2DView` 是 `allowsHitTesting(true)`，手指能直接进到
+                // WebView，网页那边的 `bindInput` 自己判得出「按在脸上」。
+                // 这里再发一次就是同一个动作走两遍：bumpTouch 连加两次，
+                // 戳两下就跳到「别摸啦」，看着像她莫名其妙发脾气。
+                // （`Live2DScript.face` 那边会同步把 `nativeTap` 关掉，让网页接管）
+                if store.faceMode { return }
+                // 全身模式下 WebView 不接触摸（`allowsHitTesting(isFace)`），
+                // 摸她这条只能由原生补 —— 判据跟网页 `stampPart` 保持一致
+                guard p.y > Screen.top + 56, p.y < stageH * 0.62 else { return }
+                let head = p.y < stageH * 0.30
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
             }
         }

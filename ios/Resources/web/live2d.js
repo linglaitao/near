@@ -78,40 +78,69 @@
   }
 
   /* ---------- 外观参数（设置页滑块 → 原生 → 这里） ---------- */
-  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true, nativeGaze: false, recycleParams: false };
+  var cfg = { scale: 65, offsetY: 40, opacity: 100, followFinger: true, idleAnim: true, nativeGaze: false, nativeTap: false, recycleParams: false };
   var faceMode = false;
   // 圆脸取景：设置页那两根滑杆推过来的，没推过就用角色表里的默认值
   var faceOverride = { center: null, zoom: null };
 
-  /* ---------- 状态机 ---------- */
+  /* ---------- 状态机 ----------
+     这五个是「她正在干什么」。**跟引擎那五种运行态一一对上**，
+     不是随便取的：闲置 / 思考 / 调工具 / 回答 / 出错。
+
+     每个状态都带四样东西，缺一样就会「看着像没变」：
+       mood   委到哪张脸（走 EMOTION 那张候选表，找不到会自动叠第二层）
+       pose   头、身体、眼、呼吸的目标值（tickPose 每帧往这儿滑）
+       motion 有就顺手播一下（只在换状态那一刻播，不循环）
+       hair   头发 / 缎带 / 裙摆的摆动幅度 —— 光动头不动头发，看着像假人
+  */
   var STATES = {
     idle: {
       text: "在呢", mood: "neutral", dot: false, busy: false,
-      pose: { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 }
+      pose: { headX: 0, headY: 0, bodyX: 0, eyeY: 0, eyeOpen: 1, breath: 1 },
+      hair: 1.0
     },
+    /* 思考中：头往上偏一点、眼睛往上看、呼吸放浅 ——
+       人在想事情的时候是这个姿势，不是僵着 */
     thinking: {
       text: "正在想…", mood: "thinking", dot: true, busy: true,
-      pose: { headX: 9, headY: -7, bodyX: 3, eyeY: -0.45, eyeOpen: 1, breath: 0.85 }
+      pose: { headX: 9, headY: -7, bodyX: 3, eyeY: -0.45, eyeOpen: 1, breath: 0.85 },
+      hair: 0.55
     },
+    /* 调工具中（跑命令 / 搜文件）：头微低、眼睛向下看手上，
+       呼吸压得更浅 —— 在干活，不在发呆。表情走 writing 那一档（专注） */
+    tool: {
+      text: "在干活…", mood: "writing", dot: true, busy: true,
+      pose: { headX: -3, headY: 13, bodyX: -1, eyeY: 0.62, eyeOpen: 0.88, breath: 0.62 },
+      hair: 0.4,
+      // 小鱼那套里 `ketchup` / `openLid` 是「伸手拿东西」的意思，
+      // 干活时用最贴。找不到的模型直接跳过（`st.motion` 匹配不上就不播）
+      motion: "ketchup"
+    },
+    /* 回答中：头正回来、眼睛看回屏幕、呼吸放开 */
     writing: {
       text: "写着呢…", mood: "writing", dot: true, busy: true,
-      pose: { headX: 0, headY: 11, bodyX: 0, eyeY: 0.5, eyeOpen: 0.92, breath: 0.7 }
+      pose: { headX: 0, headY: 11, bodyX: 0, eyeY: 0.5, eyeOpen: 0.92, breath: 0.7 },
+      hair: 0.8
     },
     success: {
       text: "办好了", mood: "happy", dot: false, busy: false, back: 2400,
-      pose: { headX: -4, headY: -5, bodyX: -2, eyeY: -0.2, eyeOpen: 1, breath: 1.2 }
+      pose: { headX: -4, headY: -5, bodyX: -2, eyeY: -0.2, eyeOpen: 1, breath: 1.2 },
+      hair: 1.35
     },
     fail: {
       text: "没弄成", mood: "sad", dot: false, busy: false, back: 2600,
-      pose: { headX: 3, headY: 15, bodyX: 2, eyeY: 0.55, eyeOpen: 0.8, breath: 0.65 }
+      pose: { headX: 3, headY: 15, bodyX: 2, eyeY: 0.55, eyeOpen: 0.8, breath: 0.65 },
+      hair: 0.5
     },
     incoming: {
       text: "来消息了", mood: "surprised", dot: true, busy: false, back: 1600,
-      pose: { headX: 0, headY: -10, bodyX: 0, eyeY: -0.3, eyeOpen: 1.15, breath: 1.1 }
+      pose: { headX: 0, headY: -10, bodyX: 0, eyeY: -0.3, eyeOpen: 1.15, breath: 1.1 },
+      hair: 1.5
     },
     idleLong: {
       text: "睡着了…", mood: "sleepy", dot: false, busy: false,
-      pose: { headX: 13, headY: 17, bodyX: 6, eyeY: 0.6, eyeOpen: 0, breath: 1.5 }
+      pose: { headX: 13, headY: 17, bodyX: 6, eyeY: 0.6, eyeOpen: 0, breath: 1.5 },
+      hair: 0.3
     }
   };
 
@@ -539,14 +568,39 @@
 
   var stateTimer = null;
   var currentState = "idle";
+  /// 头发 / 缎带 / 裙摆的摆幅倍数。跟状态滑过去，不硬跳 ——
+  /// 硬跳的时候头发会「啪」地一顿，比不动还假
+  var hairNow = 1.0, hairTo = 1.0;
+  /// 上一个非终态的状态。终态（success / fail / incoming）收回 idle 时
+  /// 要退回到「她本来在干什么」，不能一律回 idle —— 一轮对话里她是在「回答中」
+  /// 出了个错，退完还该是回答中
+  var lastWorkState = "idle";
+  /// 最近一次换状态的时刻。调试台里「3 秒前换的」全靠它
+  var lastStateAt = 0;
 
   function setState(key) {
     var st = STATES[key] || STATES.idle;
     currentState = key;
+    lastStateAt = performance.now();
     clearTimeout(stateTimer);
     setPose(st.pose);
+    hairTo = (st.hair != null) ? st.hair : 1.0;
     if (st.mood) setEmotion(st.mood);
-    if (st.back) stateTimer = setTimeout(function () { setState("idle"); }, st.back);
+    // 换状态那一刻顺手播一下动作（有才播）。**不循环** ——
+    // 一进「思考」就无限播同一个动作，看着像卡带
+    if (st.motion && model) {
+      try {
+        var pool = motions.filter(function (m) {
+          return String(m).toLowerCase() === String(st.motion).toLowerCase();
+        });
+        if (pool.length) model.motion(pool[0]);
+      } catch (e) {}
+    }
+    if (!st.back) lastWorkState = key;
+    if (st.back) {
+      var back = st.back;
+      stateTimer = setTimeout(function () { setState(lastWorkState); }, back);
+    }
     startRecycle();   // 换状态顺手把动作留下的自定义参数收一收
     post({ type: "state", state: key, text: st.text, busy: !!st.busy });
   }
@@ -628,6 +682,10 @@
   function react(part) {
     touchedAt = performance.now();
     var n = bumpTouch();
+    // 数一次：调试台和自动化都得确认「这下到底进没进来」。
+    // 以前只能靠眼睛看表情变没变，一次点击算两遍也看不出来
+    HOOK.pats = (HOOK.pats || 0) + 1;
+    HOOK.lastPat = { part: part, n: n, at: Math.round(touchedAt) };
     if (n >= 4) {
       setEmotion("annoyed");
       post({ type: "tap", part: part, count: n, text: "别摸啦" });
@@ -687,32 +745,158 @@
     react._t = setTimeout(function () { setEmotion("neutral"); }, 2600);
   }
 
+  /* ---------- 交互：跟手指 / 点一下 / 摸头 ----------
+
+     三件事，三套手感，别混：
+
+       跟手   move            视线跟着手指走（已有）
+       点一下 down → up       同一点按下抬起、位移小、时间短 → react()
+       摸头   down 之后按住 / 来回揉
+              跟「点一下」靠时间与位移分开：
+                按下去不到 320ms 且几乎没动 = 点
+                按住超过 420ms，或者来回揉了几次 = 摸
+
+     以前只有「点一下」：手指按住她不放，她一点反应都没有，像块贴图。
+     摸头这个动作在手机上就是「按住揉」，不是「点」。
+
+     **跟 `nativeGaze` 的分工**（App 里它是开着的）：
+       点一下 —— 归原生。`ChatView` 的 GazeTracker 已经判好了点在不在她身上
+                （圆脸按圆心半径、全身按纵坐标），然后调 `dshNear.pat()`。
+                网页这边要是也接，一次点击会走两遍 bumpTouch，
+                连戳两下就跳到「别摸啦」，看着像她莫名其妙生气
+       按住揉 —— 归网页。原生那层没有这个手势，这才是真正缺的那个
+       跟手   —— 归原生（`pointAt` 里 `cfg.nativeGaze` 自己会跳过）
+  */
   function bindInput() {
     var el = app.view;
+    var downAt = 0, downX = 0, downY = 0, downPart = null;
+    var stroking = false, lastStroke = 0, moves = 0;
+    var holdTimer = null;
 
-    el.addEventListener("pointermove", function (e) { pointAt(e.clientX, e.clientY); }, { passive: true });
+    /// 这个 y 落没落在她身上。落在身上返回 part，落在空处返回 null ——
+    /// 那一下就不该有反应（画面大半是空的，点哪儿都动一下才假）
+    function stampPart(clientY) {
+      var h = stageH();
+      if (!h) return null;
+      var rel = clientY / h;
+      if (faceMode) return "head";            // 圆脸：整块都是脸
+      if (rel < 0.30) return "head";          // 全身：上 30% 是头
+      if (rel < 0.62) return "body";          // 腰以上算身子
+      return null;                            // 下半截透明，不接
+    }
+
+    function stopHold() {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+
+    function down(clientY) {
+      downAt = performance.now();
+      downY = clientY;
+      downPart = stampPart(clientY);
+      stroking = false;
+      moves = 0;
+      stopHold();
+      // 按住不放也算在摸 —— 一直按着她该有反应
+      holdTimer = setTimeout(function () {
+        if (!downAt || !downPart) return;
+        if (performance.now() - downAt < 420) return;
+        stroking = true;
+        react(downPart);
+      }, 440);
+    }
+
+    /// 按住期间来回揉：每 4 次移动算一次「揉」，带冷却，别一路划一路叫
+    function stroke(clientY) {
+      if (!downAt) return;
+      moves++;
+      if (moves % 4 !== 0) return;
+      var now = performance.now();
+      if (now - lastStroke < 260) return;
+      lastStroke = now;
+      if (!downPart) return;
+      stroking = true;
+      react(downPart);
+    }
+
+    function up(clientX, clientY) {
+      stopHold();
+      if (!downAt) return;
+      // **坐标可能拿不到。** `touchend` 的 `changedTouches` 在部分
+      // 合成事件 / 空点上会是空的；以前那一支直接把 downAt 清零走人，
+      // 于是「点一下」整下被吃掉 —— 只有按住才有效果，短按毫无反应。
+      // 拿不到就用按下时记的那一点，位移算 0
+      var hasXY = (typeof clientX === "number" && typeof clientY === "number");
+      var dt = performance.now() - downAt;
+      var dist = hasXY ? (Math.abs(clientX - downX) + Math.abs(clientY - downY)) : 0;
+      downAt = 0;
+      if (stroking) return;                 // 已经摸过了，别再补一个「点」
+      // **点一下谁负责，由 nativeTap 说。**
+      //
+      // 圆脸模式：WebView 能接触摸（`allowsHitTesting(true)`），交给网页 ——
+      //   它知道手指落在脸上哪个部位，也接得住「按住揉」。
+      //   原生再发一次的话 bumpTouch 连加两次，戳两下就跳到「别摸啦」
+      // 全身模式：WebView 不接触摸，只能由原生补那一下
+      if (cfg.nativeTap) return;
+      if (dt > 320 || dist > 14) return;    // 拖拽 / 长按：不算点
+      if (!downPart) return;
+      react(downPart);
+    }
+
+    // ---------- 事件绑定 ----------
+    //
+    // **只绑一套。** iOS 上手指按下去，`pointerdown` 和 `touchstart` 都会到
+    // （后者是兼容事件），两套都绑等于一次按下算两遍：downAt 被覆盖、
+    // moves 翻倍、按住计时器起两个。以前分开绑两条是因为没写清楚谁管谁，
+    // 结果「揉四下」实际揉两下就触发了。
+    //
+    // 优先 Pointer Events（iOS 13+ 都有）；万一没有才退回 touch。
+    var usePointer = typeof window.PointerEvent === "function";
+
+    if (usePointer) {
+      el.addEventListener("pointermove", function (e) {
+        pointAt(e.clientX, e.clientY);
+        stroke(e.clientY);
+      }, { passive: true });
+
+      el.addEventListener("pointerdown", function (e) {
+        pointAt(e.clientX, e.clientY);
+        downX = e.clientX;
+        down(e.clientY);
+      }, { passive: true });
+
+      el.addEventListener("pointerup", function (e) {
+        // 同 touchend：坐标拿不到就让 `up` 退用按下时那一点
+        var has = (typeof e.clientX === "number" && typeof e.clientY === "number");
+        if (has) up(e.clientX, e.clientY); else up();
+      }, { passive: true });
+      el.addEventListener("pointercancel", function () { stopHold(); downAt = 0; }, { passive: true });
+      el.addEventListener("pointerleave", function () { stopHold(); downAt = 0; }, { passive: true });
+      return;
+    }
+
+    el.addEventListener("touchstart", function (e) {
+      var t = e.touches[0]; if (!t) return;
+      if (e.cancelable) e.preventDefault();
+      pointAt(t.clientX, t.clientY);
+      downX = t.clientX;
+      down(t.clientY);
+    }, { passive: false });
+
     el.addEventListener("touchmove", function (e) {
       var t = e.touches[0]; if (!t) return;
       if (e.cancelable) e.preventDefault();
       pointAt(t.clientX, t.clientY);
+      stroke(t.clientY);
     }, { passive: false });
 
-    function down(clientX, clientY) {
-      // 同上：原生在驱动摸头时不重复，否则一次点击会走两遍 bumpTouch
-      if (cfg.nativeGaze) return;
-      pointAt(clientX, clientY);
-      var h = stageH();
-      var rel = clientY / h;
-      // 圆脸模式：整块都是脸；全屏模式：上 26% 算头
-      react(faceMode ? "head" : (rel < 0.26 ? "head" : "body"));
-    }
+    el.addEventListener("touchend", function (e) {
+      var t = e.changedTouches && e.changedTouches[0];
+      // 拿不到坐标就传 undefined，`up` 会退用按下时记的那点
+      if (t) up(t.clientX, t.clientY); else up();
+    }, { passive: true });
 
-    el.addEventListener("pointerdown", function (e) { down(e.clientX, e.clientY); }, { passive: true });
-    el.addEventListener("touchstart", function (e) {
-      var t = e.touches[0]; if (!t) return;
-      if (e.cancelable) e.preventDefault();
-      down(t.clientX, t.clientY);
-    }, { passive: false });
+    el.addEventListener("touchcancel", function () { stopHold(); downAt = 0; }, { passive: true });
   }
 
   /* ---------- 主循环 ---------- */
@@ -774,6 +958,8 @@
       pose.eyeY += (poseTo.eyeY - pose.eyeY) * 0.08;
       pose.eyeOpen += (poseTo.eyeOpen - pose.eyeOpen) * 0.12;
       pose.breath += (poseTo.breath - pose.breath) * 0.04;
+      // 头发摆幅也滑，别硬跳
+      hairNow += (hairTo - hairNow) * 0.05;
 
       // 情绪第二层：慢慢滑过去，别一下跳。
       // 拽得太快（0.3 以上）看着像被人按了一下开关，不像表情
@@ -891,18 +1077,22 @@
         setP("ParamEyeROpen", pose.eyeOpen * squint);
       }
 
-      // 缎带 / 马尾带动静（小鱼专有参数，没有就跳过）
-      var swayV = Math.sin(t * 0.55) * 1.2;
+      // 缎带 / 马尾带动静（小鱼专有参数，没有就跳过）。
+      //
+      // 摆幅跟状态走（`STATES[..].hair`）：想事情的时候人是静的，头发几乎不动；
+      // 报完了松一口气，头发晃得多一点。所有状态都用一个 1.0 的话，
+      // 不管她"在干嘛"头发都一个节奏，看着就是一段循环动画在自转
+      var swayV = Math.sin(t * 0.55) * 1.2 * hairNow;
       setP("ribbonX1", swayV);
       setP("ribbonX2", swayV * 1.35);
       setP("ribbonX3", swayV * 1.6);
-      setP("ribbonY1", Math.sin(t * 1.35) * 1.8);
-      setP("ribbonY2", Math.sin(t * 1.35 + 0.4) * 2.0);
+      setP("ribbonY1", Math.sin(t * 1.35) * 1.8 * hairNow);
+      setP("ribbonY2", Math.sin(t * 1.35 + 0.4) * 2.0 * hairNow);
       setP("LRibbonX1", swayV * 0.9);
       setP("RRibbonX1", swayV * 0.9);
       setP("ShortPonytailX1", swayV * 0.85);
       setP("ShortPonytailX2", swayV * 1.1);
-      setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4);
+      setP("ShortPonytailY", Math.sin(t * 1.05) * 1.4 * hairNow);
 
       // 动作残留回收放最后：这一帧该写的都写完了，再把动作留下的尾巴收掉
       recycleTick();
@@ -1102,6 +1292,7 @@
       if (obj.opacity != null) cfg.opacity = +obj.opacity;
       if (obj.followFinger != null) cfg.followFinger = !!obj.followFinger;
       if (obj.nativeGaze != null) cfg.nativeGaze = !!obj.nativeGaze;
+      if (obj.nativeTap != null) cfg.nativeTap = !!obj.nativeTap;
       if (obj.idleAnim != null) cfg.idleAnim = !!obj.idleAnim;
       if (obj.recycleParams != null) cfg.recycleParams = !!obj.recycleParams;
       if (Object.prototype.toString.call(obj.hideParts) === "[object Array]") {
@@ -1125,6 +1316,10 @@
     pat: function (part) {
       react(part === "body" ? "body" : "head");
       return true;
+    },
+    // 现在是什么状态。调试台和原生拿它核对「推过去的那个状态到底生没生效」
+    current: function () {
+      return { state: currentState, hair: Math.round(hairNow * 100) / 100, since: lastStateAt };
     },
     // 调姿态。这六个值原来是 states 表里写死的，想改只能动源码重打包；
     // 有了这个口子，调试台和以后的「表情联动」都能实时推。
@@ -1156,6 +1351,8 @@
         mode: HOOK.mode, poseCalls: HOOK.poseCalls, writeFails: HOOK.writeFails,
         custom: HOOK.custom,                       // 自定义参数个数（回收只碰这些）
         recycle: RECYCLE ? RECYCLE.t : -1,         // -1 = 没在回收
+        pats: HOOK.pats || 0,                      // react() 被调过几次
+        lastPat: HOOK.lastPat || null,             // 最后一次摸的是哪儿、第几下了
         err: HOOK.err || null
       };
     },

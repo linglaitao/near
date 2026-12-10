@@ -135,6 +135,23 @@
       </div>
 
       <div class="sec">
+        <div class="t">引擎联动 <span id="linkStat">—</span></div>
+        <div class="chips">
+          <button data-phase="thinking">思考中</button>
+          <button data-phase="tool">调工具</button>
+          <button data-phase="writing">回答中</button>
+          <button data-phase="success">完成</button>
+          <button data-phase="fail">出错</button>
+        </div>
+        <div class="chips" style="margin-top:6px">
+          <button id="linkPlay">▶ 跑一遍完整一轮</button>
+          <button id="linkPat">摸摸头</button>
+          <button id="linkStop">停止</button>
+        </div>
+        <div class="note">这一排就是在模拟 App 里引擎推过来的运行态。点「跑一遍」看它们自己串起来：想 → 跑命令 → 写字 → 办好。摸头是按住她不放，不是点一下。</div>
+      </div>
+
+      <div class="sec">
         <div class="t">表情 <span id="exprN">0</span></div>
         <div class="chips" id="exprs"></div>
       </div>
@@ -321,6 +338,74 @@
       }
     }
     fill();
+
+    // ---------- 引擎联动：模拟 App 里推过来的运行态 ----------
+    //
+    // 这一层不是花架子 —— 它就是 App 里 `AppStore.applyRunState` 干的事：
+    // 引擎事件判出「在想 / 在跑命令 / 在写」之后，往网页推一个 state key。
+    // 在这儿能一键跑完整一轮，才能在真机上出问题之前看出来哪一档不对。
+    (function engineLink() {
+      var PHASE_TEXT = {
+        thinking: '思考中', tool: '调工具', writing: '回答中',
+        success: '完成', fail: '出错'
+      };
+      var timer = null, seq = [];
+
+      function setPhase(p, note) {
+        try { api().state(p); } catch (e) {}
+        $('linkStat').textContent = (PHASE_TEXT[p] || p) + (note ? ' · ' + note : '');
+        Array.prototype.forEach.call(
+          document.querySelectorAll('[data-phase]'), function (b) {
+            b.classList.toggle('on', b.getAttribute('data-phase') === p);
+          });
+      }
+
+      Array.prototype.forEach.call(
+        document.querySelectorAll('[data-phase]'), function (b) {
+          b.addEventListener('click', function () {
+            stop();
+            setPhase(b.getAttribute('data-phase'));
+          });
+        });
+
+      $('linkPat').addEventListener('click', function () {
+        try { api().pat('head'); } catch (e) {}
+      });
+
+      function stop() {
+        if (timer) { clearTimeout(timer); timer = null; }
+        seq = [];
+        $('linkPlay').textContent = '▶ 跑一遍完整一轮';
+      }
+      $('linkStop').addEventListener('click', function () {
+        stop();
+        setPhase('idle', '手动停');
+      });
+
+      /// 一条真的事件序列：想 → 跑命令（两次）→ 写字 → 办好
+      var RUN = [
+        ['thinking', 1400, '拆需求'],
+        ['tool', 1600, 'ls'],
+        ['thinking', 700, '看结果'],
+        ['tool', 1500, 'grep'],
+        ['thinking', 600, '定位到了'],
+        ['writing', 2200, '写答案'],
+        ['success', 2400, '收工']
+      ];
+
+      $('linkPlay').addEventListener('click', function () {
+        stop();
+        seq = RUN.slice();
+        $('linkPlay').textContent = '■ 停';
+        step();
+        function step() {
+          if (!seq.length) { stop(); return; }
+          var it = seq.shift();
+          setPhase(it[0], it[2]);
+          timer = setTimeout(step, it[1]);
+        }
+      });
+    })();
 
     // ---------- 探针 ----------
     var PLOT = ['ParamAngleX', 'ParamAngleY', 'AngleX', 'AngleY', 'ParamBodyAngleX'];

@@ -82,6 +82,15 @@ final class AppStore: ObservableObject {
     /// 后面的 `line` / `stage` 只带 job。画弧要「stage + target」，所以得
     /// 按 job 记着；`job_end` 时删掉，不留残账
     private var jobTargets: [String: String] = [:]
+    /// 上一刻引擎是不是在跑。用来判「这一轮刚结束」——
+    /// 收工才报「办好了」，冷启动不报
+    private var wasRunning = false
+    /// 这一轮她处在哪一段：想 → 跑工具 → 写回答。
+    /// **由引擎事件推**，不是猜的：`assistant/attempt` 带 reasoning 就是"在想"，
+    /// `tool/call` 就是"在跑命令"，只有正文 chunk 就是"在写"
+    private var characterPhase = "thinking"
+    /// 上一次真正推给角色的 phase。不记的话一直 "running" 时每批事件都会重推一遍
+    private var pushedPhase = ""
 
     /// 乐观更新：已经画到屏幕上、但引擎还没回 `user/message` 的那几条。
     /// 键是那条气泡的本地 id。引擎的正式条目一到就把它顶掉 ——
@@ -803,6 +812,28 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 一条 `assistant/attempt` 里有没有推理正文。
+    ///
+    /// 认三种形状：`reasoning-chunks`（批量）、`chunk` 里 `type=reasoning-delta`、
+    /// 以及 `content` 里 `type=reasoning` 的 part —— 三种引擎版本都发过
+    private static func hasReasoning(_ data: [String: Any]) -> Bool {
+        if let arr = data["reasoning-chunks"] as? [String], !arr.isEmpty { return true }
+        if let chunk = data["chunk"] as? [String: Any],
+           (chunk["type"] as? String) == "reasoning-delta" { return true }
+        if let arr = data["reasoning-chunks"] as? [Any], !arr.isEmpty { return true }
+        return false
+    }
+
+    /// 有没有正文分片。只看文本，不看工具调用
+    private static func hasText(_ data: [String: Any]) -> Bool {
+        if let chunk = data["chunk"] as? [String: Any],
+           (chunk["type"] as? String) == "text-delta",
+           let s = chunk["text"] as? String, !s.isEmpty { return true }
+        if let arr = data["text-chunks"] as? [String], !arr.isEmpty { return true }
+        if let arr = data["text-chunks"] as? [Any], !arr.isEmpty { return true }
+        return false
+    }
+
     /// 一批事件一次性收口：**只在最后写一次 `items`**
     private func applyEngineBatch(_ batch: [EngineSessionEvent]) {
         var collected: [ChatItem] = []
@@ -810,6 +841,24 @@ final class AppStore: ObservableObject {
         var elapsedMs: Double?
 
         for event in batch {
+            // **她正处在哪一段，就在这儿判。** 引擎事件是唯一真相：
+            // 带 `reasoning` 的 chunk 是"在想"，`tool/call` 是"在跑命令"，
+            // 只有 `text-delta` 是"在写字"。
+            //
+            // 放在主线程的这批里判 —— `ingest` 可能从后台回调进来，
+            // 在那儿写 `characterPhase` 就和这里的读构成数据竞争
+            switch event.type {
+            case "tool/call", "tool/result":
+                characterPhase = "tool"
+            case "assistant/attempt":
+                if Self.hasReasoning(event.data) { characterPhase = "thinking" }
+                else if Self.hasText(event.data) { characterPhase = "writing" }
+            case "turn/start":
+                characterPhase = "thinking"
+            default:
+                break
+            }
+
             let delta = reducer.feed(event)
             if !delta.upserts.isEmpty { collected.append(contentsOf: delta.upserts) }
             state = delta.state
@@ -906,15 +955,38 @@ final class AppStore: ObservableObject {
         }
 
         // 角色那侧跟运行态走（表情是本地偏好，但"现在在跑"这件事是引擎说的）。
-        // 传给网页的那几个 key 必须还是它认识的老四个（idle / thinking /
-        // writing / fail）—— 网页端（`live2d.html`）只认这套，换成
-        // "running"/"waiting" 它就不动了
-        if keyChanged {
+        //
+        // **状态要细分到「她在干什么」**，不能只有「在跑 / 没跑」两档 ——
+        // 一眼看过去，思考、跑命令、写回答长得一模一样，那这个角色就只是个
+        // 转圈动画。`live2d.js` 的 STATES 里每一档都有自己的头身角度、
+        // 眼高、呼吸深浅和头发摆幅。
+        //
+        // 传给网页的 key 必须是它认识的那几个（见 `live2d.js` 的 STATES）：
+        //   idle / thinking / tool / writing / success / fail
+        //
+        // **两件事都要判**：`key` 变了（在跑 ↔ 没跑），或者 `characterPhase` 变了
+        // （思考 → 跑命令 → 写回答）。只判前者的话，一轮对话里她从「想」切到
+        // 「跑命令」时状态键一直是 "running"，角色就永远摆着「正在想」那个姿势
+        let phaseChanged = characterPhase != pushedPhase
+        if keyChanged || (phaseChanged && key == "running") {
+            // 这一轮是不是刚结束（从「在跑」落到「不跑」）—— 才报「办好了」
+            let justFinished = wasRunning && !state.isRunning
             switch key {
-            case "running", "waiting": pump(.state("thinking"))
-            case "fail": pump(.state("fail"))
-            default: pump(.state("idle"))
+            case "running":
+                pump(.state(characterPhase))
+                pushedPhase = characterPhase
+            case "waiting":
+                pump(.state("thinking"))
+            case "fail":
+                pump(.state("fail"))
+            default:
+                // 正常收工给一个「办好了」，让她有个收尾的表情；
+                // 冷启动那次（没跑过任何东西）别报喜
+                pump(.state(justFinished ? "success" : "idle"))
+                // 回 idle 之后，下次再开跑时 phase 该重新算一遍
+                pushedPhase = ""
             }
+            wasRunning = state.isRunning
         }
     }
 

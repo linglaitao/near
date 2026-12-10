@@ -284,10 +284,14 @@ enum Live2DScript {
         // 这两个部件在大鱼身上是黑鼻子，在小鱼身上是「脸蛋」和别的东西 ——
         // 之前不判角色一律藏，小鱼的脸就整个没了。只对大鱼生效
         let parts = (s.character == .big && s.hideNose) ? "['Part10','Part46']" : "[]"
+        // `nativeTap` = 全身形态（`fullBody == true`）。那种形态下 WebView 不接触摸
+        // （`Live2DView` 的 `allowsHitTesting(isFace)`），点她只能由原生补。
+        // 圆脸形态 WebView 能接，交给网页自己判 —— 两边都发的话
+        // bumpTouch 连加两次，戳两下就跳到「别摸啦」
         let js = """
         (function(){
           if (!window.dshNear) return false;
-          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),nativeGaze:true,idleAnim:\(s.idleAnim),hideParts:\(parts),faceCenter:\(String(format: "%.3f", s.faceCenter)),faceZoom:\(String(format: "%.2f", s.faceZoom))});
+          dshNear.setConfig({scale:\(Int(s.scale)),offsetY:\(Int(s.offsetY)),opacity:\(Int(s.opacity)),followFinger:\(s.followFinger),nativeGaze:true,nativeTap:\(s.fullBody),idleAnim:\(s.idleAnim),hideParts:\(parts),faceCenter:\(String(format: "%.3f", s.faceCenter)),faceZoom:\(String(format: "%.2f", s.faceZoom))});
           return true;
         })();
         """
