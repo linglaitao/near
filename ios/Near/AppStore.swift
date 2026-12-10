@@ -1258,14 +1258,17 @@ final class AppStore: ObservableObject {
                     }
                 }
             } catch {
-                // **把引擎给的错误码也带上**：光说「服务器发出错误的响应」
-                // 我连是请求没进去、还是模型那头拒了都分不出来
-                var msg = (error as? EngineChatService.EngineChatError)?.errorDescription
+                // **错误原文要一个字都别丢。**
+                //
+                // 以前这里只拼又拼一遍 code：`errorDescription` 里已经带着
+                // `（code）` 了，后面再 `+= "（\(code)）"` 会变成
+                // `Insufficient Balance（turn/error）（turn/error）`。
+                // 更要紧的是以前引擎压根没把 `reason.failure.message` 交上来
+                // （字段名找错了，见 `EngineChatService.failureFrom`），
+                // 主人只看到「没认出来」，真实原因余额不足一个字没露
+                let msg = (error as? EngineChatService.EngineChatError)?.errorDescription
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
-                if case .remote(let code, _)? = error as? EngineChatService.EngineChatError {
-                    msg += "（\(code)）"
-                }
                 appendNotice("断了：\(msg)")
             }
 

@@ -486,6 +486,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private var boundBase: String?
     private var sessionId: String?
     private var socket: URLSessionWebSocketTask?
+    /// 每关一次 socket 就 +1。**收尾的那次关闭要认代数** ——
+    /// 上一轮的 `onTermination` 是异步排队的，等它跑到时下一轮可能已经把
+    /// 新 socket 开好了；不看代数就关，关掉的是**下一轮正在用的那条**。
+    /// 表现正是「第一条好好的，发第二条直接断」
+    private var socketGen = 0
     private var observeStreamId: String?
     private var observer: Task<Void, Never>?
 
@@ -716,6 +721,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 appSession: String,
                 images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
+            // **这一轮 socket 的代数，声明在 Task 外面。**
+            // `onTermination` 那个闭包要用它判断「我关的是不是自己那条」，
+            // 声明在 Task 里面的话那个闭包根本看不见（作用域出不去）
+            var myGen = -1
             let task = Task {
                 do {
                     // 这一轮 socket 归我们，重连别来抢（收尾时 finishStream 会放开）
@@ -745,6 +754,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 表现就是：第一条聊得好好的，发第二条直接断
                     await closeSocket()
                     try await openSocket(t)
+                    // **记下这一轮自己的代数。**
+                    // 上面那次 `closeSocket()` 和这里 `openSocket` 都会推代数，
+                    // 所以现在读到的就是「我这条连接」的号。收尾时拿它比对 ——
+                    // 号变了说明下一轮已经接手，那条不是我该关的
+                    myGen = socketGen
                     try await observe(t, sessionId: sid)
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
                     // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
@@ -816,10 +830,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 task.cancel()
                 let interrupted = { if case .cancelled = term { return true }; return false }()
                 Task {
-                    await self?.closeSocket()
-                    if interrupted { await self?.interrupt() }
+                    guard let self else { return }
+                    // **代数对不上就不是我该关的。**
+                    //
+                    // 上面那句 `task.cancel()` 已经让 `readLoop` 退出来了；
+                    // socket 本身交给「下一轮」去关（`stream()` 开头就关了）。
+                    // 这里要是无条件关，排队的这一下会杀掉下一轮刚开好的连接 ——
+                    // 就是「第二条消息必断」的真正来源
+                    if self.socketGen == myGen {
+                        await self.closeSocket()
+                    }
+                    if interrupted { await self.interrupt() }
                     // 这一轮完了，把空闲通道接回来：后台轮次的审批还得有人接
-                    self?.finishStream()
+                    self.finishStream()
                 }
             }
         }
@@ -844,9 +867,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         let task = session.webSocketTask(with: req)
         task.resume()
         socket = task
+        socketGen &+= 1
     }
 
-    private func closeSocket() async {
+    /// 关 socket。返回关之前那个代数 —— 收尾时拿它判断「我关的是不是我自己那条」
+    @discardableResult
+    private func closeSocket() async -> Int {
         observer?.cancel()
         observer = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -854,6 +880,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        socketGen &+= 1        // 代数往前推：之后任何「按旧代数关」的请求都作废
+        return socketGen
     }
 
     // MARK: - 转发事件流（审批从这儿来）
@@ -1723,11 +1751,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
         case "turn/end":
             settleOpenTools()
+            // **`reason.failure`，不是 `reason.error`**（详见 `failureFrom`）。
+            // 按旧字段名找一定会漏，这一轮就静默结束 —— 界面上看着像
+            // 「发出去没反应」，其实引擎早说了余额不足
             if let reason = data["reason"] as? [String: Any],
-               let err = reason["error"] as? [String: Any] {
-                continuation.finish(throwing: EngineChatError.remote(
-                    err["code"] as? String ?? "turn/error",
-                    err["message"] as? String ?? "这一轮出错了"))
+               let why = Self.failureFrom(reason: reason) {
+                continuation.finish(throwing: EngineChatError.remote("turn/error", why))
                 return true
             }
             return true
@@ -1750,6 +1779,30 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// 从一段 `finish` 分片 / `turn/end` 的 `reason` 里捞出人话原因。
+    ///
+    /// **字段名是 `failure`，不是 `error`。** 引擎（`dsh-llm/src/types.ts`）：
+    ///   'aborted': { kind: 'aborted'; failure: LlmFailure }
+    ///   'error':   { kind: 'error';   failure: LlmFailure }
+    /// `LlmFailure` = { message, code, status?, requestId? }
+    ///
+    /// 以前两处都按 `reason["error"]` 找 —— 永远找不到，于是：
+    ///   ① `turn/end` 不抛错，这一轮**静默结束**，界面上什么提示都没有
+    ///   ② reducer 的 `stateAfterTurnEnd` 也只认 error，原因写成那句干巴巴的
+    ///      「这一轮引擎出错了」，`Insufficient Balance` 这种真话全丢了
+    /// 主人截图里那条 `reason.failure.message` 就是这么被吞的
+    static func failureFrom(reason: [String: Any]) -> String? {
+        let kind = reason["kind"] as? String ?? ""
+        guard kind == "error" || kind == "aborted" else { return nil }
+        let f = reason["failure"] as? [String: Any] ?? [:]
+        let message = (f["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let code = (f["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !message.isEmpty && !code.isEmpty { return "\(message)（\(code)）" }
+        if !message.isEmpty { return message }
+        if !code.isEmpty { return code }
+        return kind == "aborted" ? "这一轮被中止了" : "这一轮引擎出错了"
+    }
+
     private func emitChunk(_ chunk: [String: Any],
                            into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation) {
         let chunkType = chunk["type"] as? String ?? "(没有 type)"
@@ -1759,6 +1812,21 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             if let s = chunk["text"] as? String, !s.isEmpty { continuation.yield(.content(s)) }
         case "reasoning-delta":
             if let s = chunk["text"] as? String, !s.isEmpty { continuation.yield(.thinking(s)) }
+        case "finish":
+            // **这一片就是收尾信号，而且带着真原因。**
+            //
+            // 以前它在 default 里被记成「没认出来的流分片」然后扔掉 ——
+            // 所以主人换了个能用的 API，第一句正常、第二句直接断，
+            // 界面上只写「没认出来」，真正那句
+            // `Insufficient Balance (request_id: …)` 谁也看不到。
+            //
+            // `finish.reason.kind` 只有 `stop` / `tool-calls` / `max-tokens`
+            // 是正常收，`error` / `aborted` 才要抛
+            if let reason = chunk["reason"] as? [String: Any],
+               let why = Self.failureFrom(reason: reason) {
+                continuation.finish(throwing: EngineChatError.remote("turn/error", why))
+            }
+            // 正常收（stop / tool-calls）什么都不用做：`turn/end` 才是这一轮的界
         default:
             // 没认出来的分片类型：可能是新版本加了东西，进缓冲留个证
             recordUnknown("chunk:\(chunk["type"] as? String ?? "?")", raw: chunk, note: "没认出来的流分片")
