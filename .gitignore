@@ -11,3 +11,6 @@ web/_srv.log
 web/_srv.err
 tools/__task.txt
 
+
+# 提交信息临时文件
+.git-msg.txt
