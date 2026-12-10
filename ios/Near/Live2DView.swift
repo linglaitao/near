@@ -244,7 +244,8 @@ struct Live2DView: UIViewRepresentable {
 
             switch type {
             case "ready":
-                isReady = true                if let id = body["character"] as? String,
+                isReady = true
+                if let id = body["character"] as? String,
                    let cid = CharacterID(rawValue: id) {
                     DispatchQueue.main.async { self.parent.onReady(cid) }
                 } else {
