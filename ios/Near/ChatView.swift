@@ -70,6 +70,8 @@ struct ChatView: View {
     @State private var inspectThinking: ChatMessage? = nil
     /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
     @State private var expandBody: Set<UUID> = []
+    /// 哪些思考块被点开了。默认只铺前 4 行，多的收起来
+    @State private var expandThinking: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
@@ -1191,65 +1193,86 @@ struct ChatView: View {
 
     /// 她的思考过程。
     ///
-    /// 以前是「一行小字 + 一整块 `Palette.wash` 的正文」：折叠态跟正文一个
-    /// 视觉重量，展开又是一块实心灰底压住正文，读起来像第二段回答。
-    /// 现在分层：
-    ///   · 折叠 —— 一行淡字（正在想的时候后面还跟着**最新一行**，不用等它想完）
-    ///   · 展开 —— 左侧 2pt 细竖线 + 小一号淡字的旁注，长了自己滚，不撑到半屏
+    /// **直接铺在正文下面，不再收成一个小按钮再弹面板。**
+    /// 收成按钮等于「脱裤子放屁」—— 想看她怎么想的，本来就该一眼看见；
+    /// 藏进二级页面，读的时候还得点两下再退回来。
+    ///
+    /// 现在的做法跟别的客户端一样：
+    ///   · 每行前面一个💡，一行一句
+    ///   · 默认只铺前 4 行，长的收起来给「展开全部」
+    ///   · 正在想的时候底部挂一个转圈 + 最新一行，不用等它想完
+    ///   · 单行太长在行内折两行就截断，不撑满屏幕
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
-        let tail = Self.lastThinkingLine(m.thinking)
-        // 收起来的时候别只写「思考」两个字 —— 把她这一轮的开场判断摆出来，
-        // 一眼能看出在琢磨什么。正在想的时候还是「正在思考」，后面挂最新一行
-        let head = Self.firstThinkingLine(m.thinking)
-        let title: String = running
-            ? "正在思考"
-            : (head.isEmpty ? "思考" : "思考 · \(head)")
+        let expanded = expandThinking.contains(m.id)
+        let all = Self.thinkingLines(m.thinking)
+        let limit = 4
+        let shown = expanded ? all : Array(all.prefix(limit))
+        let hidden = all.count - shown.count
 
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                Haptics.tap()
-                inspectThinking = m
-            } label: {
-                HStack(spacing: 5) {
-                    if running {
-                        ProgressView()
-                            .scaleEffect(0.5)
-                            .frame(width: 11, height: 11)
-                    } else {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .medium))
-                    }
-
-                    // 以前收起来时也报字数（「想过 4056 字」）。
-                    // 那个数字对读的人没有用 —— 他关心的是「她想没想、想了什么」，
-                    // 不是一个字数统计。还在想就说「正在想」，想完了就「想过」，
-                    // 想看的点开看正文
-                    Text(title)
+        return VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Palette.dimFaint)
+                        .padding(.top, 2)
+                    Text(line)
                         .font(.system(.caption2))
-                        .tracking(0.2)
-                        .lineLimit(1)
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Palette.dimSoft)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .foregroundStyle(Palette.dimFaint)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
 
-            // 还在想的时候露**最新一行**：从头部截断（`truncationMode(.head)`），
-            // 新写的字在末尾，从尾巴截等于永远停在第一句
-            if running, !tail.isEmpty {
-                Text(tail)
-                    .font(.system(.caption2))
-                    .foregroundStyle(Palette.dimFaint)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .transition(.opacity)
+            if hidden > 0 || expanded {
+                Button {
+                    Haptics.tap()
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        if expanded { expandThinking.remove(m.id) }
+                        else { expandThinking.insert(m.id) }
+                    }
+                } label: {
+                    Text(expanded ? "收起" : "展开全部 \(all.count) 行")
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(Palette.blue)
+                        .padding(.top, 3)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if running {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .scaleEffect(0.45)
+                        .frame(width: 10, height: 10)
+                    Text("正在思考")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dimFaint)
+                }
+                .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 思考正文拆成一行一句。
+    ///
+    /// 空行丢掉（模型常在段落之间空一行，铺出来就是一堆空白）；
+    /// 前导的 markdown 记号也削掉 —— 那是给人看的排版，不是她的语气
+    private static func thinkingLines(_ s: String) -> [String] {
+        var out: [String] = []
+        for raw in s.split(separator: "\n", omittingEmptySubsequences: true) {
+            var t = raw.trimmingCharacters(in: .whitespaces)
+            while let f = t.first, "#>-*· ".contains(f) {
+                t.removeFirst()
+            }
+            let trimmed = t.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { out.append(trimmed) }
+        }
+        return out
     }
 
     /// 思考正文最后一行有内容的字（流式时就是正在写的那一行）
