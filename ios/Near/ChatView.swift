@@ -65,9 +65,9 @@ struct ChatView: View {
     @State private var selectingText: SelectingText?
     /// 点了「分享为图片」之后要交给系统分享面板的那张图
     @State private var sharePNG: SharedPNG?
-    /// 哪几条消息的思考过程被展开了
-    /// 点开「想过 N 字」弹的面板（跟工具详情一个路数）
-    @State private var inspectThinking: ChatMessage? = nil
+    /// 哪些思考块被点开了。跟工具组一样：默认折成一行，
+    /// 点开就在消息流里往下摊（不弹面板 —— dsh 也是这么展开的）
+    @State private var openThinking: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
@@ -170,12 +170,6 @@ struct ChatView: View {
                 let head = p.y < stageH * 0.42
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
             }
-        }
-        .sheet(item: $inspectThinking) { m in
-            ThinkingInspector(text: m.thinking,
-                              running: store.busy && store.items.last?.id == m.id)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
         }
         .sheet(item: $inspectTool) { line in
             ToolInspector(line: line, cwd: store.currentWorkspace)
@@ -1139,49 +1133,116 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// 她的思考过程。
+    /// 她的思考过程。**照 dsh 那套摆法**（`ReasoningRow.tsx`）。
     ///
-    /// **一行，点开看全文。** 跟工具那条一个路子（`inspectTool`）。
+    /// 一行是这么排的：
     ///
-    /// 试过把思考逐行铺在正文里 —— 一条长回复能铺出三四十行，
-    /// 聊天记录直接被它淹了，正文反而找不到。一行标题 + 点开，读的时候不打断。
+    ///     💡 思考  · <摘要……>
     ///
-    /// 标题取她这一轮的第一句判断，不是干巴巴的「思考」两个字；
-    /// 还在想的时候挂转圈 + 最新一行，不用等它想完
+    /// 「思考」两个字是固定的标题，摘要跟在后面、由那个 2pt 小点隔开。
+    /// 以前我把摘要直接顶掉「思考」当标题 —— 读的人反而不知道这一行是什么。
+    ///
+    /// 摘要的取舍跟 dsh 一致：
+    ///   · 想完了 → 正文第一行（首行是结论）
+    ///   · 还在想 → 上一个**写完的段落**的首行，不是最新那半句。
+    ///     最新那半句还在往外吐字，一截一截跳，看着像抽筋
+    ///
+    /// 点开是**在消息流里往下摊开**，不弹面板 —— dsh 也是这么展开的。
+    /// 长内容封顶 220 自己滚，不封的话一条长思考能把整页顶开
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
-        let head = running ? Self.lastThinkingLine(m.thinking)
-                           : Self.firstThinkingLine(m.thinking)
-        let title = head.isEmpty ? (running ? "正在思考" : "思考") : head
+        let open = openThinking.contains(m.id)
+        let summary = Self.cleanThinkingSummary(
+            running ? Self.lastThinkingLine(m.thinking)
+                    : Self.firstThinkingLine(m.thinking)
+        )
 
-        return Button {
-            Haptics.tap()
-            inspectThinking = m
-        } label: {
-            HStack(spacing: 6) {
-                if running {
-                    ProgressView()
-                        .scaleEffect(0.45)
-                        .frame(width: 11, height: 11)
-                } else {
-                    Image(systemName: "lightbulb")
-                        .font(.system(size: 10))
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.tap()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    if running {
+                        ProgressView()
+                            .scaleEffect(0.45)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: "lightbulb")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Palette.dimFaint)
+                    }
 
-                Text(title)
-                    .font(.system(.caption2))
-                    .foregroundStyle(Palette.dimSoft)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    // 固定标题。它不随内容变 —— 变的是右边那句摘要
+                    Text("思考")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dimSoft)
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(Palette.dimFaint)
+                    // 那个 2pt 小点。摘要空着的时候连它一起不画，
+                    // 不然就是「思考 · 」挂在半空
+                    if !summary.isEmpty {
+                        Circle()
+                            .fill(Palette.faint)
+                            .frame(width: 2, height: 2)
+                            .padding(.horizontal, 2)
+
+                        Text(summary)
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dimFaint)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Palette.faint)
+
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if open {
+                thinkingBody(m)
+                    .padding(.top, 6)
+                    // 收进去一截：思考是旁注，不该跟正文一样宽地铺满
+                    .padding(.leading, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    /// 摊开后的思考正文。
+    ///
+    /// 三件事：
+    ///   ① 走 `RichText`，跟正文一个解析器 —— 以前是裸 `Text`，
+    ///      满屏 `**星号**` 和 `|-|-|`，看着像没排版
+    ///   ② 字号小一号、颜色淡一档：读起来是旁注
+    ///   ③ **不限高，跟着会话一起滚** —— dsh 展开后就是这么放的
+    ///      （它的折叠态才固定 24px，展开后是自然高度）。
+    ///      原来那版封顶 200 + 自己滚，还有个要量的高度，
+    ///      在消息流里容易量不出来的塌成一团
+    @ViewBuilder
+    private func thinkingBody(_ m: ChatMessage) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            // 左边一根细线，标明这是旁注不是回答
+            Capsule()
+                .fill(Palette.borderCool)
+                .frame(width: 2)
+
+            RichText(text: m.thinking,
+                     role: .her,
+                     font: .system(.caption),
+                     color: Palette.dim)
+                .lineSpacing(3.6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - 工具调用（收成一组，默认折叠）
@@ -1314,43 +1375,55 @@ struct ChatView: View {
         .opacity(line.style == .done ? 0.8 : 1)
     }
 
-    // MARK: 思考那一行的标题
+    // MARK: 思考那一行
 
-    /// 想完了取**第一句**。之所以不是最后一句：思考常常是「先判断，再论证」，
-    /// 首句是结论，末句反而可能是「算了再看看」这种自我推翻。
+    /// 想完了取**第一行**。dsh 就是这么取的（`ReasoningRow.firstLine`）：
+    /// 首行是结论，后面的都是论证。
     static func firstThinkingLine(_ text: String) -> String {
-        thinkingLines(text).first ?? ""
+        let head = text.prefix(while: { $0 != "\n" })
+        return cleanThinkingSummary(String(head))
     }
 
-    /// 还在想的时候取**最新一句** —— 这时候首句早就看过了，主人要看的是
-    /// 「它现在想到哪儿了」
-    static func lastThinkingLine(_ text: String) -> String {
-        thinkingLines(text).last ?? ""
-    }
-
-    /// 拆成「能当一行标题」的句子。
+    /// 还在想的时候取**上一个已写完段落的首行**（对齐 dsh 的
+    /// `latestCompletedParagraphFirstLine`）。
     ///
-    /// 三件必须做的：
-    ///   ① 去掉 markdown 的列表符和标题号（`- ` `* ` `1. ` `## `），
-    ///      不然标题行会出现「- 先看 22 端口」这种，前面挂个横杠
-    ///   ② 空行丢掉 —— 思考里空行很密，取 first 会拿到空串
-    ///   ③ 太长的不截在这儿，交给外面的 `lineLimit(1)`：截断策略要跟
-    ///      气泡宽度走，这里量不出来
-    private static func thinkingLines(_ text: String) -> [String] {
-        text.components(separatedBy: .newlines)
-            .map { raw -> String in
-                var s = raw.trimmingCharacters(in: .whitespaces)
-                // 列表符 / 引用 / 标题号：反复剥，嵌套列表也剥干净
-                while let f = s.first, "-*+>#".contains(f) {
-                    s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
-                }
-                // 有序列表 `1. ` / `1) `
-                if let r = s.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
-                    s = String(s[r.upperBound...])
-                }
-                return s
-            }
-            .filter { !$0.isEmpty }
+    /// 为什么不取"最新一行"：最后那段还在往外吐字，一行能一截一截地变，
+    /// 摘要在那儿跳，看着像抽筋。取上一个真正写完的段落，字是稳的。
+    /// 只有一段的时候退回它的首行 —— 那是这时候唯一确定的东西
+    static func lastThinkingLine(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        func blank(_ i: Int) -> Bool {
+            lines[i].trimmingCharacters(in: .whitespaces).isEmpty
+        }
+
+        // 末尾的空行先跳过（正在吐字时常常尾巴上挂半截空行）
+        var idx = lines.count - 1
+        while idx >= 0 && blank(idx) { idx -= 1 }
+        guard idx >= 0 else { return "" }
+
+        // 当前段的起点
+        var curStart = idx
+        while curStart > 0 && !blank(curStart - 1) { curStart -= 1 }
+
+        // 往前找上一段
+        var prev = curStart - 1
+        while prev >= 0 && blank(prev) { prev -= 1 }
+        guard prev >= 0 else {
+            return cleanThinkingSummary(lines[curStart])
+        }
+        var prevStart = prev
+        while prevStart > 0 && !blank(prevStart - 1) { prevStart -= 1 }
+        return cleanThinkingSummary(lines[prevStart])
+    }
+
+    /// 摘要那行的清洗。**只剥 `**`，别多做。**
+    ///
+    /// 这一版跟 dsh 一致（它只有一句 `replaceAll('**','')`）。
+    /// 我上一版顺手把列表符、标题号、引用号全剥了，那是"当标题用"的思路 ——
+    /// 现在摘要跟「思考」两个字并排放，剥太多反而剥出空壳
+    static func cleanThinkingSummary(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     /// 组标题。三种形状：
@@ -2982,6 +3055,13 @@ struct SelectableTextView: UIViewRepresentable {
 struct RichText: View {
     let text: String
     var role: ChatMessage.Role = .her
+    /// 字号与颜色。给了就用，不给走正文那套（`.callout` + 跟角色走）。
+    ///
+    /// 为什么要有这两个：思考正文要「小一号、淡一档」。以前外面挂
+    /// `.font(.caption)` —— **不生效**，因为 `Text` 里自己写死了 `.callout`。
+    /// 视图修饰符比局部字体弱，必须在源头给
+    var font: Font? = nil
+    var color: Color? = nil
 
     /// 一块一块切。以前是「整段里只要有一个表格竖线就全按表格排」——
     /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
@@ -3025,9 +3105,23 @@ struct RichText: View {
                     // 不挂 `.frame(maxWidth: .infinity)`：那是「有几个字都占满」的意思。
                     // 外层气泡已经封了 82% 屏宽当上限，这里再撑满，一句「哈喽」也会变成
                     // 一整条满宽的气泡。左对齐交给外面那个 VStack 就够了
-                    Text(attributed(block.body))
-                        .font(.system(.callout))
-                        .fixedSize(horizontal: false, vertical: true)
+                    // **只在给了的时候才盖字体/颜色。**
+                    // 无条件写 `.foregroundStyle(color ?? .primary)` 会把正文
+                    // 原来是「跟着角色走」的那套颜色冲成纯主色，气泡配色就变了
+                    Group {
+                        if let color {
+                            Text(attributed(block.body))
+                                .font(font ?? .system(.callout))
+                                .foregroundStyle(color)
+                        } else if let font {
+                            Text(attributed(block.body))
+                                .font(font)
+                        } else {
+                            Text(attributed(block.body))
+                                .font(.system(.callout))
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -3394,74 +3488,6 @@ struct CameraPicker: UIViewControllerRepresentable {
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.dismiss()
-        }
-    }
-}
-
-// MARK: - 思考原文面板
-
-/// 点「想过 N 字」弹的独立面板。
-///
-/// 折叠时只给一行淡字，是为了不抢正文的注意力；真要读它想了什么，
-/// 就摊到一张面板里慢慢看 —— 正文用等宽反而不对，这是她脑子里的独白，
-/// 按正文的字体读着才顺
-private struct ThinkingInspector: View {
-    let text: String
-    let running: Bool
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 5) {
-                        if running {
-                            ProgressView().scaleEffect(0.5).frame(width: 11, height: 11)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        Text(running ? "正在思考" : "思考")
-                            .font(.system(.caption2))
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(Palette.dimFaint)
-
-                    Text(text.isEmpty ? "（这一轮她没有留下思考内容）" : text)
-                        .font(.system(.callout))
-                        .lineSpacing(6)
-                        .foregroundStyle(Palette.inkSoft)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(18)
-            }
-            .navigationTitle("思考")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Palette.dimSoft)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(Palette.wash))
-                    }
-                }
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        UIPasteboard.general.string = text
-                        Haptics.tap()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Palette.dimSoft)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(Palette.wash))
-                    }
-                }
-            }
         }
     }
 }
