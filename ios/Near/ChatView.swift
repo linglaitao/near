@@ -1027,15 +1027,15 @@ struct ChatView: View {
                         Label("朗读", systemImage: "speaker.wave.2")
                     }
 
-                    ShareLink(item: m.text) {
-                        Label("分享", systemImage: "square.and.arrow.up")
-                    }
-
-                    Button {
-                        tip("本轮大约 \(m.text.count) 字，Key 还没配所以拿不到真实用量。")
-                    } label: {
-                        Label("本轮用量", systemImage: "chart.bar")
-                    }
+                    // 这两项原来也在这儿，删了：
+                    //   · 分享 —— `ShareLink(item: m.text)` 分享出去的是一段纯文本，
+                    //     跟「复制」重复，白白多占一行
+                    //   · 本轮用量 —— 它算的是 `m.text.count` 个字，注释里自己写着
+                    //     「Key 还没配所以拿不到真实用量」，那就是假数据。
+                    //     一个假数字摆在菜单里，比不放还糟
+                    //
+                    // 六项排下来半屏都是菜单，现在四项。样式本身是系统的
+                    // contextMenu，改不了，能做的就是别往里塞没用的东西
 
                     if m.origin == .local {
                         Divider()
