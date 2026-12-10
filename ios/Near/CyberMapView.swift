@@ -77,6 +77,22 @@ final class MapBridge: ObservableObject {
               let json = String(data: data, encoding: .utf8) else { return }
         call("window.__event && window.__event(\(json))")
     }
+
+    /// 全屏地图页的字幕。
+    ///
+    /// 原生那套 `AttackCaptionsView` 挂在聊天页，翻到地图这一页就看不见了 ——
+    /// 而这一页恰恰是最需要「她在做什么」的时候。网页那边有个 `__caption`，
+    /// 一次最多三条、自己淡出
+    func caption(_ text: String, job: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        var payload: [String: Any] = ["text": t]
+        if !job.isEmpty { payload["job"] = job }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        call("window.__caption && window.__caption(\(json.contains("{") ? json : "{}"))")
+    }
 }
 
 /// 页面每半秒推一次的快照，只用来让原生这边知道现在打到哪了

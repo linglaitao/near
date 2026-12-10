@@ -714,6 +714,8 @@
       if (!existing.stops) existing.stops = [hexNow];
       if (existing.stops[existing.stops.length - 1] !== hexNow) existing.stops.push(hexNow);
       existing.kind = kind;
+      // 有动作了 —— 虚线转实线。这条由提示词里的「没跑过工具的 job 不算战果」管着
+      existing.provisional = false;
       total++;
       pushFeed(
         (ev.from && ev.from.ip) || (SELF && SELF.ip) || 'LOCAL',
@@ -735,6 +737,10 @@
       persist: true,
       job: jobId,
       stops: [(kind.c && kind.c.hex) || '7EE7FF'],
+      // 灰色虚线：给「只说没做」的 job 用（见提示词「没跑过工具的 job 不算战果」）。
+      // 默认**不是**虚线 —— Swift 那边只在真有 stage 时才推事件，
+      // 推过来的每一条都代表跑过东西。要打虚线得显式传 `provisional: true`
+      provisional: ev.provisional === true,
       alpha: 1
     });
 
@@ -1098,6 +1104,12 @@
     var alpha = (arc.alpha === undefined ? 1 : arc.alpha);
     if (alpha <= 0.02) return;
     var gradient = !!(arc.stops && arc.stops.length);
+    // **没跑过工具的弧画灰色虚线。**
+    // 「只发 think 不发 line」的 job 不算战果 —— 这话写在提示词里，
+    // 但界面上得看得见：实线和虚线的区别，比任何文字警告都直观
+    var provisional = !!arc.provisional;
+    var grayRGB = hexToRgb('7A8794');
+    ctx.setLineDash(provisional ? [5, 6] : []);
     for (var s = 0; s < N; s++) {
       var t0 = tail + (head - tail) * (s / N);
       var t1 = tail + (head - tail) * ((s + 1) / N);
@@ -1105,20 +1117,25 @@
       var qb = project(bezier(arc.p0, arc.p1, arc.ctrl, t1));
       if (!(qa.z > 0 && qb.z > 0)) continue;   // 背面那一截被地球挡掉
 
-      var rgb = gradient ? arcColorAt(arc, (t0 + t1) / 2) : colRGB;
+      var rgb = provisional ? grayRGB
+                            : (gradient ? arcColorAt(arc, (t0 + t1) / 2) : colRGB);
       // 尾淡头亮，再乘整条的透明度（收线之后会压暗）
       var a = (0.13 + 0.8 * (s / N)) * alpha;
 
-      ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
-      ctx.strokeStyle = 'rgba(' + rgb + ',' + (a * 0.16).toFixed(3) + ')';
-      ctx.lineWidth = width * 5.5;
-      ctx.stroke();
+      // 外发光只给真弧。虚线还发光就糊成一片，看不出「这是没做的事」
+      if (!provisional) {
+        ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
+        ctx.strokeStyle = 'rgba(' + rgb + ',' + (a * 0.16).toFixed(3) + ')';
+        ctx.lineWidth = width * 5.5;
+        ctx.stroke();
+      }
 
       ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
       ctx.strokeStyle = 'rgba(' + rgb + ',' + a.toFixed(3) + ')';
       ctx.lineWidth = width;
       ctx.stroke();
     }
+    ctx.setLineDash([]);
   }
 
   function drawArcs(dt) {
@@ -1135,8 +1152,10 @@
       var want = 1;
       if (arc.done) {
         var age = (Date.now() - arc.doneAt) / 1000;
-        if (age < 3.5) want = 0.46;
-        else want = Math.max(0, 0.46 * (1 - (age - 3.5) / 2.5));
+        // 没跑过工具的弧本来就该淡，摆在那儿只是提醒「这事她说了没做」
+        var peakA = arc.provisional ? 0.22 : 0.46;
+        if (age < 3.5) want = peakA;
+        else want = Math.max(0, peakA * (1 - (age - 3.5) / 2.5));
       }
       arc.alpha += (want - arc.alpha) * Math.min(1, dt * 4);
       if (arc.done && arc.alpha < 0.02) { arcs.splice(i, 1); continue; }
@@ -1354,6 +1373,49 @@
 
   requestAnimationFrame(frame);
 })();
+
+  // ================= 字幕 =================
+  // 全屏地图页原来一条字都没有 —— 原生那套字幕在聊天页，这一页看不到。
+  // 这里只吃 `think`（模型给字幕写的一句话），一次最多三条，
+  // 3.6 秒自己走。批量任务时靠左边那条色线分 job
+  (function () {
+    var box = document.createElement('div');
+    box.id = 'caps';
+    box.style.cssText = 'position:fixed;left:18px;bottom:232px;width:min(360px,44vw);'
+      + 'display:flex;flex-direction:column;gap:6px;pointer-events:none;z-index:9;'
+      + 'font:12px/1.6 -apple-system,"PingFang SC",system-ui,sans-serif;';
+    document.body.appendChild(box);
+
+    window.__caption = function (text, job) {
+      // 两种调法都认：`__caption('一句话', 'j1')` 或 `__caption({text:'…', job:'j1'})`
+      if (text && typeof text === 'object') {
+        job = text.job;
+        text = text.text;
+      }
+      if (!text) return false;
+      var el = document.createElement('div');
+      el.textContent = text;
+      el.style.cssText = 'color:#bfe6ff;background:rgba(8,20,34,.74);'
+        + 'border-left:2px solid rgba(110,225,255,.55);padding:6px 10px;'
+        + 'border-radius:0 6px 6px 0;opacity:0;transform:translateX(-8px);'
+        + 'transition:opacity .25s ease,transform .25s ease;'
+        + 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      box.appendChild(el);
+      requestAnimationFrame(function () {
+        el.style.opacity = '1';
+        el.style.transform = 'translateX(0)';
+      });
+      while (box.children.length > 3) box.removeChild(box.firstChild);
+      setTimeout(function () {
+        el.style.opacity = '0';
+        el.style.transform = 'translateX(-8px)';
+        setTimeout(function () {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 300);
+      }, 3600);
+      return true;
+    };
+  })();
 </script>
 </body>
 </html>

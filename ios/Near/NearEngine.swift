@@ -199,6 +199,40 @@ final class NearEngine: ObservableObject {
         v.isExcludedFromBackup = true
         var base = engineBase
         try? base.setResourceValues(v)
+
+        installAgentInstructions()
+    }
+
+    /// 把「攻击可视化」那套协议写进 `workspace/AGENTS.md`。
+    ///
+    /// **引擎的系统提示词是从文件读的，不是 App 传的。**
+    /// `@deepseek-ai/dsh-agent-instructions` 从会话 cwd 往上找项目根
+    /// （标记是 `.git`），沿途收 `AGENTS.md` / `CLAUDE.md`，再拼进系统提示词。
+    /// 提示词文档里那句「第一节整段复制，粘进 near 的系统提示词里」——
+    /// 一直没人做，所以模型根本不知道要吐 `@@EV`，地图上只有演示弧。
+    ///
+    /// 每次启动都覆盖写：源文件改了、重装大版本了都能跟上。
+    /// 用户自己往这个文件里加东西会被盖掉 —— 这是提示词的落地位置，不是笔记本
+    private func installAgentInstructions() {
+        guard let src = Bundle.main.url(forResource: "attack-viz", withExtension: "md",
+                                        subdirectory: "prompts")
+                ?? Bundle.main.url(forResource: "attack-viz", withExtension: "md") else {
+            NSLog("near-engine: 找不到 prompts/attack-viz.md，可视化协议没装")
+            return
+        }
+        guard let text = try? String(contentsOf: src, encoding: .utf8), !text.isEmpty else {
+            NSLog("near-engine: prompts/attack-viz.md 是空的，跳过")
+            return
+        }
+        let target = workspace.appendingPathComponent("AGENTS.md")
+        // 内容一样就别动，免得每次启动都改 mtime 把引擎的指令缓存打掉
+        if let old = try? String(contentsOf: target, encoding: .utf8), old == text { return }
+        do {
+            try text.write(to: target, atomically: true, encoding: .utf8)
+            NSLog("near-engine: 已写入 workspace/AGENTS.md（\(text.count) 字）")
+        } catch {
+            NSLog("near-engine: 写 AGENTS.md 失败 \(error)")
+        }
     }
 
     /// 重置运行环境：停引擎 → 把 runtime 目录整个删掉 → 重新解包 → 重新起。

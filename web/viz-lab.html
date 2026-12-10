@@ -1717,10 +1717,98 @@
       return lerpHex(st[i], st[i + 1], f - i);
     }
 
-    // 【已删】这里曾经整段重写 drawArcLine / drawArcs，用的是三点贝塞尔。
-    // map.html 后来改成球面大圆（slerp）+ 渐变 + 收线退场，而这段注入
-    // 一直盖在上面 —— 于是调试台永远显示老弧线，看着像「升级没生效」。
-    // 删掉，让它直接用 map.html 自己的实现。
+    // 重写绘制：分段取色 + z 裁剪 + 外发光；没跑过工具的弧画灰色虚线
+    var _drawArcLine = drawArcLine;
+    drawArcLine = function (arc, tail, head, colRGB, width) {
+      if (!arc.stops) { _drawArcLine(arc, tail, head, colRGB, width); return; }
+      var SEG = 30;
+      if (head - tail <= 0) return;
+      // 结束态：job 收线之后整条压暗，让新线站出来，但轨迹不消失
+      var al = (arc.alpha === undefined ? 1 : arc.alpha);
+      if (al <= 0.02) return;
+      ctx.lineCap = 'round';
+      var prev = null, prevT = 0;
+      for (var i = 0; i <= SEG; i++) {
+        var tt = tail + (head - tail) * (i / SEG);
+        var q = project(bezier(arc.p0, arc.p1, arc.ctrl, tt));
+        if (prev && prev.z > 0 && q.z > 0) {
+          var rgb = hexToRgb(arc.provisional ? '7A8794' : colorAt(arc, (prevT + tt) / 2));
+          var a = (0.16 + 0.84 * (i / SEG)) * al;
+          // 外发光只给还没收线的真弧；收线之后不再发光，免得一片糊
+          if (!arc.provisional && al > 0.8) {
+            ctx.setLineDash([]);
+            ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(q.x, q.y);
+            ctx.strokeStyle = 'rgba(' + rgb + ',' + (a * 0.15).toFixed(3) + ')';
+            ctx.lineWidth = width * 5.5; ctx.stroke();
+          }
+          ctx.setLineDash(arc.provisional ? [5, 6] : []);
+          ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(q.x, q.y);
+          ctx.strokeStyle = 'rgba(' + rgb + ',' + (a * 0.94).toFixed(3) + ')';
+          ctx.lineWidth = width * (0.55 + 0.45 * (i / SEG));
+          ctx.stroke();
+        }
+        prev = q; prevT = tt;
+      }
+      ctx.setLineDash([]);
+      var hrgb = hexToRgb(arc.provisional ? '7A8794' : colorAt(arc, head));
+      var hq = project(bezier(arc.p0, arc.p1, arc.ctrl, head));
+      if (hq.z > 0 && head < 1) {
+        var gg = ctx.createRadialGradient(hq.x, hq.y, 0, hq.x, hq.y, 11);
+        gg.addColorStop(0, 'rgba(' + hrgb + ',' + (0.8 * al).toFixed(3) + ')');
+        gg.addColorStop(1, 'rgba(' + hrgb + ',0)');
+        ctx.fillStyle = gg;
+        ctx.beginPath(); ctx.arc(hq.x, hq.y, 11, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(' + hrgb + ',' + al.toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(hq.x, hq.y, 2.1, 0, Math.PI * 2); ctx.fill();
+      }
+    };
+
+    // 持久弧：走到哪一步就停在哪儿，不回收
+    drawArcs = function (dt) {
+      for (var i = arcs.length - 1; i >= 0; i--) {
+        var arc = arcs[i];
+        if (arc.t < 1) arc.t += arc.speed * dt * 60;
+        // 收线之后压暗 → 再退场。轨迹不该一直杵在球上挡视线，
+        // 但战果（result / hit 的标签）留在目标旁边不走，那才是"战果"
+        if (arc.alpha === undefined) arc.alpha = 1;
+        if (arc.done && !arc.doneAt) arc.doneAt = Date.now();
+        var want = 1;
+        if (arc.done) {
+          var age = (Date.now() - arc.doneAt) / 1000;
+          var peakA = arc.provisional ? 0.22 : 0.46;
+          if (age < 3.5) want = peakA;
+          else want = Math.max(0, peakA * (1 - (age - 3.5) / 2.5));
+        }
+        arc.alpha += (want - arc.alpha) * Math.min(1, dt * 4);
+        if (arc.done && arc.alpha < 0.02) { arcs.splice(i, 1); continue; }
+        var head = Math.min(1, arc.t);
+        var tail = arc.persist ? 0 : Math.max(0, arc.t - 0.44);
+        var colRGB = hexToRgb(arc.kind.c && arc.kind.c.hex);
+        drawArcLine(arc, tail, head, colRGB, arc.persist ? 1.8 : 1.4);
+        if (head < 1) {
+          var hc = arc.stops ? colorAt(arc, head) : ((arc.kind.c && arc.kind.c.hex) || '7EE7FF');
+          var hRGB = hexToRgb(hc);
+          var hp = project(bezier(arc.p0, arc.p1, arc.ctrl, head));
+          if (hp.z > 0) {
+            var rg = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, 10);
+            rg.addColorStop(0, 'rgba(' + hRGB + ',0.95)');
+            rg.addColorStop(1, 'rgba(' + hRGB + ',0)');
+            ctx.fillStyle = rg;
+            ctx.beginPath(); ctx.arc(hp.x, hp.y, 10, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+        if (arc.fixed && arc.t >= 1 && !arc.hit) { arc.hit = true; hitPulse = 1; }
+        if (!arc.fixed) {
+          var sp = project(arc.p0);
+          if (sp.z > 0) {
+            ctx.beginPath(); ctx.arc(sp.x, sp.y, 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(' + hexToRgb(arc.kind.c && arc.kind.c.hex) + ',0.9)';
+            ctx.fill();
+          }
+        }
+        if (!arc.persist && arc.t >= 1.15) arcs.splice(i, 1);
+      }
+    };
   }
 
   // ---------- 流式解析：真接 AI 时正文是一段段来的，一行很可能被切成两半 ----------
