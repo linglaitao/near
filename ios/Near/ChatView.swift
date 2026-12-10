@@ -63,6 +63,8 @@ struct ChatView: View {
     /// （截图上就是「这条没有正文可选」，可气泡明明有字）。
     /// 把内容本身当成 item 传，赋值和呈现是同一件事，没有先后
     @State private var selectingText: SelectingText?
+    /// 点了「分享为图片」之后要交给系统分享面板的那张图
+    @State private var sharePNG: SharedPNG?
     /// 哪几条消息的思考过程被展开了
     /// 点开「想过 N 字」弹的面板（跟工具详情一个路数）
     @State private var inspectThinking: ChatMessage? = nil
@@ -221,6 +223,9 @@ struct ChatView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $sharePNG) { s in
+            ActivityView(items: [UIImage(data: s.data) ?? UIImage()])
         }
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
@@ -1027,15 +1032,16 @@ struct ChatView: View {
                         Label("朗读", systemImage: "speaker.wave.2")
                     }
 
-                    // 这两项原来也在这儿，删了：
-                    //   · 分享 —— `ShareLink(item: m.text)` 分享出去的是一段纯文本，
-                    //     跟「复制」重复，白白多占一行
-                    //   · 本轮用量 —— 它算的是 `m.text.count` 个字，注释里自己写着
-                    //     「Key 还没配所以拿不到真实用量」，那就是假数据。
-                    //     一个假数字摆在菜单里，比不放还糟
-                    //
-                    // 六项排下来半屏都是菜单，现在四项。样式本身是系统的
-                    // contextMenu，改不了，能做的就是别往里塞没用的东西
+                    // 分享的是**渲染成图的那条气泡**，不是一段纯文本。
+                    // 纯文本那个跟「复制」重复，删过一次；这条不一样 ——
+                    // 排版、表格、气泡底色一起带走，发给谁都还是原样
+                    Button {
+                        if let data = renderMessagePNG(m) {
+                            sharePNG = SharedPNG(data: data)
+                        }
+                    } label: {
+                        Label("分享为图片", systemImage: "photo")
+                    }
 
                     if m.origin == .local {
                         Divider()
@@ -1048,6 +1054,14 @@ struct ChatView: View {
                             Label("删除", systemImage: "trash")
                         }
                     }
+                } preview: {
+                    // **不指定 preview 的话，长按那条会被压成一根竖条。**
+                    //
+                    // SwiftUI 拿原视图的「理想尺寸」去做预览快照 —— 而气泡本身是
+                    // `frame(maxWidth:)`，没有固有宽度，预览容器一收，整段正文
+                    // 就按几十 pt 的宽度重排，变成一列挤在一起的字（截图那样）。
+                    // 显式给一个正常气泡的宽度，它才按原样摊开
+                    bubblePreview(m)
                 }
 
             if m.role == .her { Spacer(minLength: 18) }
@@ -1064,6 +1078,60 @@ struct ChatView: View {
             thinkingBlock(m)
         }
         }
+    }
+
+    /// 长按预览用的那一份。
+    ///
+    /// 只画正文和图片数，不画思考块、不画工具行 —— 预览是「你按的是哪条」，
+    /// 不需要把整条消息再摊一遍。**关键是有固定宽度**：
+    /// 不给宽度的话它以理想尺寸去排，窄到几十 pt，字全挤成一列
+    private func bubblePreview(_ m: ChatMessage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !m.text.isEmpty {
+                Text(m.text)
+                    .font(.system(.callout))
+                    .lineSpacing(5.6)
+                    .foregroundStyle(m.role == .me ? Palette.ink : Palette.inkSoft)
+                    .lineLimit(14)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !m.images.isEmpty {
+                Text("（\(m.images.count) 张图）")
+                    .font(.system(.caption))
+                    .foregroundStyle(Palette.dim)
+            }
+        }
+        .frame(width: bubbleMaxWidth, alignment: .leading)
+        .padding(.horizontal, m.role == .me ? 17 : 2)
+        .padding(.vertical, m.role == .me ? 13 : 4)
+        .background(
+            Group {
+                if m.role == .me {
+                    LinearGradient(colors: [Palette.meTop, Palette.meBottom],
+                                   startPoint: .topLeading,
+                                   endPoint: .bottomTrailing)
+                } else {
+                    Color.clear
+                }
+            }
+        )
+        .clipShape(BubbleShape(mine: m.role == .me))
+    }
+
+    /// 把一条气泡画成 PNG。
+    ///
+    /// `ImageRenderer` 是 SwiftUI 自己的离屏渲染（iOS 16 起），
+    /// 比手工拿 `UIGraphicsImageRenderer` 重画一遍省事，排版跟屏幕上一模一样。
+    /// `scale = 3`：发出去的图不能糊
+    @MainActor
+    private func renderMessagePNG(_ m: ChatMessage) -> Data? {
+        let renderer = ImageRenderer(content:
+            bubblePreview(m)
+                .padding(18)
+                .background(Color.white)
+        )
+        renderer.scale = 3
+        return renderer.uiImage?.pngData()
     }
 
     /// 她/主人发出去的图。按比例缩进一个上限尺寸里，不裁不溢出。
@@ -1137,7 +1205,7 @@ struct ChatView: View {
                     // 那个数字对读的人没有用 —— 他关心的是「她想没想、想了什么」，
                     // 不是一个字数统计。还在想就说「正在想」，想完了就「想过」，
                     // 想看的点开看正文
-                    Text(running ? "正在想" : "想过")
+                    Text(running ? "正在思考" : "思考")
                         .font(.system(.caption2))
                         .tracking(0.2)
 
@@ -2902,6 +2970,27 @@ struct BubbleShape: Shape {
 ///
 /// 用纯 SwiftUI 的 `.textSelection(.enabled)`：这一页没有 `contextMenu`，
 /// 长按不会被谁抢走，也就没必要再桥 UITextView。
+/// 要分享出去的那张图。`sheet(item:)` 用
+struct SharedPNG: Identifiable {
+    let id = UUID()
+    let data: Data
+}
+
+/// 系统分享面板。
+///
+/// 没用 `ShareLink`：它的 item 在 **body 求值的时候**就要给定，
+/// 等于每条消息都得先渲染一张图 —— 一屏十几条就是十几次离屏绘制。
+/// 走 `Button` + `UIActivityViewController`，点了才画
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
 /// 「选择文本」页的内容载体。
 ///
 /// 用 `Identifiable` 是为了走 `sheet(item:)` —— 内容一给出来就呈现，
@@ -3415,7 +3504,7 @@ private struct ThinkingInspector: View {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 10, weight: .medium))
                         }
-                        Text(running ? "正在想" : "想过")
+                        Text(running ? "正在思考" : "思考")
                             .font(.system(.caption2))
                         Spacer(minLength: 0)
                     }
