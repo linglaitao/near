@@ -78,6 +78,11 @@ final class AppStore: ObservableObject {
     /// 读写仍然只在主线程。
     let captions = CaptionQueue()
 
+    /// `job` → 目标。**提示词里 `target` 只出现在 `job_start` 那一条上**，
+    /// 后面的 `line` / `stage` 只带 job。画弧要「stage + target」，所以得
+    /// 按 job 记着；`job_end` 时删掉，不留残账
+    private var jobTargets: [String: String] = [:]
+
     /// 乐观更新：已经画到屏幕上、但引擎还没回 `user/message` 的那几条。
     /// 键是那条气泡的本地 id。引擎的正式条目一到就把它顶掉 ——
     /// **宁可晚半秒出现，也不许一个内容两条**
@@ -494,16 +499,42 @@ final class AppStore: ObservableObject {
         reducer.attackStream.onEvent = { [weak self] ev in
             Task { @MainActor in
                 self?.captions.apply(ev)
+
+                // `job` → 目标。**必须记这一本账。**
+                //
+                // 提示词里 `target` 只出现在 `job_start` 那一条上，后面的
+                // `line` / `stage` 只有 job、stage、tool、summary。而画弧要
+                // 「stage + target 同时有」—— 照原来的写法，模型乖乖按协议发，
+                // 一条真弧也画不出来（target 全是 nil）。现在按 job 记住目标，
+                // 后面每条都从这本账里取
+                let job = ev.job ?? ""
+                if let t = ev.target, !t.isEmpty, !job.isEmpty {
+                    self?.jobTargets[job] = t
+                }
+
+                // 全屏地图页的字幕：`think` 那句话推过去。
+                // 这里不推的话，`MapBridge.caption` 就是个死方法 —— 地图页
+                // 左下角一个字都不会有
+                if let text = ev.text, !text.isEmpty, ev.stage == nil, ev.t == "think" {
+                    MapBridge.shared?.caption(text, job: job)
+                }
+
                 // 带 stage 的推一步线；job_end 让这条线退场。
                 // 没有 stage 的（think / tool_start / warn）不碰地图
-                if let stage = ev.stage, let target = ev.target, !target.isEmpty {
+                // 目标：优先用这条自带的，没有就从 job 那本账里取。
+                // 写成两句而不是 `??` 串起来 —— `self?.jobTargets[job]` 是
+                // `String??`，和 `String?` 混着 `??` 容易写出解不开的类型
+                var target = ev.target
+                if target == nil, !job.isEmpty { target = self?.jobTargets[job] }
+                if let stage = ev.stage, let target, !target.isEmpty {
                     MapBridge.shared?.arc(stage: stage,
                                           target: target,
                                           tag: ev.tool ?? "",
                                           detail: ev.detail,
-                                          job: ev.job ?? "")
+                                          job: job)
                 } else if ev.t == "job_end" {
-                    MapBridge.shared?.closeJob(ev.job ?? "")
+                    MapBridge.shared?.closeJob(job)
+                    if !job.isEmpty { self?.jobTargets.removeValue(forKey: job) }
                 }
             }
         }

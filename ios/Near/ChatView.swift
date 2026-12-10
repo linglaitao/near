@@ -913,13 +913,11 @@ struct ChatView: View {
         if !m.images.isEmpty {
             pictureRow(m)
         }
-        // **`||` 后面那个 `!` 以前漏了。**
-        //
-        // 原先是 `!m.text.isEmpty || m.images.isEmpty` —— 正文为空、也没有图的时候
-        // 是 `false || true` = **true**，于是照画不误：一个内容为空的 `VStack`
-        // 加上气泡的上下 padding，白占一截高度。截图里那一排排「思考」「跑了 1 个命令」
-        // 中间的大段空白就是它们堆出来的
-        if !m.text.isEmpty || !m.images.isEmpty {
+        // **只画正文。** 图片走上面那个 `pictureRow`。
+        // 以前这里是 `!m.text.isEmpty || !m.images.isEmpty` —— 正文为空、只有图时
+        // 也照样画一个空壳：空 `VStack` 加上下 padding、背景、clipShape，还挂一整套
+        // 对空字符串的菜单（复制/选择文本/朗读全是空操作）。约 8pt 高一截，白占
+        if !m.text.isEmpty {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 18) }
 
@@ -1244,13 +1242,17 @@ struct ChatView: View {
             }
 
             if running {
+                // 正在想的时候把**最新一行**挂出来 —— 新写的字在末尾，
+                // 只看前 4 行的话，流式过程里后面写的内容完全看不见
                 HStack(spacing: 6) {
                     ProgressView()
                         .scaleEffect(0.45)
                         .frame(width: 10, height: 10)
-                    Text("正在思考")
+                    Text(Self.lastThinkingLine(m.thinking))
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
+                        .lineLimit(1)
+                        .truncationMode(.head)
                 }
                 .padding(.top, 2)
             }
