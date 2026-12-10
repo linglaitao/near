@@ -112,10 +112,18 @@ struct Live2DView: UIViewRepresentable {
                     m = old
                 } else {
                     m = CAShapeLayer()
+                    // **先把 frame / path 设好再挂上去。**
+                    // 反过来先 `web.layer.mask = m` 再设 path 的话，
+                    // 那一行执行时 mask 是个零尺寸的空 layer —— 中间那一帧
+                    // 整块会被裁成空白，看着就是她闪一下没了
+                    m.frame = b
+                    m.path = UIBezierPath(ovalIn: b).cgPath
                     web.layer.mask = m
                 }
                 m.frame = b
-                m.path = UIBezierPath(ovalIn: CGRect(origin: .zero, size: b)).cgPath
+                // `b` 本身就是 CGRect（`web.bounds`），直接给 ovalIn，
+                // 不用再包一层 `CGRect(origin:size:)` —— 那样传的是 CGRect 当 size
+                m.path = UIBezierPath(ovalIn: b).cgPath
                 web.layer.cornerRadius = min(b.width, b.height) / 2
             } else {
                 // 全身模式：SwiftUI 那层渐变 mask 负责下缘淡出，

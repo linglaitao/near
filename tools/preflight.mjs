@@ -14,6 +14,7 @@ import { readdirSync } from 'node:fs';
 const CHECKS = [
   ['Swift 括号平衡', 'tools/swift-balance.mjs', 'ios/Near/AppStore.swift'],
   ['两句话挤一行', 'tools/swift-oneline.mjs', null],
+  ['CGRect/CGSize 混用', 'tools/swift-types.mjs', null],
   ['调了但没定义', 'tools/swift-undef.mjs', null],
   ['跨 actor 读', 'tools/swift-actor.mjs', null],
   ['界面与摸头契约', 'tools/ui-check.mjs', null],
