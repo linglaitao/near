@@ -215,7 +215,17 @@ struct CyberMapView: View {
     @State private var probing = false
 
     private var mapURL: URL {
-        var s = "near://app/map.html?embed=1"
+        // **带上构建号。**
+        //
+        // `NearSchemeHandler` 虽然发了 `Cache-Control: no-cache`，但
+        // `WKWebView` 自己的资源缓存和 service worker 不认这一套 ——
+        // 同一串 URL 会一直吃上次那份 HTML。于是 `map.html` 明明改了，
+        // 手机上看着还是老样子（这几天最费劲的就是这个）。
+        //
+        // 构建号一变，URL 就变了，缓存自然失效。同一次安装内它是稳定的，
+        // 不会每次打开都重新下载
+        let build = Bundle.main.object(forInfoDictionaryKey: "NearBuildCommit") as? String ?? "local"
+        var s = "near://app/map.html?embed=1&v=\(build)"
         let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty {
             s += "&real=1"
