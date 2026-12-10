@@ -297,6 +297,10 @@ const LAB_CSS = `
     #lab .job { padding: 5px 7px; }
     #lab .job .cmd, #lab .job .sum { font-size: 8.5px; }
     #lab .foot { padding: 5px 12px 7px; font-size: 8.5px; }
+    /* iPhone 上抽屉贴到底边，最下面那行字会被 home indicator 压住。
+       记着 box-sizing —— 这个页面没有全局 border-box，不给它的话
+       padding 会叠在 54vh 外面，抽屉凭空长高 34pt */
+    #lab { box-sizing: border-box; padding-bottom: env(safe-area-inset-bottom, 0px); }
     #bounties .bt { font-size: 10px; padding: 3px 7px; }
 
     #subsWrap { left: 12px; bottom: calc(54vh + 8px); width: calc(100vw - 24px); }
@@ -1554,7 +1558,37 @@ const LAB_JS = String.raw`
       caps: function () {
         return Cap.visible.map(function (c) { return c.kind + ':' + c.text; });
       },
-      reasons: function () { return reasons.length; }
+      reasons: function () { return reasons.length; },
+
+      // 喂一条事件进来。**App 里那个调试台靠这个活着** ——
+      // 原生收到引擎的 @@EV 就原样丢进来，跟手粘一行是一回事。
+      // 认字符串（含 @@EV 前缀的整行）也认已经解好的对象
+      apply: function (x) {
+        try {
+          if (typeof x === 'string') {
+            var e = parseEvLine(x);
+            if (!e) return false;
+            if (e.__err) { labLog(e, [e.__err], []); badCount++; return false; }
+            applyEvent(e);
+            return true;
+          }
+          if (x && typeof x === 'object') {
+            if (!x.__raw) x.__raw = JSON.stringify(x);
+            applyEvent(x);
+            return true;
+          }
+        } catch (err) { /* 一条坏事件不许把调试台弄死 */ }
+        return false;
+      },
+
+      // 调试台现在收了多少条 / 几条坏
+      info: function () {
+        return { ev: evCount, bad: badCount, fake: fakeCount, arcs: arcs.length,
+                 jobs: Object.keys(jobs).length, paused: paused };
+      },
+
+      // 原生那边把整个球清掉重来用
+      clear: function () { clearAll(); }
     };
 
     // 左下那条流水只留 6 条，多了会顶到字幕带上

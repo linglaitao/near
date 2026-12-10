@@ -508,6 +508,13 @@ final class AppStore: ObservableObject {
                 // 一条真弧也画不出来（target 全是 nil）。现在按 job 记住目标，
                 // 后面每条都从这本账里取
                 let job = ev.job ?? ""
+
+                // 调试台也吃一份原始行。**这是它跟引擎之间唯一的线** ——
+                // 没有这条，调试台就只是个能粘文本的空壳，看着跟聊天页里
+                // 正在发生的事毫无关系。推原始行而不是结构体：页面自己那套
+                // `parseEvLine` 认 `@@EV` 前缀，跟手粘完全一致
+                if !ev.raw.isEmpty { VizLabBridge.shared.push(raw: ev.raw) }
+
                 if let t = ev.target, !t.isEmpty, !job.isEmpty {
                     self?.jobTargets[job] = t
                 }

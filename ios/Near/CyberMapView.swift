@@ -222,6 +222,8 @@ struct CyberMapView: View {
     @State private var input: String = ""
     @State private var snap = MapSnapshot()
     @State private var showTargetEditor = false
+    /// 可视化调试台（`viz-lab.html`，打进包的那个页面）
+    @State private var showLab = false
     @State private var targetDraft = ""
     @FocusState private var inputFocused: Bool
 
@@ -300,6 +302,9 @@ struct CyberMapView: View {
             probe.stop()
         }
         .sheet(isPresented: $showTargetEditor) { targetSheet }
+        .fullScreenCover(isPresented: $showLab) {
+            VizLabView(target: target)
+        }
     }
 
     // MARK: 顶栏
@@ -353,8 +358,10 @@ struct CyberMapView: View {
                 }
                 .foregroundStyle(MapPalette.accentSoft)
                 // 目标名一长就把整个胶囊顶出屏幕外，右边那半个字直接被裁掉。
-                // 限宽 + 中间截断，再长的域名也是三条点
-                .frame(maxWidth: 168, alignment: .trailing)
+                // 限宽 + 中间截断，再长的域名也是三条点。
+                // 132 是给锤子那个按钮让出来的位置 —— 168 的时候
+                // 390 宽的屏幕上顶栏已经挤到「设目标」三个字都在抖
+                .frame(maxWidth: 132, alignment: .trailing)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(Color.black.opacity(0.42)))
@@ -362,6 +369,20 @@ struct CyberMapView: View {
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
+
+            // 可视化调试台：那个能在浏览器里喂事件、看弧线、看字幕的页面
+            Button {
+                showLab = true
+            } label: {
+                Image(systemName: "hammer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MapPalette.accentSoft)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.black.opacity(0.42)))
+                    .overlay(Circle().stroke(MapPalette.line.opacity(0.32), lineWidth: 0.6))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
@@ -610,5 +631,106 @@ private struct ConsentOverlay: View {
                 .foregroundStyle(MapPalette.footnote)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+
+// MARK: - 可视化调试台
+
+/// 把 `web/viz-lab.html` 那个调试台原样搬进 App。
+///
+/// 它是「喂事件 → 看弧线 / 看字幕 / 看事件日志」的那个页面，
+/// 以前只能在电脑上开浏览器看。现在打进包，地图页右上角那个锤子按钮进去。
+///
+/// `?lab=1` 出右侧调试面板（窄屏会自动改成底部抽屉）。
+/// 不带 sse 参数时是本地模式：粘 `@@EV` 行进去就能看效果
+struct VizLabView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    /// 地图页上设的目标。调试台打开时带上，右上那个 TARGET 面板才不是
+    /// 页面自带的假 `1.2.3.4`（不然看着像在打法兰克福）
+    var target: String = ""
+
+    private var url: URL {
+        let build = Bundle.main.object(forInfoDictionaryKey: "NearBuildCommit") as? String ?? "local"
+        var s = "near://app/viz-lab.html?lab=1&v=\(build)"
+        let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty {
+            let enc = t.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? t
+            s += "&target=\(enc)"
+        }
+        return URL(string: s) ?? URL(string: "near://app/viz-lab.html?lab=1")!
+    }
+
+    var body: some View {
+        // **不用 NavigationStack 包**。
+        //
+        // 这页面是满屏 canvas + 右侧/底部面板，`100vh / 100vw` 全都按视口算。
+        // 套一层导航栏就凭空少 44pt，`#lab` 抽屉和画布会各错一截，
+        // 看着跟在浏览器里对不上。关闭按钮改成浮在右上角
+        ZStack(alignment: .topTrailing) {
+            LabWeb(url: url)
+                .ignoresSafeArea()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(red: 0.75, green: 0.95, blue: 1))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.black.opacity(0.55)))
+                    .overlay(Circle().stroke(Color(red: 0.43, green: 0.88, blue: 1).opacity(0.3),
+                                             lineWidth: 0.6))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .padding(.trailing, 10)
+            .padding(.top, 8)
+        }
+    }
+}
+
+private struct LabWeb: UIViewRepresentable {
+    let url: URL
+
+    final class Coord: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // 页面脚本跑起来了，`window.__lab` 这才存在。
+            // 之前攒的那些事件在这里一次性回放
+            VizLabBridge.shared.didLoad()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            VizLabBridge.shared.detach(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            VizLabBridge.shared.detach(webView)
+        }
+    }
+
+    func makeCoordinator() -> Coord { Coord() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(NearSchemeHandler(), forURLScheme: NearSchemeHandler.scheme)
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = true
+        web.backgroundColor = UIColor(red: 0.016, green: 0.024, blue: 0.047, alpha: 1)
+        web.scrollView.backgroundColor = web.backgroundColor
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.navigationDelegate = context.coordinator
+        if #available(iOS 16.4, *) { web.isInspectable = true }
+        VizLabBridge.shared.attach(web)
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coord) {
+        VizLabBridge.shared.detach(web)
     }
 }
