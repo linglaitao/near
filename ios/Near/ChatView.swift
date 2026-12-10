@@ -375,7 +375,7 @@ struct ChatView: View {
             // 但低于浮动底栏和面板那些 10 以上的
             AttackCaptionsView(captions: store.captions)
                 .padding(.leading, 16)
-                .padding(.bottom, composerGap + 58)
+                .padding(.bottom, 58)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .zIndex(4)
 
@@ -419,8 +419,15 @@ struct ChatView: View {
             topBar
                 .zIndex(10)
 
-            composer
-                .zIndex(10)
+            // **输入条不再叠在 ZStack 里。**
+            //
+            // 原来它靠 `frame(maxHeight: .infinity, alignment: .bottom)` 自己贴底，
+            // 而消息区底部留白是手算的 `composerGap` —— 那个值只算了输入框本身，
+            // `statusDock`、断线提示那两行没算进去。键盘一弹，最后一条就压在
+            // 那片没算到的区域底下。
+            //
+            // 挂到 `safeAreaInset` 之后，高度由系统量、键盘也由系统避让，
+            // 两边不会再各算各的
 
             // 引擎在等一句「行不行」。不弹出来它就永远卡着，界面上看着像死机
             approvalLayer
@@ -443,6 +450,11 @@ struct ChatView: View {
                 }
             }
             .zIndex(20)
+        }
+        // 输入条交给系统的安全区。高度、键盘避让、滚动区让位，全由 SwiftUI 算，
+        // 不再靠 `composerGap` 那个手量出来的数字去凑
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            composer
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
@@ -747,10 +759,11 @@ struct ChatView: View {
                     //                 不然第一段字被脸啃掉一半（截图里就是这样）
                     //   有消息 + 全身 —— 她是背景板，消息从导航栏下面开始就行
                     .padding(.top, topInset)
-                    // 底部要让出输入条那一整条的高度。
-                    // 输入条是浮在页面上的（composerBottom 12 + 顶 padding 8 + 输入条自身约 54），
-                    // 以前这里只留 12 —— 滚到最底下最后那条气泡还是被它盖住半截
-                    .padding(.bottom, composerGap)
+                    // **不用再手量输入条高度了。**
+                    // 输入条现在挂在 `safeAreaInset(edge: .bottom)` 上，SwiftUI 会把
+                    // 滚动区自动缩到它上面（键盘弹起时一并算）。这里再叠一层
+                    // `composerGap` 就是双份留白 —— 滚到底会空出一大块
+                    .padding(.bottom, 8)
                 }
             }
             .coordinateSpace(name: "msgScroll")
@@ -1696,7 +1709,9 @@ struct ChatView: View {
         // 输入条自己跟键盘走。只有它动，消息区那边完全不参与键盘动画 ——
         // 地震是「上千 pt 的 padding 在动画里插值」闹的，不是这个位移
         .padding(.bottom, composerBottom)
-        .frame(maxHeight: .infinity, alignment: .bottom)
+        // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
+        // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
+        // 自己再撑满的话整块会被算成全屏
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
@@ -1882,7 +1897,7 @@ struct ChatView: View {
                     .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
             )
             .padding(.horizontal, 18)
-            .padding(.bottom, composerGap + 10)
+            .padding(.bottom, 10)
             .frame(maxHeight: .infinity, alignment: .bottom)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -1905,7 +1920,7 @@ struct ChatView: View {
             )
             .padding(.horizontal, 18)
             // 自填答案时键盘会起来，整张卡跟着抬上去，别被压住
-            .padding(.bottom, kbHeight > 0 ? kbHeight + 8 : composerGap + 10)
+            .padding(.bottom, 8)
             .frame(maxHeight: .infinity, alignment: .bottom)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .id(q.id)
