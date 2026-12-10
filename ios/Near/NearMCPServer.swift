@@ -316,9 +316,11 @@ enum NearMCPTools {
             return
         }
         // 能力摸的全是 UI 那边的对象，统一跳主线程
+        // `done` 包成 `NearReply`：它是引用类型，能被逃逸闭包捕获
         let a = NearArgs(args)
+        let reply = NearReply(done)
         Task { @MainActor in
-            ability.run(a, done)
+            ability.run(a, reply)
         }
     }
 }

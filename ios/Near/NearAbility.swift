@@ -97,6 +97,28 @@ struct NearArgs {
 
 // MARK: - 一条能力
 
+/// 把 `done` 包成引用类型。
+///
+/// 为什么要多这一层：`NearAbility` 把 `run` 存成属性，而**存储属性里的
+/// 函数类型，参数默认是不逃逸的** —— 想在里面把 `done` 传给异步回调或
+/// `Task`，编译期直接一句 `escaping closure captures non-escaping
+/// parameter 'done'`。而 `@escaping` 只能标在「函数声明的参数」上，
+/// 写进属性类型里是语法错误。两头都堵着。
+///
+/// 包成一个 class 就绕开了：类实例本身是可以被逃逸闭包捕获的。
+/// 再给它加个 `callAsFunction`，调用点还是 `done("...", true)`，一行都不用改
+final class NearReply {
+    private let handler: (String, Bool) -> Void
+
+    init(_ handler: @escaping (String, Bool) -> Void) {
+        self.handler = handler
+    }
+
+    func callAsFunction(_ text: String, _ isError: Bool) {
+        handler(text, isError)
+    }
+}
+
 /// 一条能力：声明（名字 / 说明 / 参数）+ 实现（run）。
 struct NearAbility {
     let name: String
@@ -104,16 +126,12 @@ struct NearAbility {
     var params: [NearParam] = []
     /// 真干活的那一下。**不许在这里塞业务说明**，只有转发。
     /// `done(文本, 是不是出错)` —— 出错了要如实说，别让模型以为成了
-    ///
-    /// 这里**不能**写 `@escaping`：那是「函数声明参数」上的修饰，塞进类型注解
-    /// 里编不过（`escaping attribute may only be used in function parameter
-    /// position`）。类型里的函数参数本来就默认能逃逸
-    let run: (NearArgs, (String, Bool) -> Void) -> Void
+    let run: (NearArgs, NearReply) -> Void
 
     init(name: String,
          summary: String,
          params: [NearParam] = [],
-         run: @escaping (NearArgs, (String, Bool) -> Void) -> Void) {
+         run: @escaping (NearArgs, NearReply) -> Void) {
         self.name = name
         self.summary = summary
         self.params = params
