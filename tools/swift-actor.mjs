@@ -1,0 +1,100 @@
+// 扫「@MainActor 隔离的东西在非隔离上下文里被读」。
+//
+// 这次编挂就是因为这个：`EnginePresets` 整个类是 `@MainActor`，
+// 而 `AppStore.bindAgentPresets()` 和 ChatView 的 body 都不是隔离上下文，
+// 直接读 `$presets` / `lastError` 就报
+//   main actor-isolated property ... can not be referenced from a nonisolated context
+//
+// 本机没有 swiftc，只能静态扫。规则粗暴但够用：
+//   ① 哪些类型标了 @MainActor（记下它们的属性名）
+//   ② 在没标 @MainActor 的文件/类型里出现 `Foo.shared.<它的属性>` → 报
+//
+// 用法：node tools/swift-actor.mjs
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const DIR = 'ios/Near';
+const files = readdirSync(DIR).filter((f) => f.endsWith('.swift'));
+
+/** 标了 @MainActor 的类/结构 → 它的 @Published / var 成员名 */
+const isolated = new Map();
+
+for (const f of files) {
+  const src = readFileSync(join(DIR, f), 'utf8');
+  const lines = src.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^@MainActor\s*$/.test(lines[i].trim())) continue;
+    // 往下找紧邻的类型声明
+    for (let j = i + 1; j < Math.min(i + 6, lines.length); j++) {
+      const m = lines[j].match(/^(?:final\s+)?(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+      if (m) {
+        const name = m[1];
+        const props = new Set();
+        // 扫这个类型体内的成员（直到顶格的 }）
+        for (let k = j + 1; k < lines.length; k++) {
+          if (/^\}/.test(lines[k])) break;
+          const p = lines[k].match(/^\s{4}(?:@Published\s+)?(?:private\(set\)\s+)?(?:var|let)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+          if (p) props.add(p[1]);
+        }
+        isolated.set(name, props);
+        break;
+      }
+    }
+  }
+}
+
+console.log('@MainActor 类型：' +
+  [...isolated.keys()].map((k) => k + '(' + isolated.get(k).size + ')').join(', '));
+
+// 哪些文件/类型是隔离的（粗略：文件里出现了 @MainActor 标在类型上）
+const isolatedTypes = new Set(isolated.keys());
+
+const problems = [];
+
+for (const f of files) {
+  const src = readFileSync(join(DIR, f), 'utf8');
+  const lines = src.split('\n');
+  // 这个文件里哪些函数是 @MainActor 的（按行号区间近似：标了 @MainActor 的 func 往后到下一个顶格 } 都算）
+  const okRanges = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/@MainActor/.test(lines[i])) continue;
+    const next = lines.slice(i, i + 4).join('\n');
+    if (!/func\s/.test(next)) continue;
+    let depth = 0, started = false, end = lines.length - 1;
+    for (let k = i; k < lines.length; k++) {
+      depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
+      if (depth > 0) started = true;
+      if (started && depth === 0) { end = k; break; }
+    }
+    okRanges.push([i, end]);
+  }
+
+  lines.forEach((line, i) => {
+    const t = line.trim();
+    if (t.startsWith('//') || t.startsWith('///')) return;
+    for (const [type, props] of isolated) {
+      const re = new RegExp('\\b' + type + '\\.shared\\.([A-Za-z_][A-Za-z0-9_]*)', 'g');
+      let m;
+      while ((m = re.exec(line))) {
+        const prop = m[1];
+        if (!props.has(prop)) continue;
+        // 这一行在不在某个 @MainActor func 里面
+        if (okRanges.some(([a, b]) => i >= a && i <= b)) continue;
+        // 带 await 且在 async 上下文里是合法的跨 actor 读，不算问题
+        if (/\bawait\b/.test(line)) continue;
+        problems.push({ file: f, line: i + 1, type, prop, text: t.slice(0, 110) });
+      }
+    }
+  });
+}
+
+if (!problems.length) {
+  console.log('\n✓ 没扫到跨 actor 读');
+} else {
+  console.log('\n可疑 ' + problems.length + ' 处：');
+  for (const p of problems) {
+    console.log('  ' + p.file + ':' + p.line + '  ' + p.type + '.shared.' + p.prop);
+    console.log('      ' + p.text);
+  }
+}
+process.exit(problems.length ? 1 : 0);

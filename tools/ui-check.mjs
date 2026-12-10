@@ -70,7 +70,7 @@ check('ChatView 的 inline selector 不再用 AgentMode.all',
       })());
 check('ChatView 的模式面板不再用 AgentMode.all',
       (() => {
-        const i = chat.indexOf('let presetList = store.agentPresets');
+        const i = chat.indexOf('ForEach(store.agentPresets) { preset in');
         return i > 0 && !stripComments(chat.slice(i, i + 1500)).includes('ForEach(AgentMode.all');
       })());
 check('SessionsView 新会话对话框读 store.agentPresets',

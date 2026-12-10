@@ -430,8 +430,18 @@ final class AppStore: ObservableObject {
     @Published private(set) var agentPresets: [AgentPreset] = []
     /// 界面上显示的那个预设名
     @Published private(set) var agentPresetName: String = AgentPreset.unknown.name
+    /// 预设清单读不到的原因。**镜像一份到 store** —— 视图不能直接读
+    /// `EnginePresets.shared.lastError`（那是 @MainActor，View 的 body 不是）
+    @Published private(set) var agentPresetError: String? = nil
 
     /// 把 preset 清单镜像进来（不参与对话，只给 selector 显示）
+    ///
+    /// **必须标 `@MainActor`。** `EnginePresets` 整个类是 `@MainActor` 隔离的，
+    /// 它的 `$presets` / `$sessionId` / `$defaultId` 这些投影也只能在主 actor 上碰。
+    /// `AppStore` 本身不是 actor，这个 func 默认是非隔离的 —— 从那儿读
+    /// 会报 `main actor-isolated property '$presets' can not be referenced
+    /// from a nonisolated context`（上一版就是这么编挂的）
+    @MainActor
     private func bindAgentPresets() {
         let svc = EnginePresets.shared
         svc.$presets
@@ -459,6 +469,14 @@ final class AppStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor in self?.syncAgentPresetName() }
+            }
+            .store(in: &engineSinks)
+        svc.$lastError
+            .receive(on: RunLoop.main)
+            .sink { [weak self] e in
+                Task { @MainActor in
+                    if self?.agentPresetError != e { self?.agentPresetError = e }
+                }
             }
             .store(in: &engineSinks)
     }

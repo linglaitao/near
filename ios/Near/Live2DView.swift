@@ -16,6 +16,8 @@ struct Live2DView: UIViewRepresentable {
     var onReady: (CharacterID) -> Void
     var onTap: (String, Int) -> Void
     var onError: (String) -> Void
+    /// 后来又画出来了（之前的报错要清掉，不然「角色没加载出来」那张卡撤不掉）
+    var onRecovered: (() -> Void)? = nil
     /// 模型就绪时把可用的动作名和表情名带出来，调试指令要用
     var onMeta: (([String], [String]) -> Void)? = nil
 
@@ -89,27 +91,35 @@ struct Live2DView: UIViewRepresentable {
         // 后面就一直是 nil，gaze 全部落在空处 —— 表现就是「完全不跟手指」
         bridge?.web = web
 
-        // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
-        // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失
-        // SwiftUI 的 mask 只裁绘制结果，UIView 自己那一层还在。
-        // 圆脸模式下把 UIView 的 layer 也切成圆，那一圈方块才真正消失
+        // **圆脸的裁剪只做一次，而且改的是同一个 mask 层。**
         //
-        // 注意别捕获 self.faceMode：这个闭包要延迟到 0.8 秒后才跑，
-        // 那时候形态可能已经被连点改掉了，用旧值会把圆形裁到全身模式上。
-        // 现读 Coordinator 上那份，它每次 updateUIView 都会刷新
+        // 这里的坑（「聊天页角色会消失」就是这么来的）：
+        // 每次 `applyCorner()` 都 `new` 一个 CAShapeLayer 挂上去。0.03 / 0.12 /
+        // 0.35 / 0.8 秒补四次，加上 SwiftUI 自己重算 —— 短时间内换了好几个 mask，
+        // 而**上一帧的 mask 层还在录制**。WebKit 那边合成层一错位，整块直接画不出来：
+        // 角色在，但一片空白，看着像「她消失了」。
+        //
+        // 现在复用同一个 layer：有就改 `path`，没有才建。路径按当前 bounds 重算，
+        // 所以尺寸变了照样跟得上，但**不会每帧造垃圾**
         let applyCorner: () -> Void = { [weak web, weak c] in
             guard let web = web else { return }
             let b = web.bounds
             guard b.width > 1, b.height > 1 else { return }
             let isFace = c?.parent.faceMode ?? false
             if isFace {
-                // cornerRadius 只管圆角，尺寸一旦不是正方形就会漏出直角。
-                // 圆形 mask 是硬裁，尺寸怎么变都还是圆的
-                let m = CAShapeLayer()
-                m.path = UIBezierPath(ovalIn: b).cgPath
-                web.layer.mask = m
+                let m: CAShapeLayer
+                if let old = web.layer.mask as? CAShapeLayer {
+                    m = old
+                } else {
+                    m = CAShapeLayer()
+                    web.layer.mask = m
+                }
+                m.frame = b
+                m.path = UIBezierPath(ovalIn: CGRect(origin: .zero, size: b)).cgPath
                 web.layer.cornerRadius = min(b.width, b.height) / 2
             } else {
+                // 全身模式：SwiftUI 那层渐变 mask 负责下缘淡出，
+                // UIView 这层的矩形 mask 是多余的，留着只会多一趟离屏
                 web.layer.mask = nil
                 web.layer.cornerRadius = 0
             }
@@ -234,8 +244,7 @@ struct Live2DView: UIViewRepresentable {
 
             switch type {
             case "ready":
-                isReady = true
-                if let id = body["character"] as? String,
+                isReady = true                if let id = body["character"] as? String,
                    let cid = CharacterID(rawValue: id) {
                     DispatchQueue.main.async { self.parent.onReady(cid) }
                 } else {
@@ -267,6 +276,11 @@ struct Live2DView: UIViewRepresentable {
             case "error":
                 let msg = (body["message"] as? String) ?? "未知错误"
                 DispatchQueue.main.async { self.parent.onError(msg) }
+
+            case "recovered":
+                // 模型后来画出来了：把那条错误清掉。
+                // 不清的话「角色没加载出来」那张卡会一直压在她上面
+                DispatchQueue.main.async { self.parent.onRecovered?() }
 
             default:
                 break

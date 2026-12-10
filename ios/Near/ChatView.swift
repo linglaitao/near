@@ -550,9 +550,14 @@ struct ChatView: View {
                 command: store.command,
                 faceMode: isFace,
                 bridge: bridge,
-                onReady: { _ in store.characterReady = true },
+                onReady: { _ in
+                    store.characterReady = true
+                    // 画出来了：把之前那条报错清掉
+                    if store.characterError != nil { store.characterError = nil }
+                },
                 onTap: { _, _ in },
                 onError: { store.characterError = $0 },
+                onRecovered: { store.characterError = nil },
                 onMeta: { m, e in
                     store.motions = m
                     store.expressions = e
@@ -630,11 +635,32 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // 全身形态也往下让一点，别让她的头钻到灵动岛后面
         .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
-        // 键盘一起来她就让开：不然她占着上半屏，消息全被压在键盘下沿那条缝里。
-        // 不用 scaleEffect —— 那会让 WebKit 的合成层每帧非整数重采样，又糊又贵
-        .opacity(kbHeight > 0 ? 0 : 1)
+        // **键盘一起来她就让开 —— 但只限她真挡着输入条的时候。**
+        //
+        // `opacity(0)` 会把她**整个**藏掉（WebView 一起藏）。以前是无条件藏，
+        // 于是键盘每弹一下她都整块消失，哪怕她已经缩在屏幕顶上、根本不挡输入条。
+        // 主人说的「角色会消失」大半是这一下。
+        //
+        // 判据：她的底边会不会压到键盘顶边。圆脸占上面一大片，键盘一弹就压到，让；
+        // 全身形态贴顶站，键盘弹起来也够不着她，留着
+        .opacity(isCharacterCovered ? 0 : 1)
         .allowsHitTesting(kbHeight == 0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: kbHeight > 0)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: isCharacterCovered)
+    }
+
+    /// 键盘是不是真压到她身上了。
+    ///
+    /// 她顶在安全区下面，高度是 `boxH`（圆脸 = 圆直径，全身 = 整个上半屏）。
+    /// 底边比键盘顶边还低，才算被压住 —— 那时候才该让开
+    private var isCharacterCovered: Bool {
+        guard kbHeight > 0 else { return false }
+        let top: CGFloat = store.faceMode
+            ? Screen.top + CGFloat(store.role.faceTop)
+            : Screen.top * 0.55
+        let height: CGFloat = store.faceMode
+            ? CGFloat(store.role.faceSize)
+            : stageH
+        return top + height > Screen.height - kbHeight
     }
 
     /// 朗读：再点一次就停
@@ -2454,13 +2480,16 @@ struct ChatView: View {
                         // 只有三档，还不是主人说的「模式」。引擎真正的「模式」
                         // 叫 agent preset（`agentPresets/list`），是 YAML 声明
                         // 的一整套插件组合，名字和说明都是引擎给的
-                        let presets = store.agentPresets
-                        if presets.isEmpty {
+                        //
+                        // 注意：**不能在 ViewBuilder 里写 `let x = …` 再接 if/else**
+                        // —— 那是普通语句，ViewBuilder 只收视图表达式。
+                        // 用计算属性把清单拿进来
+                        if store.agentPresets.isEmpty {
                             plusOption(name: "预设未读到",
-                                       sub: EnginePresets.shared.lastError ?? "引擎没给清单",
+                                       sub: store.agentPresetError ?? "引擎没给清单",
                                        on: false)
                         } else {
-                            ForEach(presets) { p in
+                            ForEach(store.agentPresets) { p in
                                 Button {
                                     Haptics.select()
                                     store.chooseAgentPreset(p.id)
@@ -2636,14 +2665,14 @@ struct ChatView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     // **引擎给几套 preset 就摆几套**（同上面那颗 inline selector）。
-                    // 名字和说明都是引擎的 `agentPresets/list` 给的，不编
-                    let presetList = store.agentPresets
-                    if presetList.isEmpty {
+                    // 名字和说明都是引擎的 `agentPresets/list` 给的，不编。
+                    // 同样不能在 ViewBuilder 里写 `let` 再接 if/else
+                    if store.agentPresets.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("预设未读到")
                                 .font(.system(.body, weight: .semibold))
                                 .foregroundStyle(Palette.ink)
-                            Text(EnginePresets.shared.lastError ?? "引擎没给清单")
+                            Text(store.agentPresetError ?? "引擎没给清单")
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.inkMuted)
                         }
@@ -2651,7 +2680,7 @@ struct ChatView: View {
                         .padding(18)
                         .contentCard(radius: 20)
                     } else {
-                        ForEach(presetList) { preset in
+                        ForEach(store.agentPresets) { preset in
                             Button {
                                 store.chooseAgentPreset(preset.id)
                                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {

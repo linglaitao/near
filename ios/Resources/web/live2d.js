@@ -16,25 +16,37 @@
 
   var errEl = document.getElementById("err");
   var errCount = 0;
-  function fail(msg) {
+  /// 模型是不是真的画出来了。**这一条决定「角色没加载出来」那张卡弹不弹。**
+  ///
+  /// 以前 `fail()` 里无条件 `post({type:"error"})` —— 任何一个 JS 报错、
+  /// 任何一个 Promise 拒绝都会让 App 弹「角色没加载出来」。
+  /// 可她明明好好站在那儿（很多时候只是某个无关的 Promise 被拒），
+  /// 用户看到的就是「聊天页角色消失了」。
+  ///
+  /// 现在只有**致命**（Pixi / Cubism Core / 模型加载失败）才往原生报错，
+  /// 其余只写到页面角落那个 #err 里，App 不受影响
+  var alive = false;
+  function fail(msg, fatal) {
     if (errCount > 6) return;
     errCount++;
     if (errEl) {
       errEl.style.display = "block";
       errEl.textContent += msg + "\n";
     }
-    post({ type: "error", message: String(msg) });
+    // 已经画出来了就不再喊「没加载出来」——她在那儿，报什么错都不该把她判死
+    if (fatal && !alive) post({ type: "error", message: String(msg) });
     try { console.error(msg); } catch (e) {}
   }
 
-  window.addEventListener("error", function (e) { fail("JS 报错: " + e.message); });
+  window.addEventListener("error", function (e) { fail("JS 报错: " + e.message, false); });
   window.addEventListener("unhandledrejection", function (e) {
-    fail("Promise 拒绝: " + ((e.reason && e.reason.message) || e.reason));
+    fail("Promise 拒绝: " + ((e.reason && e.reason.message) || e.reason), false);
   });
 
-  if (!window.PIXI) { fail("pixi.min.js 没加载上"); return; }
-  if (!window.Live2DCubismCore) { fail("live2dcubismcore.min.js 没加载上"); return; }
-  if (!PIXI.live2d) { fail("cubism4.min.js 没加载上"); return; }
+  // 这三条是致命的：没它们就没有模型可画
+  if (!window.PIXI) { fail("pixi.min.js 没加载上", true); return; }
+  if (!window.Live2DCubismCore) { fail("live2dcubismcore.min.js 没加载上", true); return; }
+  if (!PIXI.live2d) { fail("cubism4.min.js 没加载上", true); return; }
 
   var ch = window.pickCharacter();
   var stageEl = document.getElementById("stage");
@@ -374,6 +386,15 @@
     try { model.motion(idleGroup); } catch (e) {}
 
     ready = true;
+    // 真画出来了。这一刻之后任何 JS 报错都不许再判她「没加载出来」
+    alive = true;
+    // 画出来了就把之前那条错误清掉 —— 否则 App 那边 `characterError`
+    // 一直是非空，那张「角色没加载出来」的卡会一直压在画面上
+    if (errCount > 0) {
+      post({ type: "recovered" });
+      errCount = 0;
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+    }
     post({
       type: "ready",
       character: ch.id,

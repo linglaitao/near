@@ -712,9 +712,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //
         // **不走 `agentPresets/select`**：那个是按会话切的，而且会话一旦开过
         // 第一轮就回 `agent-preset/locked`（registry 里 `turnBoundaryOf` 那段实证）。
-        // 所以只在建会话这一下带进去，建好之后就是这条会话的既定组成
+        // 所以只在建会话这一下带进去，建好之后就是这条会话的既定组成。
+        //
+        // 读的是 `PresetChoice` 那个加锁盒子，不是 `EnginePresets` 的
+        // `@Published` —— 这一整块不在主线程上下文，直接读 @MainActor 属性编不过
         var req: [String: Any] = ["cwd": workspace]
-        let wantedPreset = EnginePresets.shared.wantedForNewSession
+        let wantedPreset = PresetChoice.shared.value
         if !wantedPreset.isEmpty { req["agentPreset"] = wantedPreset }
         let value = try await rpc("session/create",
                                   args: ["request": req],
@@ -722,10 +725,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
             sessionId = sid
             boundSessionKey = key      // unbind 时照着这个删
-            // 引擎回了它实际用哪个 preset —— 那是真值，拿它回填
-            if let used = obj["agentPreset"] as? String, !used.isEmpty {
-                EnginePresets.shared.noteSessionPreset(used)
-            }
             UserDefaults.standard.set(stampedSession(sid), forKey: key)
             // **会话自己那个 key 也要写一条。**
             //

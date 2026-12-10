@@ -45,6 +45,22 @@ final class EnginePresets: ObservableObject {
     @Published private(set) var lastWriteError: String?
     @Published private(set) var loading = false
 
+    /// 用户在界面上选的、**下一个新会话**要用哪个 preset。
+    ///
+    /// 空串 = 没选过，交给引擎用它自己的默认档。
+    ///
+    /// 为什么要单独存一份而不是直接改引擎默认：引擎的
+    /// `agentPresets/select` 是按会话切的，会话开过第一轮就 `agent-preset/locked`
+    /// （registry 里 `turnBoundaryOf` 那段实证）。而主人要的是「新会话按我选的模式开」
+    /// —— 那只能在 `session/create` 那一下把 `agentPreset` 带进去（见
+    /// `EngineChatService.ensureSession`）。所以选择在这儿记着，等真建会话时用
+    ///
+    /// **存两份**：这一份给 UI（`@Published`），`PresetChoice` 那个加锁盒子给
+    /// `EngineChatService`（它不在主线程上下文，直接读 @MainActor 属性编不过）
+    @Published var wantedForNewSession: String = "" {
+        didSet { PresetChoice.shared.store(wantedForNewSession) }
+    }
+
     /// 界面上该显示哪一个：
     ///   用户选过 → 用它（那是**下一个新会话**要用的）
     ///   会话有值 → 用它（这条会话真的在跑的）
@@ -63,16 +79,6 @@ final class EnginePresets: ObservableObject {
     /// 这颗 selector 改的是不是「只对新会话生效」。
     /// true = 这条会话已经有自己的 preset，换它要新开一条
     var isSessionScoped: Bool { !sessionId.isEmpty }
-
-    /// 用户在界面上选的、**下一个新会话**要用哪个 preset。
-    ///
-    /// 空串 = 没选过，交给引擎用它自己的默认档。
-    ///
-    /// 为什么要单独存一份而不是直接改引擎默认：引擎的
-    /// `agentPresets/select` 是按会话切的，会话开过第一轮就 `agent-preset/locked`。
-    /// 而主人要的是「新会话按我选的模式开」—— 那件事只能在 `session/create`
-    /// 那一下把 `agentPreset` 带进去。所以选择在这儿记着，等真建会话时用
-    @Published var wantedForNewSession: String = ""
 
     /// 引擎回填：这条会话实际在跑哪个 preset
     func noteSessionPreset(_ id: String) {
@@ -104,15 +110,20 @@ final class EnginePresets: ObservableObject {
                 lastError = "agentPresets/list 回的形状不对"
                 return
             }
-            let list: [AgentPreset] = rows.compactMap { row in
-                guard let id = row["id"] as? String, !id.isEmpty else { return nil }
-                return AgentPreset(
-                    id: id,
-                    name: (row["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id,
-                    desc: (row["description"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                    isDefault: row["isDefault"] as? Bool == true,
-                    broken: (row["broken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                )
+            // 空串当没有 —— 引擎有时候给 `name: ""`（YAML 里写了没填），
+            // 那种情况该退回 id，不该在界面上显示一片空白
+            let list: [AgentPreset] = rows.compactMap { row -> AgentPreset? in
+                func text(_ key: String) -> String? {
+                    guard let s = row[key] as? String else { return nil }
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? nil : t
+                }
+                guard let id = text("id") else { return nil }
+                return AgentPreset(id: id,
+                                   name: text("name") ?? id,
+                                   desc: text("description"),
+                                   isDefault: row["isDefault"] as? Bool == true,
+                                   broken: text("broken"))
             }
             presets = list
             if let def = list.first(where: { $0.isDefault }) { defaultId = def.id }
@@ -200,4 +211,31 @@ struct AgentPreset: Identifiable, Equatable {
     /// 引擎还没给出清单时的占位。**不是一套预设**
     static let unknown = AgentPreset(id: "", name: "预设未读到",
                                      desc: nil, isDefault: false, broken: nil)
+}
+
+/// 「下一个新会话用哪个 preset」的加锁盒子。
+///
+/// 为什么要单独一个：`EngineChatService.ensureSession` 不在 `@MainActor`
+/// 上下文里（它是并发 Task 里跑的），直接读 `EnginePresets` 那个
+/// `@MainActor` 属性编不过。加锁的引用类型是两边都能安全碰的一个点
+final class PresetChoice: @unchecked Sendable {
+
+    static let shared = PresetChoice()
+
+    private let lock = NSLock()
+    private var stored = ""
+
+    private init() {}
+
+    var value: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ id: String) {
+        lock.lock()
+        stored = id
+        lock.unlock()
+    }
 }

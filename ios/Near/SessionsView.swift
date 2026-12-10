@@ -537,7 +537,7 @@ struct SessionsView: View {
                             // 不是「模式」。引擎没给清单时就明说，不摆假选项
                             if presets.isEmpty {
                                 HStack {
-                                    Text(EnginePresets.shared.lastError ?? "引擎没给预设清单")
+                                    Text(store.agentPresetError ?? "引擎没给预设清单")
                                         .font(.system(.footnote))
                                         .foregroundStyle(Palette.inkSoft)
                                         .fixedSize(horizontal: false, vertical: true)
