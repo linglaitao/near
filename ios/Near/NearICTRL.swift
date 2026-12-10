@@ -157,12 +157,12 @@ enum ICTRLClient {
         let sharedData = shared.withUnsafeBytes { Data($0) }
 
         // k_wrap = HMAC(shared, "ictrl-pair" ‖ 我们的公钥 ‖ 设备的公钥)
-        var wrapInput = Data(Labels.pair)
+        var wrapInput = Data(Labels.pair.utf8)
         wrapInput.append(pub)
         wrapInput.append(devicePub)
         let kWrap = authMac(sharedData, wrapInput)
         // pad = HMAC(k_wrap, "ictrl-wrap")，长度正好 32，跟 token_ct 一样
-        let pad = authMac(kWrap, Data(Labels.wrap))
+        let pad = authMac(kWrap, Data(Labels.wrap.utf8))
 
         var key = Data(count: 32)
         for i in 0..<32 { key[i] = tokenCT[i] ^ pad[i] }
@@ -215,8 +215,8 @@ enum ICTRLClient {
         }
         let ts = Int(Date().timeIntervalSince1970)
 
-        let kEnc = authMac(creds.key, concat(Data(Labels.encReq), nonce))
-        let kMac = authMac(creds.key, concat(Data(Labels.mac), nonce))
+        let kEnc = authMac(creds.key, concat(Data(Labels.encReq.utf8), nonce))
+        let kMac = authMac(creds.key, concat(Data(Labels.mac.utf8), nonce))
         let ct = keystreamXOR(key: kEnc, nonce: nonce, data: bodyData)
 
         // signed = "v1" ‖ tok ‖ ts(8 大端) ‖ nonce ‖ ct
@@ -250,7 +250,7 @@ enum ICTRLClient {
         guard expect.hexString == respTagHex.lowercased() else {
             throw ICTRLError.macMismatch
         }
-        let kEncResp = authMac(creds.key, concat(Data(Labels.encResp), nonce))
+        let kEncResp = authMac(creds.key, concat(Data(Labels.encResp.utf8), nonce))
         let plain = keystreamXOR(key: kEncResp, nonce: nonce, data: respCT)
         guard let obj = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
             throw ICTRLError.badPayload("响应解出来不是 JSON")

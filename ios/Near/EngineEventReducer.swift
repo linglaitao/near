@@ -857,7 +857,11 @@ enum EngineEventReducerSelfCheck {
             check(delta.upserts.isEmpty,
                   "幂等失败：重喂 \(event.type) seq=\(event.seq.map(String.init) ?? "nil") 又产出了 \(delta.upserts.count) 条")
         }
-        check(textItems(r.items) == before, "幂等失败：重喂之后气泡变了")
+        // 元组数组不能直接 `==`（元组不遵循 Equatable，Swift 5.9 也不行），
+        // 拼成字符串再比。分隔符用 U+001F，正文里不会出现
+        check(textItems(r.items).map { "\($0.0)\u{1F}\($0.1)" }
+                == before.map { "\($0.0)\u{1F}\($0.1)" },
+              "幂等失败：重喂之后气泡变了")
         check(r.state == beforeState, "幂等失败：重喂之后状态变了")
 
         // ③ 合成的工具链路

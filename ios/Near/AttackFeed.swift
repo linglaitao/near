@@ -653,7 +653,13 @@ extension CaptionQueue {
 //
 // 跑在 `EngineEventReducerSelfCheck.run()` 里（AppStore 启动那一下）。
 // 断言的是纯字符串，不依赖 fixture —— 逻辑错了在云端编译时就能看见一行 print。
-#if DEBUG
+//
+// **不许包 `#if DEBUG`。**
+// 以前这里包着，而 archive 编的是 Release —— 整个 `AttackFeedSelfCheck`
+// 在真实构建里根本不存在，`EngineEventReducer` 那边一引用就是
+// `cannot find 'AttackFeedSelfCheck' in scope`，一次构建直接挂。
+// 这跟 `EngineEventReducerSelfCheck` 当年踩的是同一个坑，那次改好了，
+// 这边漏了。Release 也要编，结果摆到「设置 → 引擎」
 enum AttackFeedSelfCheck {
 
     /// 返回失败项（空 = 全过）
@@ -731,4 +737,3 @@ enum AttackFeedSelfCheck {
         return failures
     }
 }
-#endif
