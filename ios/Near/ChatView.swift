@@ -776,9 +776,17 @@ struct ChatView: View {
                 }
             }
             // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
-            .onChange(of: kbHeight) { _ in
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+            //
+            // **要等一拍再滚。** 键盘高度是跟着动画一点点变的，`kbHeight` 第一次
+            // 变化时那口气还没落定，这会儿滚过去算的是旧的底部 ——
+            // 表现就是「滚是滚了，最后一行还是被挡住一截」
+            .onChange(of: kbHeight) { h in
+                guard h > 0 else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
                 }
             }
             .onTapGesture {
@@ -903,7 +911,13 @@ struct ChatView: View {
         if !m.images.isEmpty {
             pictureRow(m)
         }
-        if !m.text.isEmpty || m.images.isEmpty {
+        // **`||` 后面那个 `!` 以前漏了。**
+        //
+        // 原先是 `!m.text.isEmpty || m.images.isEmpty` —— 正文为空、也没有图的时候
+        // 是 `false || true` = **true**，于是照画不误：一个内容为空的 `VStack`
+        // 加上气泡的上下 padding，白占一截高度。截图里那一排排「思考」「跑了 1 个命令」
+        // 中间的大段空白就是它们堆出来的
+        if !m.text.isEmpty || !m.images.isEmpty {
         HStack(alignment: .bottom, spacing: 0) {
             if m.role == .me { Spacer(minLength: 18) }
 
