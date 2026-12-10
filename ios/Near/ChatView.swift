@@ -1185,6 +1185,12 @@ struct ChatView: View {
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
         let tail = Self.lastThinkingLine(m.thinking)
+        // 收起来的时候别只写「思考」两个字 —— 把她这一轮的开场判断摆出来，
+        // 一眼能看出在琢磨什么。正在想的时候还是「正在思考」，后面挂最新一行
+        let head = Self.firstThinkingLine(m.thinking)
+        let title: String = running
+            ? "正在思考"
+            : (head.isEmpty ? "思考" : "思考 · \(head)")
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -1205,9 +1211,10 @@ struct ChatView: View {
                     // 那个数字对读的人没有用 —— 他关心的是「她想没想、想了什么」，
                     // 不是一个字数统计。还在想就说「正在想」，想完了就「想过」，
                     // 想看的点开看正文
-                    Text(running ? "正在思考" : "思考")
+                    Text(title)
                         .font(.system(.caption2))
                         .tracking(0.2)
+                        .lineLimit(1)
 
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
@@ -1236,6 +1243,24 @@ struct ChatView: View {
         for raw in s.split(separator: "\n", omittingEmptySubsequences: false).reversed() {
             let t = raw.trimmingCharacters(in: .whitespaces)
             if !t.isEmpty { return t }
+        }
+        return ""
+    }
+
+    /// 思考正文的**第一行**，收起来时当副标题。
+    ///
+    /// 只写「思考」两个字太干 —— 主人看不出这一轮她到底在琢磨什么。
+    /// 摘第一行（通常是她的开场判断），去掉 markdown 前导记号，
+    /// 截到 28 个字，超了打省略号
+    private static func firstThinkingLine(_ s: String) -> String {
+        for raw in s.split(separator: "\n", omittingEmptySubsequences: true) {
+            var t = raw.trimmingCharacters(in: .whitespaces)
+            while let f = t.first, "#>-*· ".contains(f) {
+                t.removeFirst()
+            }
+            let trimmed = t.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            return trimmed.count > 28 ? String(trimmed.prefix(28)) + "…" : trimmed
         }
         return ""
     }

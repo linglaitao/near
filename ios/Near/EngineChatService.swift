@@ -725,6 +725,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
                     // 接管 socket：重连泵可能正占着它，先停掉再开
                     stopIdlePump()
+                    // **先把上一轮的 socket 关干净，再开新的。**
+                    //
+                    // 不这么做的话：`onTermination` 里那次 `closeSocket()`
+                    // 是 `Task { }` 异步跑的，第二条消息进来时它可能还没执行；
+                    // 而 `openSocket` 看到 `socket.state == .running` 会直接
+                    // **复用**旧 socket。于是第一条的 `readLoop` 还挂在那儿
+                    // receive()，第二条又起一条 —— 两条抢同一条连接，
+                    // 帧被随机吃掉，第二轮就报「服务器发出错误的响应」。
+                    //
+                    // 表现就是：第一条聊得好好的，发第二条直接断
+                    await closeSocket()
                     try await openSocket(t)
                     try await observe(t, sessionId: sid)
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
