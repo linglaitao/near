@@ -1718,9 +1718,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             return true
 
         default:
-            // 以前这里是 `return nil`，什么都不知道就扔了 —— 调试时完全看不到缺口。
-            // 现在进环形缓冲，设置页「引擎诊断」能翻
-            recordUnknown("session/\(type)", raw: event, note: "没认出来的会话事件")
+            // **这里不再记「没认出来」。**
+            //
+            // 这条流只负责「流式输出」这一段：正文分片、`turn/end`、工具收尾。
+            // `step/start`、`step/end`、`user/message`、`agent/inbox/spliced`、
+            // `approval/*` 这些是由 reducer 那条路（`onEngineEvent`）处理的，
+            // 在这一层「没认出来」是**正常**的。
+            //
+            // 以前每条都往缓冲里记一笔，100 格的池子几分钟就被这一类占满
+            // （截图里 53/100 全是 `session/…`），真正的异常反而被挤掉了
             return nil
         }
     }
