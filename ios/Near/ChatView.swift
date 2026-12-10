@@ -70,8 +70,6 @@ struct ChatView: View {
     @State private var inspectThinking: ChatMessage? = nil
     /// 哪些气泡点了「展开全部」。默认折叠的是超长正文（>12 行）
     @State private var expandBody: Set<UUID> = []
-    /// 哪些思考块被点开了。默认只铺前 4 行，多的收起来
-    @State private var expandThinking: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
@@ -1204,117 +1202,47 @@ struct ChatView: View {
 
     /// 她的思考过程。
     ///
-    /// **直接铺在正文下面，不再收成一个小按钮再弹面板。**
-    /// 收成按钮等于「脱裤子放屁」—— 想看她怎么想的，本来就该一眼看见；
-    /// 藏进二级页面，读的时候还得点两下再退回来。
+    /// **一行，点开看全文。** 跟工具那条一个路子（`inspectTool`）。
     ///
-    /// 现在的做法跟别的客户端一样：
-    ///   · 每行前面一个💡，一行一句
-    ///   · 默认只铺前 4 行，长的收起来给「展开全部」
-    ///   · 正在想的时候底部挂一个转圈 + 最新一行，不用等它想完
-    ///   · 单行太长在行内折两行就截断，不撑满屏幕
+    /// 试过把思考逐行铺在正文里 —— 一条长回复能铺出三四十行，
+    /// 聊天记录直接被它淹了，正文反而找不到。一行标题 + 点开，读的时候不打断。
+    ///
+    /// 标题取她这一轮的第一句判断，不是干巴巴的「思考」两个字；
+    /// 还在想的时候挂转圈 + 最新一行，不用等它想完
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
-        let expanded = expandThinking.contains(m.id)
-        let all = Self.thinkingLines(m.thinking)
-        let limit = 4
-        let shown = expanded ? all : Array(all.prefix(limit))
-        let hidden = all.count - shown.count
+        let head = running ? Self.lastThinkingLine(m.thinking)
+                           : Self.firstThinkingLine(m.thinking)
+        let title = head.isEmpty ? (running ? "正在思考" : "思考") : head
 
-        return VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "lightbulb")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Palette.dimFaint)
-                        .padding(.top, 2)
-                    Text(line)
-                        .font(.system(.caption2))
-                        .foregroundStyle(Palette.dimSoft)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
-            if hidden > 0 || expanded {
-                Button {
-                    Haptics.tap()
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                        if expanded { expandThinking.remove(m.id) }
-                        else { expandThinking.insert(m.id) }
-                    }
-                } label: {
-                    Text(expanded ? "收起" : "展开全部 \(all.count) 行")
-                        .font(.system(.caption2, weight: .medium))
-                        .foregroundStyle(Palette.blue)
-                        .padding(.top, 3)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if running {
-                // 正在想的时候把**最新一行**挂出来 —— 新写的字在末尾，
-                // 只看前 4 行的话，流式过程里后面写的内容完全看不见
-                HStack(spacing: 6) {
+        return Button {
+            Haptics.tap()
+            inspectThinking = m
+        } label: {
+            HStack(spacing: 6) {
+                if running {
                     ProgressView()
                         .scaleEffect(0.45)
-                        .frame(width: 10, height: 10)
-                    Text(Self.lastThinkingLine(m.thinking))
-                        .font(.system(.caption2))
-                        .foregroundStyle(Palette.dimFaint)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                        .frame(width: 11, height: 11)
+                } else {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 10))
                 }
-                .padding(.top, 2)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 
-    /// 思考正文拆成一行一句。
-    ///
-    /// 空行丢掉（模型常在段落之间空一行，铺出来就是一堆空白）；
-    /// 前导的 markdown 记号也削掉 —— 那是给人看的排版，不是她的语气
-    private static func thinkingLines(_ s: String) -> [String] {
-        var out: [String] = []
-        for raw in s.split(separator: "\n", omittingEmptySubsequences: true) {
-            var t = raw.trimmingCharacters(in: .whitespaces)
-            while let f = t.first, "#>-*· ".contains(f) {
-                t.removeFirst()
-            }
-            let trimmed = t.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { out.append(trimmed) }
-        }
-        return out
-    }
+                Text(title)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimSoft)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-    /// 思考正文最后一行有内容的字（流式时就是正在写的那一行）
-    private static func lastThinkingLine(_ s: String) -> String {
-        for raw in s.split(separator: "\n", omittingEmptySubsequences: false).reversed() {
-            let t = raw.trimmingCharacters(in: .whitespaces)
-            if !t.isEmpty { return t }
-        }
-        return ""
-    }
-
-    /// 思考正文的**第一行**，收起来时当副标题。
-    ///
-    /// 只写「思考」两个字太干 —— 主人看不出这一轮她到底在琢磨什么。
-    /// 摘第一行（通常是她的开场判断），去掉 markdown 前导记号，
-    /// 截到 28 个字，超了打省略号
-    private static func firstThinkingLine(_ s: String) -> String {
-        for raw in s.split(separator: "\n", omittingEmptySubsequences: true) {
-            var t = raw.trimmingCharacters(in: .whitespaces)
-            while let f = t.first, "#>-*· ".contains(f) {
-                t.removeFirst()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Palette.dimFaint)
             }
-            let trimmed = t.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-            return trimmed.count > 28 ? String(trimmed.prefix(28)) + "…" : trimmed
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        return ""
+        .buttonStyle(.plain)
     }
 
     // MARK: - 工具调用（收成一组，默认折叠）
