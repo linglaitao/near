@@ -246,6 +246,9 @@ final class AppStore: ObservableObject {
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
             await refreshPermissionMode()
+            // 这条会话在跑哪个 preset（投影 `agentPreset`）
+            await EnginePresets.shared.refreshSession(row.id)
+            syncAgentPresetName()
         }
     }
 
@@ -418,6 +421,64 @@ final class AppStore: ObservableObject {
 
     /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
     private var applyingPermissionFromEngine = false
+
+    /// 引擎声明的 preset 清单（`agentPresets/list`）。
+    ///
+    /// 这才是主人说的「模式」：YAML 声明的一整套插件组合，引擎给几套就几套，
+    /// 名字和说明都是它给的。跟上面的 `currentMode`（权限档，只有三档）
+    /// **不是一回事**，以前挤在同一个 selector 里才看着不对
+    @Published private(set) var agentPresets: [AgentPreset] = []
+    /// 界面上显示的那个预设名
+    @Published private(set) var agentPresetName: String = AgentPreset.unknown.name
+
+    /// 把 preset 清单镜像进来（不参与对话，只给 selector 显示）
+    private func bindAgentPresets() {
+        let svc = EnginePresets.shared
+        svc.$presets
+            .receive(on: RunLoop.main)
+            .sink { [weak self] list in
+                Task { @MainActor in
+                    self?.agentPresets = list
+                    self?.syncAgentPresetName()
+                }
+            }
+            .store(in: &engineSinks)
+        svc.$wantedForNewSession
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.syncAgentPresetName() }
+            }
+            .store(in: &engineSinks)
+        svc.$sessionId
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.syncAgentPresetName() }
+            }
+            .store(in: &engineSinks)
+        svc.$defaultId
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.syncAgentPresetName() }
+            }
+            .store(in: &engineSinks)
+    }
+
+    @MainActor
+    private func syncAgentPresetName() {
+        let name = EnginePresets.shared.current.name
+        if agentPresetName != name { agentPresetName = name }
+    }
+
+    /// 选「下一个新会话用哪个 preset」。
+    ///
+    /// 引擎的 `agentPresets/select` 是按会话切的、而且会话开过就锁死，
+    /// 所以这里只记住选择，等 `session/create` 那一下带进去
+    @MainActor
+    func chooseAgentPreset(_ id: String) {
+        let err = EnginePresets.shared.choose(id)
+        if let err { approvalNotice = err }
+        syncAgentPresetName()
+    }
 
     /// 工作区清单。引擎的 `workspace` 命名空间这一轮还没接（没验到对外 RPC），
     /// 所以**就是空的** —— 以前这里是 `Workspace.samples` 两条假数据
@@ -635,8 +696,12 @@ final class AppStore: ObservableObject {
             }
             .store(in: &engineSinks)
 
+        // 模式（agent preset）：引擎给几套就几套，名字全是它给的
+        bindAgentPresets()
+
         refreshModelTitle()
         refreshPermissionMode()
+        syncAgentPresetName()
     }
 
     /// 模型显示名。拿不到就明说，不编。
@@ -747,8 +812,12 @@ final class AppStore: ObservableObject {
                         // 之前这两样都是写死的假数据，界线就在这儿
                         await EngineSettings.shared.refresh()
                         await EnginePermission.shared.refreshCatalog()
+                        // 模式清单也在这儿拉：引擎没起来就没有清单，
+                        // selector 里该是「预设未读到」而不是几个假选项
+                        await EnginePresets.shared.refreshList()
                         self?.refreshModelTitle()
                         self?.refreshPermissionMode()
+                        self?.syncAgentPresetName()
                     } else if phase == .idle || phase == .error || phase == .notInstalled {
                         EngineChatService.shared.disconnect()
                     }

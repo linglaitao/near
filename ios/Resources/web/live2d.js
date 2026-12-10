@@ -745,33 +745,99 @@
     react._t = setTimeout(function () { setEmotion("neutral"); }, 2600);
   }
 
+  /* ---------- 摸头：一条持续状态，不是一串「点」 ----------
+
+     上一版这里写错了，两件事都出于同一个原因：我把「摸」当成了反复的「点」。
+
+       · 每揉一下就整个走一遍 `react()`，包括 `bumpTouch()`
+         → 揉四下正好撞上「别摸啦」的阈值 4，摸一会儿就黑脸
+       · `react()` 每次都重设 `touchedAt`，而 `tick()` 里是
+         `dip < 200 ? (1 - dip/200) * 3 : 0`
+         → 每 260ms 重置一次，模型就在「下沉 → 弹回 → 再下沉」之间抖
+
+     真正的手感应该是：
+       点一下   一次性，走 `react()`（换表情 + 歪头），计数照旧
+       摸头     按下那一刻判定，之后**整段按住期间**算一次摸
+                期间不重复计数、不重复重置下沉，只是让头顺着手指轻微跟
+
+     判据（按下 320ms 内抬起且没位移 = 点，否则 = 摸）在抬起时才分得清，
+     所以按下时先什么都不做，等 `up()` 或按住超时才落地。
+  */
+  var stroke = {
+    on: false,        // 现在是不是在摸（整段按住期间为 true）
+    part: null,
+    startedAt: 0,
+    leanTo: 0,        // 摸的时候头往哪边歪
+  };
+
+  function beginStroke(part, clientX) {
+    if (stroke.on) return;
+    stroke.on = true;
+    stroke.part = part;
+    stroke.startedAt = performance.now();
+    // 往手指那一侧歪 —— 她的手在哪边，她就往哪边躲
+    var w = stageW();
+    stroke.leanTo = part === "head" ? ((clientX / Math.max(1, w)) * 2 - 1) : 0;
+    touchedAt = stroke.startedAt;
+    // 摸的反应只算**一次**：表情 + 眯眼 + 歪头，不再动 `bumpTouch`
+    if (part === "head") {
+      setEmotion("shy");
+      touchSquint = 1;
+      clearTimeout(react._lean);
+      react._lean = setTimeout(function () {
+        touchSquint = 0;
+        touchLean *= 0.25;
+      }, 1400);
+    } else {
+      setEmotion("happy");
+    }
+    // 配对动作照旧播（大鱼那个 TapBody）
+    var pair = ch.tapMotion;
+    if (pair && pair.group) {
+      try { model.motion(pair.group, pair.enter, 3); } catch (e) {}
+      clearTimeout(react._exit);
+      react._exit = setTimeout(function () {
+        try {
+          if (currentState === "idle") model.motion(pair.group, pair.exit, 3);
+        } catch (e) {}
+      }, pair.hold || 4000);
+    }
+    HOOK.pats = (HOOK.pats || 0) + 1;
+    HOOK.lastPat = { part: part, n: touchCount, at: Math.round(stroke.startedAt), kind: "stroke" };
+    post({ type: "tap", part: part, count: touchCount });
+  }
+
+  function endStroke() {
+    if (!stroke.on) return;
+    stroke.on = false;
+    stroke.part = null;
+    stroke.leanTo = 0;
+    // 收回默认脸 —— 但要是在演别的状态就别抢
+    clearTimeout(react._t);
+    react._t = setTimeout(function () {
+      if (currentState === "idle") setEmotion("neutral");
+    }, 2400);
+  }
+
   /* ---------- 交互：跟手指 / 点一下 / 摸头 ----------
 
      三件事，三套手感，别混：
 
-       跟手   move            视线跟着手指走（已有）
+       跟手   move            视线跟着手指走
        点一下 down → up       同一点按下抬起、位移小、时间短 → react()
-       摸头   down 之后按住 / 来回揉
-              跟「点一下」靠时间与位移分开：
-                按下去不到 320ms 且几乎没动 = 点
-                按住超过 420ms，或者来回揉了几次 = 摸
+       摸头   down 之后按住 / 来回揉 → beginStroke()，整段只算一次
 
-     以前只有「点一下」：手指按住她不放，她一点反应都没有，像块贴图。
-     摸头这个动作在手机上就是「按住揉」，不是「点」。
-
-     **跟 `nativeGaze` 的分工**（App 里它是开着的）：
-       点一下 —— 归原生。`ChatView` 的 GazeTracker 已经判好了点在不在她身上
-                （圆脸按圆心半径、全身按纵坐标），然后调 `dshNear.pat()`。
-                网页这边要是也接，一次点击会走两遍 bumpTouch，
-                连戳两下就跳到「别摸啦」，看着像她莫名其妙生气
-       按住揉 —— 归网页。原生那层没有这个手势，这才是真正缺的那个
-       跟手   —— 归原生（`pointAt` 里 `cfg.nativeGaze` 自己会跳过）
+     **跟 `nativeTap` 的分工**（全身形态下原生那层才发 pat）：
+       圆脸 —— WebView 能接触摸，点与摸都归网页
+       全身 —— WebView 不接触摸，那一下只能原生补（它只会「点」，不会「摸」）
   */
   function bindInput() {
     var el = app.view;
     var downAt = 0, downX = 0, downY = 0, downPart = null;
-    var stroking = false, lastStroke = 0, moves = 0;
+    var moved = 0;
     var holdTimer = null;
+    /// 这一下按住已经判成「摸」了吗。判定只做一次
+    var decided = false;
 
     /// 这个 y 落没落在她身上。落在身上返回 part，落在空处返回 null ——
     /// 那一下就不该有反应（画面大半是空的，点哪儿都动一下才假）
@@ -790,55 +856,63 @@
       holdTimer = null;
     }
 
-    function down(clientY) {
-      downAt = performance.now();
-      downY = clientY;
-      downPart = stampPart(clientY);
-      stroking = false;
-      moves = 0;
-      stopHold();
-      // 按住不放也算在摸 —— 一直按着她该有反应
-      holdTimer = setTimeout(function () {
-        if (!downAt || !downPart) return;
-        if (performance.now() - downAt < 420) return;
-        stroking = true;
-        react(downPart);
-      }, 440);
+    /// 判成「摸」的那一瞬间（按住 420ms，或者揉出了位移）
+    function decideStroke(clientX) {
+      if (decided || !downPart) return;
+      decided = true;
+      beginStroke(downPart, clientX);
     }
 
-    /// 按住期间来回揉：每 4 次移动算一次「揉」，带冷却，别一路划一路叫
-    function stroke(clientY) {
-      if (!downAt) return;
-      moves++;
-      if (moves % 4 !== 0) return;
-      var now = performance.now();
-      if (now - lastStroke < 260) return;
-      lastStroke = now;
+    function down(clientX, clientY) {
+      downAt = performance.now();
+      downX = clientX;
+      downY = clientY;
+      downPart = stampPart(clientY);
+      moved = 0;
+      decided = false;
+      stopHold();
       if (!downPart) return;
-      stroking = true;
-      react(downPart);
+      // 按住不放就是摸：420ms 一到就判
+      holdTimer = setTimeout(function () {
+        if (!downAt) return;
+        decideStroke(downX);
+      }, 420);
+    }
+
+    /// 按住期间的移动。**只用来判「这是不是摸」和让头跟一下，
+    /// 绝不重复触发反应** —— 上一版每 4 次移动就调一次 react()，
+    /// 于是揉几下就黑脸、模型还在原地抖
+    function move(clientX, clientY) {
+      if (!downAt) return;
+      var d = Math.abs(clientX - downX) + Math.abs(clientY - downY);
+      moved = Math.max(moved, d);
+      // 揉了超过 18px 就是摸，不用等那 420ms
+      if (d > 18) decideStroke(clientX);
+      if (stroke.on) {
+        // 摸着的时候头轻轻跟着手指歪，幅度小 —— 是「顺着摸」不是「躲」
+        var w = stageW();
+        var want = ((clientX / Math.max(1, w)) * 2 - 1) * 0.55;
+        touchLean += (want - touchLean) * 0.12;
+      }
     }
 
     function up(clientX, clientY) {
       stopHold();
       if (!downAt) return;
-      // **坐标可能拿不到。** `touchend` 的 `changedTouches` 在部分
-      // 合成事件 / 空点上会是空的；以前那一支直接把 downAt 清零走人，
-      // 于是「点一下」整下被吃掉 —— 只有按住才有效果，短按毫无反应。
-      // 拿不到就用按下时记的那一点，位移算 0
+      // 坐标可能拿不到（合成事件 / 空点的 changedTouches）。拿不到就按「没动」算
       var hasXY = (typeof clientX === "number" && typeof clientY === "number");
       var dt = performance.now() - downAt;
-      var dist = hasXY ? (Math.abs(clientX - downX) + Math.abs(clientY - downY)) : 0;
       downAt = 0;
-      if (stroking) return;                 // 已经摸过了，别再补一个「点」
+      var wasStroke = stroke.on || decided;
+      if (wasStroke) {
+        endStroke();
+        return;                       // 摸过了，别再补一个「点」
+      }
       // **点一下谁负责，由 nativeTap 说。**
-      //
-      // 圆脸模式：WebView 能接触摸（`allowsHitTesting(true)`），交给网页 ——
-      //   它知道手指落在脸上哪个部位，也接得住「按住揉」。
-      //   原生再发一次的话 bumpTouch 连加两次，戳两下就跳到「别摸啦」
-      // 全身模式：WebView 不接触摸，只能由原生补那一下
+      // 圆脸：网页自己管（原生不再发 pat，否则 bumpTouch 走两遍）
+      // 全身：WebView 不接触摸，只能原生补
       if (cfg.nativeTap) return;
-      if (dt > 320 || dist > 14) return;    // 拖拽 / 长按：不算点
+      if (dt > 320 || moved > 14) return;    // 拖拽 / 长按：不算点
       if (!downPart) return;
       react(downPart);
     }
@@ -846,32 +920,30 @@
     // ---------- 事件绑定 ----------
     //
     // **只绑一套。** iOS 上手指按下去，`pointerdown` 和 `touchstart` 都会到
-    // （后者是兼容事件），两套都绑等于一次按下算两遍：downAt 被覆盖、
-    // moves 翻倍、按住计时器起两个。以前分开绑两条是因为没写清楚谁管谁，
-    // 结果「揉四下」实际揉两下就触发了。
-    //
-    // 优先 Pointer Events（iOS 13+ 都有）；万一没有才退回 touch。
+    // （后者是兼容事件），两套都绑等于一次按下算两遍。优先 Pointer Events
     var usePointer = typeof window.PointerEvent === "function";
 
     if (usePointer) {
       el.addEventListener("pointermove", function (e) {
         pointAt(e.clientX, e.clientY);
-        stroke(e.clientY);
+        move(e.clientX, e.clientY);
       }, { passive: true });
 
       el.addEventListener("pointerdown", function (e) {
         pointAt(e.clientX, e.clientY);
-        downX = e.clientX;
-        down(e.clientY);
+        down(e.clientX, e.clientY);
       }, { passive: true });
 
       el.addEventListener("pointerup", function (e) {
-        // 同 touchend：坐标拿不到就让 `up` 退用按下时那一点
         var has = (typeof e.clientX === "number" && typeof e.clientY === "number");
         if (has) up(e.clientX, e.clientY); else up();
       }, { passive: true });
-      el.addEventListener("pointercancel", function () { stopHold(); downAt = 0; }, { passive: true });
-      el.addEventListener("pointerleave", function () { stopHold(); downAt = 0; }, { passive: true });
+      el.addEventListener("pointercancel", function () {
+        stopHold(); downAt = 0; endStroke();
+      }, { passive: true });
+      el.addEventListener("pointerleave", function () {
+        stopHold(); downAt = 0; endStroke();
+      }, { passive: true });
       return;
     }
 
@@ -879,24 +951,24 @@
       var t = e.touches[0]; if (!t) return;
       if (e.cancelable) e.preventDefault();
       pointAt(t.clientX, t.clientY);
-      downX = t.clientX;
-      down(t.clientY);
+      down(t.clientX, t.clientY);
     }, { passive: false });
 
     el.addEventListener("touchmove", function (e) {
       var t = e.touches[0]; if (!t) return;
       if (e.cancelable) e.preventDefault();
       pointAt(t.clientX, t.clientY);
-      stroke(t.clientY);
+      move(t.clientX, t.clientY);
     }, { passive: false });
 
     el.addEventListener("touchend", function (e) {
       var t = e.changedTouches && e.changedTouches[0];
-      // 拿不到坐标就传 undefined，`up` 会退用按下时记的那点
       if (t) up(t.clientX, t.clientY); else up();
     }, { passive: true });
 
-    el.addEventListener("touchcancel", function () { stopHold(); downAt = 0; }, { passive: true });
+    el.addEventListener("touchcancel", function () {
+      stopHold(); downAt = 0; endStroke();
+    }, { passive: true });
   }
 
   /* ---------- 主循环 ---------- */
@@ -1133,8 +1205,21 @@
 
       var lean = gazeX * Math.min(8, window.innerWidth * 0.010);
       model.position.x = baseX + lean;
-      var dip = now - touchedAt;
-      model.position.y = baseY - (dip < 200 ? (1 - dip / 200) * 3 : 0);
+      // 「被戳到」的那一下下沉。**只在点的时候发生，摸的时候不要。**
+      //
+      // `touchedAt` 是 `react()`（点）和 `beginStroke()`（摸）都会设的，
+      // 但摸是一整段持续的：要是照着 `dip < 200` 算，每揉一下就重设一次，
+      // 模型就在「下沉 3pt → 弹回 → 再下沉」之间以揉的频率抖。
+      // 摸的时候改成按开始时间做一次缓慢的呼吸式位移，不跟着手指频率跳
+      if (stroke.on && stroke.part === "head") {
+        // 摸着的时候轻轻按下去一点，然后停在那儿 —— 像手压在她头上
+        var holdFor = now - stroke.startedAt;
+        var press = Math.min(1, holdFor / 260);
+        model.position.y = baseY + press * 1.6;
+      } else {
+        var dip = now - touchedAt;
+        model.position.y = baseY - (dip < 200 ? (1 - dip / 200) * 3 : 0);
+      }
 
       // 隔一阵随机播个自带动作，光靠参数微动不够看。
       // 优先级压到 IDLE：随机小动作不许把用户戳出来的动作打断
@@ -1231,6 +1316,20 @@
       out.hook = HOOK.mode;
       out.poseCalls = HOOK.poseCalls;
       if (HOOK.err) out.hookErr = HOOK.err;
+      // 模型位移和「现在是不是在摸」。
+      //
+      // 摸头抖不抖只能看这个：位置每帧被改一次，抖的表现就是
+      // `modelY` 在相邻帧反复上下跳。光看画面看不出是 0.5pt 还是 3pt
+      try { out.modelY = Math.round(model.position.y * 100) / 100; } catch (e) { out.modelY = null; }
+      out.stroke = stroke.on ? (stroke.part || "?") : false;
+      // 情绪第二层现在滑到什么值 —— 「黑脸」就是 annoyed 那组参数（cheek 0.12 / mouth -0.62）
+      out.emo = {
+        cheek: Math.round(emoNow.cheek * 100) / 100,
+        squint: Math.round(emoNow.squint * 100) / 100,
+        mouth: Math.round(emoNow.mouth * 100) / 100,
+        brow: Math.round(emoNow.brow * 100) / 100
+      };
+      out.pats = HOOK.pats || 0;
       return out;
     };
 

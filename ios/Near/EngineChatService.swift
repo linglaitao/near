@@ -703,12 +703,29 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 传空 = 让引擎用它自己的默认值 = 那个 UUID 目录 = 全挂。
         _ = cwd
         let workspace = NearEngine.shared.workspacePath
+        // **新会话要把 preset 带上。**
+        //
+        // 引擎里「模式」= agent preset（YAML 声明的一套插件组合）。
+        // `session/create` 认 `agentPreset` 参数（session-controller 的 schema 实证）：
+        //   'agentPreset'?: string —— 'Preset the Session runs, replacing a reused
+        //   Session's recorded preset; the configured default when omitted.'
+        //
+        // **不走 `agentPresets/select`**：那个是按会话切的，而且会话一旦开过
+        // 第一轮就回 `agent-preset/locked`（registry 里 `turnBoundaryOf` 那段实证）。
+        // 所以只在建会话这一下带进去，建好之后就是这条会话的既定组成
+        var req: [String: Any] = ["cwd": workspace]
+        let wantedPreset = EnginePresets.shared.wantedForNewSession
+        if !wantedPreset.isEmpty { req["agentPreset"] = wantedPreset }
         let value = try await rpc("session/create",
-                                  args: ["request": ["cwd": workspace]],
+                                  args: ["request": req],
                                   base: t.base)
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
             sessionId = sid
             boundSessionKey = key      // unbind 时照着这个删
+            // 引擎回了它实际用哪个 preset —— 那是真值，拿它回填
+            if let used = obj["agentPreset"] as? String, !used.isEmpty {
+                EnginePresets.shared.noteSessionPreset(used)
+            }
             UserDefaults.standard.set(stampedSession(sid), forKey: key)
             // **会话自己那个 key 也要写一条。**
             //

@@ -15,12 +15,12 @@ struct SessionsView: View {
     /// 0 = 按时间，1 = 按名称
     @State private var sortBy = 0
     @State private var search = ""
-    /// 新会话用哪个工作区 / 哪一档权限。
+    /// 新会话用哪个工作区 / 哪套模式（agent preset）。
     ///
     /// 两个初值都不再是写死的文案：工作区引擎没给清单（空就是空），
-    /// 权限档从引擎 catalog 里取第一档（`AgentMode.all`，引擎给几档就是几档）
+    /// 模式从引擎 `agentPresets/list` 里取默认那套 —— **引擎给几套就是几套**
     @State private var pickedWS = "引擎没给"
-    @State private var pickedMode = AgentMode.all.first?.name ?? "引擎没给"
+    @State private var pickedPreset = ""
     @State private var newModel = "flash"
     @State private var wsExpanded = false
     @State private var modeExpanded = false
@@ -28,6 +28,18 @@ struct SessionsView: View {
     @State private var showAll = false
 
     private static let collapsedCount = 8
+
+    /// 引擎给的 preset 清单。**给几套就几套**，不编。
+    /// 经 `store` 读（它已经订阅了 `EnginePresets`，视图直接读 sink 不会刷新）
+    private var presets: [AgentPreset] { store.agentPresets }
+
+    /// 这一栏显示的当前模式名。没选过就显示引擎默认那套的名字
+    private var pickedPresetName: String {
+        if let hit = presets.first(where: { $0.id == pickedPreset }) { return hit.name }
+        if !pickedPreset.isEmpty { return pickedPreset }   // 清单里没有但选了：照 id 显示
+        if let def = presets.first(where: { $0.isDefault }) { return def.name }
+        return presets.first?.name ?? "预设未读到"
+    }
 
     private static let timeFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f
@@ -514,13 +526,33 @@ struct SessionsView: View {
 
                     Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
 
-                    expandRow(icon: "cpu", title: "模式", value: pickedMode, expanded: $modeExpanded)
+                    expandRow(icon: "cpu", title: "模式",
+                              value: pickedPresetName,
+                              expanded: $modeExpanded)
                     if modeExpanded {
                         VStack(spacing: 0) {
-                            ForEach(AgentMode.all.map { $0.name }, id: \.self) { name in
-                                optionLine(name, on: pickedMode == name) {
-                                    pickedMode = name
-                                    modeExpanded = false
+                            // **引擎给几套 preset 就摆几套**
+                            // （`agentPresets/list`：id / name / description / isDefault / broken）。
+                            // 以前这里是 `AgentMode.all` —— 那是权限档（只有三档），
+                            // 不是「模式」。引擎没给清单时就明说，不摆假选项
+                            if presets.isEmpty {
+                                HStack {
+                                    Text(EnginePresets.shared.lastError ?? "引擎没给预设清单")
+                                        .font(.system(.footnote))
+                                        .foregroundStyle(Palette.inkSoft)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(presets) { p in
+                                    optionLine(p.broken == nil ? p.name : "\(p.name)（不可用）",
+                                               on: pickedPreset == p.id) {
+                                        guard p.isUsable else { return }
+                                        pickedPreset = p.id
+                                        modeExpanded = false
+                                    }
                                 }
                             }
                         }
@@ -548,12 +580,13 @@ struct SessionsView: View {
                 .background(cardBG)
 
                 Button {
-                    // 「模式」这一行现在读的是引擎 `permissionPresets/catalog` 的真值
-                    // （`AgentMode.all`）。引擎没给档位时列表是空的，
-                    // 这里必须兜一个占位而不是 `[0]` —— 空数组取下标会直接崩
-                    store.currentMode = AgentMode.all.first { $0.name == pickedMode }
-                        ?? AgentMode.all.first
-                        ?? .engineUnknown
+                    // **模式要带到 session/create 那一趟里。**
+                    //
+                    // 引擎的 `agentPresets/select` 是按会话切的，而且会话开过第一轮
+                    // 就 `agent-preset/locked` —— 所以只能在建会话时给。
+                    // `EnginePresets.choose` 只记「下一轮用哪个」，
+                    // `ensureSession` 建会话时读它
+                    if !pickedPreset.isEmpty { store.chooseAgentPreset(pickedPreset) }
                     store.requestWorkspace(pickedWS)
                     store.startNewSession()
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }

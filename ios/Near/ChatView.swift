@@ -2427,11 +2427,11 @@ struct ChatView: View {
                                 .font(.system(.body))
                                 .foregroundStyle(Palette.inkSoft)
                                 .frame(width: 21)
-                            Text("访问模式")
+                            Text("模式")
                                 .font(.system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
-                            Text(store.currentMode.name)
+                            Text(store.agentPresetName)
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                                 .lineLimit(1)
@@ -2447,18 +2447,34 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModes {
-                        ForEach(AgentMode.all) { mode in
-                            Button {
-                                Haptics.select()
-                                store.currentMode = mode
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                    expandModes = false
+                        // **引擎声明几套 preset 就摆几套。**
+                        //
+                        // 以前这里是 `ForEach(AgentMode.all)` —— 那是权限档
+                        // （read-only / workspace-write / danger-full-access），
+                        // 只有三档，还不是主人说的「模式」。引擎真正的「模式」
+                        // 叫 agent preset（`agentPresets/list`），是 YAML 声明
+                        // 的一整套插件组合，名字和说明都是引擎给的
+                        let presets = store.agentPresets
+                        if presets.isEmpty {
+                            plusOption(name: "预设未读到",
+                                       sub: EnginePresets.shared.lastError ?? "引擎没给清单",
+                                       on: false)
+                        } else {
+                            ForEach(presets) { p in
+                                Button {
+                                    Haptics.select()
+                                    store.chooseAgentPreset(p.id)
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                        expandModes = false
+                                    }
+                                } label: {
+                                    plusOption(name: p.name,
+                                               sub: p.broken ?? (p.desc ?? ""),
+                                               on: store.agentPresetName == p.name)
                                 }
-                            } label: {
-                                plusOption(name: mode.name, sub: mode.desc ?? "",
-                                           on: store.currentMode.name == mode.name)
+                                .buttonStyle(RowPressStyle())
+                                .disabled(!p.isUsable)
                             }
-                            .buttonStyle(RowPressStyle())
                         }
                     }
                 }
@@ -2619,37 +2635,60 @@ struct ChatView: View {
 
             ScrollView {
                 VStack(spacing: 12) {
-                    ForEach(AgentMode.all) { mode in
-                        Button {
-                            store.currentMode = mode
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = false }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text(mode.name)
-                                    .font(.system(.body, weight: .semibold))
-                                    .foregroundStyle(Palette.ink)
-                                Text(mode.desc ?? "")
-                                    .font(.system(.subheadline))
-                                    .lineSpacing(3)
-                                    .foregroundStyle(Palette.inkMuted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 18)
-                            .padding(.bottom, 20)
-                            .contentCard(radius: 20)
-                            .overlay(alignment: .bottomTrailing) {
-                                if mode.name == store.currentMode.name {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(.callout, weight: .semibold))
-                                        .foregroundStyle(Palette.iconDeep)
-                                        .padding(.trailing, 18)
-                                        .padding(.bottom, 16)
+                    // **引擎给几套 preset 就摆几套**（同上面那颗 inline selector）。
+                    // 名字和说明都是引擎的 `agentPresets/list` 给的，不编
+                    let presetList = store.agentPresets
+                    if presetList.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("预设未读到")
+                                .font(.system(.body, weight: .semibold))
+                                .foregroundStyle(Palette.ink)
+                            Text(EnginePresets.shared.lastError ?? "引擎没给清单")
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                        .contentCard(radius: 20)
+                    } else {
+                        ForEach(presetList) { preset in
+                            Button {
+                                store.chooseAgentPreset(preset.id)
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    showModePanel = false
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Text(preset.name)
+                                        .font(.system(.body, weight: .semibold))
+                                        .foregroundStyle(Palette.ink)
+                                    if let sub = preset.broken ?? preset.desc, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.system(.subheadline))
+                                            .lineSpacing(3)
+                                            .foregroundStyle(preset.broken == nil
+                                                             ? Palette.inkMuted : Palette.failSoft)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 18)
+                                .padding(.top, 18)
+                                .padding(.bottom, 20)
+                                .contentCard(radius: 20)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if preset.name == store.agentPresetName {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(.callout, weight: .semibold))
+                                            .foregroundStyle(Palette.iconDeep)
+                                            .padding(.trailing, 18)
+                                            .padding(.bottom, 16)
+                                    }
                                 }
                             }
+                            .buttonStyle(GlassPressStyle())
+                            .disabled(!preset.isUsable)
                         }
-                        .buttonStyle(GlassPressStyle())
                     }
                 }
                 .padding(.horizontal, 14)
