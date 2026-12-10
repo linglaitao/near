@@ -554,7 +554,7 @@ struct SessionsView: View {
                     store.currentMode = AgentMode.all.first { $0.name == pickedMode }
                         ?? AgentMode.all.first
                         ?? .engineUnknown
-                    store.currentWorkspace = pickedWS
+                    store.requestWorkspace(pickedWS)
                     store.startNewSession()
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
                     close()

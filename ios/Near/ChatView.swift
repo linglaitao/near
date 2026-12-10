@@ -222,16 +222,25 @@ struct ChatView: View {
         }
         // 审批怎么收场的（超时 / 送不回去）要当场说出来 ——
         // 卡片一收就没下文的话，用户只会觉得「刚那下点了没用」
+        //
+        // **清理动作要挪出视图更新周期。** 直接在 `onChange` 里改 `store` 的
+        // `@Published` 就是「在视图更新期间发布变更」，SwiftUI 会警告，
+        // 而且这一轮 body 可能被丢弃再重算一遍 —— 弹一下、抖一下，
+        // 后面接的又是两次 WebView 的 updateUIView
         .onChange(of: store.approvalNotice) { v in
             guard let v, !v.isEmpty else { return }
-            store.approvalNotice = nil
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+            Task { @MainActor in
+                store.approvalNotice = nil
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+            }
         }
         // 提问卡的收场同理：撤回了 / 超时了 / 没送回去，都要说一声
         .onChange(of: store.userQuestionNotice) { v in
             guard let v, !v.isEmpty else { return }
-            store.userQuestionNotice = nil
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+            Task { @MainActor in
+                store.userQuestionNotice = nil
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
+            }
         }
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
@@ -683,7 +692,7 @@ struct ChatView: View {
                             Color.clear
                                 .frame(height: 1)
                                 .onAppear {
-                                    Task { await store.loadHistoryPage() }
+                                    Task { @MainActor in await store.loadHistoryPage() }
                                 }
                         }
 
@@ -1843,7 +1852,7 @@ struct ChatView: View {
 
                 ForEach(store.workspaces) { ws in
                     Button {
-                        store.currentWorkspace = ws.name
+                        store.requestWorkspace(ws.name)
                         withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                     } label: {
                         HStack(spacing: 10) {

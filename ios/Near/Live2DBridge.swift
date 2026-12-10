@@ -34,6 +34,9 @@ final class Live2DBridge: ObservableObject {
 
     /// p 是屏幕坐标（0..width / 0..height），会被换成 0..1000 的归一化值
     func gaze(_ p: CGPoint, in size: CGSize) {
+        // **先判线程再动 `lastSent`。** 反过来的话，后台调用会把节流用的
+        // 时间戳写脏，之后主线程该跳的帧跳不过去、该发的被吞掉
+        guard Thread.isMainThread else { return }
         let now = CACurrentMediaTime()
         // 60 帧一帧一次。原来卡在 0.03（约 33 帧），手指快一点就一顿一顿的
         guard now - lastSent > 0.016 else { return }
@@ -47,8 +50,19 @@ final class Live2DBridge: ObservableObject {
         web.evaluateJavaScript("window.dshNear && dshNear.gaze(\(x),\(y))", completionHandler: nil)
     }
 
+    /// 往页面里塞一段 JS。
+    ///
+    /// **一定在主线程上发。** `WKWebView.evaluateJavaScript` 是「只许主线程」的接口，
+    /// 从后台调 WebKit 会直接
+    /// `crashDueToApplicationCallingMainThreadOnlyWebKitAPIFromBackgroundThread`
+    /// 把整个进程带走 —— 崩溃日志里那一批就是这么死的
     func send(_ js: String) {
-        web?.evaluateJavaScript(js, completionHandler: nil)
+        guard let web = web else { return }
+        if Thread.isMainThread {
+            web.evaluateJavaScript(js, completionHandler: nil)
+        } else {
+            DispatchQueue.main.async { web.evaluateJavaScript(js, completionHandler: nil) }
+        }
     }
 
     /// 要结果的版本（MCP 那边用）。
@@ -58,7 +72,13 @@ final class Live2DBridge: ObservableObject {
     /// 网页还没加载好时 result 是 nil，调用方据此如实报错。
     func send(_ js: String, done: @escaping (Any?) -> Void) {
         guard let web = web else { done(nil); return }
-        // WebKit 保证 completion 回到主线程
-        web.evaluateJavaScript(js) { result, _ in done(result) }
+        // 统一排到主线程发；WebKit 再保证 completion 回到主线程
+        if Thread.isMainThread {
+            web.evaluateJavaScript(js) { result, _ in done(result) }
+        } else {
+            DispatchQueue.main.async {
+                web.evaluateJavaScript(js) { result, _ in done(result) }
+            }
+        }
     }
 }

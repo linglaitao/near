@@ -286,192 +286,39 @@ final class NearMCPServer {
 
     // MARK: 工具清单
 
+    /// 工具清单**不写在这个文件里** —— 从 `NearAbilityRegistry` 现生成。
+    ///
+    /// 以前这 8 条是手抄的：名字、说明、参数写在这儿，实现写在下面
+    /// `NearMCPTools` 那个 switch 里，两份东西各抄一遍。加一个工具要改两处，
+    /// 抄错一个字就是「说明里有、代码里没有」，比它根本不会这个工具还糟。
+    ///
+    /// 现在只有一个来源：**表里没有的能力，模型根本看不见它** ——
+    /// 不是「调用失败」，是「这事它不会」。
     private static var toolList: [[String: Any]] {
-        func tool(_ name: String, _ desc: String, _ props: [String: Any], required: [String]) -> [String: Any] {
-            ["name": name,
-             "description": desc,
-             "inputSchema": ["type": "object", "properties": props, "required": required]]
-        }
-        let str: [String: Any] = ["type": "string"]
-        return [
-            tool("character_express", "换 near 里那个角色的表情。可用名从 character_status 里看。",
-                 ["name": str], required: ["name"]),
-            tool("character_motion", "播一个动作（伸手、点头这类）。",
-                 ["name": str], required: ["name"]),
-            tool("character_emotion", "直接给一个情绪标签，角色会用它自己的方式演出来。",
-                 ["tag": str], required: ["tag"]),
-            tool("character_state", "把角色的运行状态切过去：idle / thinking / writing / fail。",
-                 ["key": str], required: ["key"]),
-            tool("character_status", "读角色现在的状态：模型、表情、动作、尺寸、是否在显示。", [:], required: []),
-            tool("app_context", "读 App 这边的上下文：会话名、当前模型、连接状态、工作目录。", [:], required: []),
-            tool("map_focus", "把攻击可视化地图的目标切成某台主机（地图页会重新加载）。",
-                 ["host": str], required: ["host"]),
-            tool("map_snapshot", "读攻击地图当前状态：模式、是否就绪、是否暂停、本机与目标的位置、两点距离（km）。",
-                 [:], required: [])
-        ]
+        NearAbilityRegistry.all.map { $0.json }
     }
 }
 
-// MARK: - 工具实现
+// MARK: - 工具分发
 
-/// 每条工具都跳到主线程执行 —— 它们摸的全是 UI 那边的对象。
+/// 分发就一件事：查表。
 ///
-/// 拿不到对象时**如实说拿不到**，不要假装成功：AI 会当真，然后做出错误判断。
+/// 名字、说明、参数、实现全在 `NearAbilityRegistry` 里，这个文件不再存第二份。
+/// 以前是「清单在这儿、实现在那儿」，加一个工具要改两处。
 enum NearMCPTools {
 
     static func run(_ name: String,
                     args: [String: Any],
                     done: @escaping (String, Bool) -> Void) {
-        Task { @MainActor in
-            switch name {
-            case "character_express":
-                guard let n = args["name"] as? String, !n.isEmpty else {
-                    done("缺少参数 name", true); return
-                }
-                guard let bridge = Live2DBridge.shared else {
-                    done("角色还没挂上（Live2D 视图没加载），现在改不了表情", true); return
-                }
-                bridge.send("window.dshNear && dshNear.expression('\(escape(n))')") { result in
-                    switch boolResult(result) {
-                    case .some(true):
-                        done("表情换成 \(n) 了", false)
-                    case .some(false):
-                        done("没有叫 \(n) 的表情，角色没认下来", true)
-                    case .none:
-                        done("Live2D 页面还没加载好，expression 没执行", true)
-                    }
-                }
-
-            case "character_motion":
-                guard let n = args["name"] as? String, !n.isEmpty else {
-                    done("缺少参数 name", true); return
-                }
-                guard let bridge = Live2DBridge.shared else {
-                    done("角色还没挂上，现在播不了动作", true); return
-                }
-                bridge.send("window.dshNear && dshNear.motion('\(escape(n))')") { result in
-                    switch boolResult(result) {
-                    case .some(true):
-                        done("播了 \(n)", false)
-                    case .some(false):
-                        done("没有叫 \(n) 的动作，角色没认下来", true)
-                    case .none:
-                        done("Live2D 页面还没加载好，motion 没执行", true)
-                    }
-                }
-
-            case "character_emotion":
-                guard let t = args["tag"] as? String, !t.isEmpty else {
-                    done("缺少参数 tag", true); return
-                }
-                guard let bridge = Live2DBridge.shared else {
-                    done("角色还没挂上，现在换不了情绪", true); return
-                }
-                bridge.send("window.dshNear && dshNear.emotion('\(escape(t))')") { result in
-                    switch boolResult(result) {
-                    case .some(true):
-                        done("情绪切成 \(t)", false)
-                    case .some(false):
-                        done("情绪 \(t) 角色没认下来", true)
-                    case .none:
-                        done("Live2D 页面还没加载好，emotion 没执行", true)
-                    }
-                }
-
-            case "character_state":
-                guard let k = args["key"] as? String, !k.isEmpty else {
-                    done("缺少参数 key", true); return
-                }
-                // 原来这里是 `AppStore.shared?.pump(...)` 然后无条件回报「切好了」——
-                // 句柄为 nil 时什么都没发生，AI 却以为切过去了
-                guard let s = AppStore.shared else {
-                    done("App 状态没就绪，切不了状态", true); return
-                }
-                s.pump(.state(k))
-                done("状态切成 \(k)", false)
-
-            case "character_status":
-                guard let s = AppStore.shared else { done("App 状态没就绪", true); return }
-                let payload: [String: Any] = [
-                    "characters": s.role.character.rawValue,
-                    "model": s.modelTitle,
-                    "expressions": s.expressions,
-                    "motions": s.motions,
-                    "runningState": s.stateKey,
-                    "busy": s.busy,
-                    "showing": s.showCharacter,
-                    "faceMode": s.faceMode
-                ]
-                done(jsonText(payload), false)
-
-            case "app_context":
-                guard let s = AppStore.shared else { done("App 状态没就绪", true); return }
-                let payload: [String: Any] = [
-                    "sessionName": s.sessionName,
-                    "engineSessionId": s.sessionId,
-                    "model": s.modelTitle,
-                    "connection": s.engineConnection.label,
-                    "workspace": s.currentWorkspace,
-                    "items": s.items.count
-                ]
-                done(jsonText(payload), false)
-
-            case "map_focus":
-                guard let host = args["host"] as? String, !host.isEmpty else {
-                    done("缺少参数 host", true); return
-                }
-                guard let bridge = MapBridge.shared else {
-                    done("攻击地图没打开，现在移不了焦点", true); return
-                }
-                // 网页侧暴露的名字是 `window.__setTarget`，而且它是**整页重载**
-                // （换 `?target=` 重新加载）。原来写的 `dshMap.focus(...)` 在
-                // map.html 里根本不存在，`&&` 一短路就什么都不做，却被回报成
-                // 「焦点移过去了」。这里不带 completion：页面一跳转，这次
-                // evaluateJavaScript 会被取消，拿到的一定是空结果
-                bridge.call("window.__setTarget && (window.__setTarget('\(escape(host))'), true)")
-                done("已让地图切到 \(host)（地图页会重新加载）", false)
-
-            case "map_snapshot":
-                guard let bridge = MapBridge.shared else {
-                    done("攻击地图没打开", true); return
-                }
-                // `window.__snapshot()` 是同步返回对象的，WebKit 会桥成 [String: Any]。
-                // 原来是发个不带回调的 `dshMap.snapshot()` 然后回「已请求」—— 既没这个
-                // 函数，也从没打算读返回值
-                bridge.call("window.__snapshot && window.__snapshot()") { result in
-                    guard let snap = result as? [String: Any], !snap.isEmpty else {
-                        done("地图页还没加载好（或没暴露 __snapshot），拿不到快照", true)
-                        return
-                    }
-                    done(jsonText(snap), false)
-                }
-
-            default:
-                done("没有这个工具：\(name)", true)
-            }
+        // 表里没有，就是真的没有这个能力 —— 模型本来也看不见它
+        guard let ability = NearAbilityRegistry.find(name) else {
+            done("没有这个工具：\(name)", true)
+            return
         }
-    }
-
-    /// JS 的 true/false 过 WebKit 桥回来是 NSNumber，`as? Bool` 认；
-    /// `undefined` / `null`（页面没加载好、`&&` 短路）拿到的是 nil
-    private static func boolResult(_ v: Any?) -> Bool? {
-        v as? Bool
-    }
-
-    /// JS 字符串字面量里的单引号/反斜杠要转义，不然卡死一整行脚本
-    private static func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            // 这两个是 JS 里的行终止符：混进字符串字面量会让整行脚本解析断掉
-            .replacingOccurrences(of: "\u{2028}", with: " ")
-            .replacingOccurrences(of: "\u{2029}", with: " ")
-    }
-
-    private static func jsonText(_ obj: [String: Any]) -> String {
-        guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
-              let s = String(data: d, encoding: .utf8) else { return "{}" }
-        return s
+        // 能力摸的全是 UI 那边的对象，统一跳主线程
+        let a = NearArgs(args)
+        Task { @MainActor in
+            ability.run(a, done)
+        }
     }
 }

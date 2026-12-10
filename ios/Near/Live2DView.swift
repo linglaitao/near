@@ -67,6 +67,21 @@ struct Live2DView: UIViewRepresentable {
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
+        // **UIKit 的硬规矩：视图只在主线程更新。**
+        //
+        // SwiftUI 正常情况下会保证这一点，但只要上游有一个 `@Published`
+        // 是在后台线程被写的，它就会在那个线程上就地刷，一路刷到这里，
+        // 然后在后台调 `evaluateJavaScript` —— WebKit 直接一句
+        // `crashDueToApplicationCallingMainThreadOnlyWebKitAPIFromBackgroundThread`
+        // 把整个进程带走。
+        //
+        // 后台写入的源头已经堵了（`AppStore` 那两处 `Task` 和
+        // `currentWorkspace` 的 didSet）。这里是最后一道：宁可丢这一帧，
+        // 也别把进程赔进去
+        guard Thread.isMainThread else {
+            NSLog("near: Live2DView.updateUIView 在非主线程被调用，丢弃这次更新")
+            return
+        }
         let c = context.coordinator
         c.parent = self
         // 每次刷新都把跟手通道重新钉到这个 WebView 上。

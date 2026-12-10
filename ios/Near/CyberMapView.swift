@@ -129,6 +129,12 @@ private struct MapWeb: UIViewRepresentable {
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
+        // 同 `Live2DView`：视图更新只许在主线程。`web.load` 也一样，
+        // 后台调用同样会把进程带走
+        guard Thread.isMainThread else {
+            NSLog("near: MapWeb.updateUIView 在非主线程被调用，丢弃这次更新")
+            return
+        }
         // 只有目标变了才重载，别每次状态刷新都 reload
         if context.coordinator.loadedURL != url.absoluteString {
             context.coordinator.loadedURL = url.absoluteString

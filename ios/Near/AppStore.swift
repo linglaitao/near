@@ -221,7 +221,13 @@ final class AppStore: ObservableObject {
         viewingEngineHistory = true
         showSessions = false
 
-        Task {
+        // **必须标 `@MainActor`。**
+        // `AppStore` 本身不是 actor，`Task { }` 不继承线程，只继承隔离 ——
+        // 没标的话这一整块跑在 Swift 并发的协程池上，而 `loadHistoryPage`
+        // 里 `items` / `historyOldestSeq` / `isEmptySession` 全是 `@Published`。
+        // 那就是「后台线程写 @Published」：SwiftUI 就地在该线程刷新，
+        // 刷到 Live2D 的 `updateUIView` 去调 WebKit，WebKit 直接崩
+        Task { @MainActor in
             await loadHistoryPage(reset: true)
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
@@ -236,6 +242,17 @@ final class AppStore: ObservableObject {
     /// 拉一页历史。
     ///
     /// - Parameter reset: true = 重新拉最新一页（整片替换）；false = 往更早翻一页（拼在前面）
+    /// **必须标 `@MainActor`。**
+    ///
+    /// 光在外面套 `Task { @MainActor in }` 不够：SE-0338 规定 nonisolated 的
+    /// `async` 函数从 actor 上下文调用时**不继承执行器**，`await` 一到就切到
+    /// 全局并发池。那个 `Task` 只保证「进闭包时在主线程」，管不到这里。
+    ///
+    /// 而这个函数体里 `historyLoading` / `items` / `historyOldestSeq` /
+    /// `historyHasMore` / `historyUnknownTypes` / `isEmptySession` / `historyError`
+    /// 全是 `@Published` —— 在后台写它们，SwiftUI 就在后台就地刷新，
+    /// 刷到 Live2D 的 `updateUIView` 去调 WebKit，进程直接没
+    @MainActor
     func loadHistoryPage(reset: Bool = false) async {
         guard viewingEngineHistory else { return }
         // 上滑到头时 onAppear / 滚动会给好几次，只让一页在飞
@@ -280,7 +297,8 @@ final class AppStore: ObservableObject {
 
     /// 断线之后那个「重试」按钮
     func retryHistory() {
-        Task { await loadHistoryPage(reset: true) }
+        // 同上面的理由：不标 `@MainActor` 就是在协程池上改 `@Published`
+        Task { @MainActor in await loadHistoryPage(reset: true) }
     }
 
     /// 当前这一屏最后一条消息的预览。
@@ -392,24 +410,26 @@ final class AppStore: ObservableObject {
     @Published var workspaces: [Workspace] = []
 
     /// 当前工作目录。真值来自会话投影 `values.workingDirectory`（实测有这个字段），
-    /// 不是一个写死的「默认工作区」
-    /// 当前工作目录。真值来自会话投影 `values.workingDirectory`（实测有这个字段），
     /// 没读到就空串 —— 界面上显示「默认工作区」，不要写「引擎没给」
-    @Published var currentWorkspace: String = "" {
-        didSet {
-            // 引擎没有「切工作区」的对外接口（`workspace` 命名空间只有
-            // workspaceController / directoryPickerController，这一轮没验到列举与切换），
-            // 所以这个值**只读**。有人试着改的时候，把值退回去并说清楚
-            if !workspaceEditAllowed, oldValue != currentWorkspace {
-                currentWorkspace = oldValue
-                workspaceNotice = "引擎没提供切工作区的接口，这次选择没有发出去"
-            }
-        }
+    ///
+    /// **`private(set)` + 两个入口，不用 `didSet` 往回退。**
+    /// 原来那版是 `didSet` 里把值写回去、再顺手改 `workspaceNotice` ——
+    /// 那等于在 `Published.send()` 的执行栈里再触发一次 send。Combine 的
+    /// `ObservableObjectPublisher` 用的 `os_unfair_lock` 不可重入，主线程
+    /// 就锁在自己身上（崩溃日志里那条 `os_unfair_lock_lock_slow` 就是它）
+    @Published private(set) var currentWorkspace: String = ""
+
+    /// 引擎投影写进来 —— 唯一合法的写入口
+    func applyWorkspaceFromEngine(_ path: String) {
+        if currentWorkspace != path { currentWorkspace = path }
     }
 
-    /// 允许程序自己往 `currentWorkspace` 写（来自引擎投影）。
-    /// 视图的写入会被挡回去 —— 免得留一个"点了不发生的开关"
-    private var workspaceEditAllowed = false
+    /// 界面想切工作区。引擎没有这个接口，只能拒绝并说清楚 ——
+    /// 不留一个「点了不发生」的开关
+    func requestWorkspace(_ name: String) {
+        guard name != currentWorkspace else { return }
+        workspaceNotice = "引擎没提供切工作区的接口，这次选择没有发出去"
+    }
     /// 上面那句说明
     @Published var workspaceNotice: String? = nil
 
@@ -563,9 +583,7 @@ final class AppStore: ObservableObject {
             .sink { [weak self] path in
                 Task { @MainActor in
                     guard let self, let p = path, !p.isEmpty else { return }
-                    self.workspaceEditAllowed = true
-                    self.currentWorkspace = p
-                    self.workspaceEditAllowed = false
+                    self.applyWorkspaceFromEngine(p)
                 }
             }
             .store(in: &engineSinks)
@@ -1155,6 +1173,11 @@ final class AppStore: ObservableObject {
     ///
     /// **不改 `busy` / `stateKey`** —— 那两样由引擎的 `turn/end` 决定。
     /// 只有"引擎连不上、压根没推 `turn/end`"这种收尾才兜一下
+    /// **同 `loadHistoryPage`，必须标 `@MainActor`。**
+    /// 这条路径每轮对话都走：`applyRunState` 一次写五个 `@Published`、
+    /// `persistSession` 在后台读 `items`（跟主线程写并发就是数据竞争）、
+    /// `PinStore.prune` 还在后台改 `SessionsView` 观察着的那份集合
+    @MainActor
     private func finishRound() async {
         EngineChatService.shared.onEngineEvent = nil
         EngineChatService.shared.onTool = nil
@@ -1265,17 +1288,26 @@ final class AppStore: ObservableObject {
     }
 
     func toggleFaceMode() {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            faceMode.toggle()
-        }
-        // 记住上次：设置页的「默认形态」跟这里同步
-        role.fullBody = !faceMode
+        let next = !faceMode
 
+        // **先把 `role` 整份算好，一次赋值。**
+        // 原来是 `role.fullBody = …` 再 `role.scale = …`，`role` 是结构体，
+        // 连写两次就是两次 `Published.send()`，每次都会让 SwiftUI 整页重算，
+        // 而这一页里挂着两个 WebView —— `updateUIView` 跟着跑两趟、
+        // 两次跨进程 `evaluateJavaScript`。切形态本来就慢，一半慢在这儿
+        var r = role
+        r.fullBody = !next
         // 捅一下角色大小：1% 肉眼看不出来，但会逼网页重跑一次取景。
         // 圆脸切过去那一下之所以停在错的取景上，就是因为切完没人重新算过。
         // 加减正好抵消；再夹一下范围，免得切几百次之后撞到 30 / 120 的边
-        let delta: Double = faceMode ? 1 : -1
-        role.scale = min(300, max(10, role.scale + delta))
+        let delta: Double = next ? 1 : -1
+        r.scale = min(300, max(10, r.scale + delta))
+        role = r
+
+        // 动画只裹这一次写入
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            faceMode = next
+        }
     }
 
     /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致

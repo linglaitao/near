@@ -109,6 +109,13 @@ struct EngineWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
+        // 同 `Live2DView` / `MapWeb`：视图更新只许在主线程。
+        // 这一处原来漏了 —— 而它正是「引擎界面开着 + 后台写 store」时
+        // 最容易命中的那一条：`load` 里走 `web.load(req)`，后台调用同样崩
+        guard Thread.isMainThread else {
+            NSLog("near: EngineWebView.updateUIView 在非主线程被调用，丢弃这次更新")
+            return
+        }
         context.coordinator.parent = self
         context.coordinator.load(web, force: false)
     }
