@@ -688,6 +688,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             sessionId = sid
             boundSessionKey = key      // unbind 时照着这个删
             UserDefaults.standard.set(stampedSession(sid), forKey: key)
+            // **会话自己那个 key 也要写一条。**
+            //
+            // 下一轮 `AppStore` 传进来的 `appSession` 已经是这个 `sid` 了
+            // （见 `appSessionKey`）—— 这边只写了 `pending` 那一条的话，
+            // 第二轮按 `sid` 查映射查不到，`ensureSession` 就再 `session/create`
+            // 一条新的。表现是：第二条消息进了一个**全新的空会话**，
+            // 上下文没了，而且新会话建失败时直接「服务器发出错误的响应」
+            UserDefaults.standard.set(stampedSession(sid), forKey: sessionKey(sid))
             return sid
         }
         throw EngineChatError.noSession
