@@ -56,8 +56,13 @@ struct ChatView: View {
     @State private var kbHeight: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
-    @State private var selectingText = ""
-    @State private var showSelectText = false
+    /// 「选择文本」页要摊开的那一段。
+    ///
+    /// **用 `sheet(item:)`，不用 `@State String` + `isPresented`。**
+    /// 后者是「先赋值、再置 true」两步，真机上出现过 sheet 拿到空串的情况
+    /// （截图上就是「这条没有正文可选」，可气泡明明有字）。
+    /// 把内容本身当成 item 传，赋值和呈现是同一件事，没有先后
+    @State private var selectingText: SelectingText?
     /// 哪几条消息的思考过程被展开了
     /// 点开「想过 N 字」弹的面板（跟工具详情一个路数）
     @State private var inspectThinking: ChatMessage? = nil
@@ -177,7 +182,7 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showSelectText) {
+        .sheet(item: $selectingText) { sel in
             NavigationStack {
                 // 之前桥的是 UITextView + isScrollEnabled = true。
                 // 那条路在真机上必死：UITextView 开着滚动就拿不到固有高度，
@@ -188,13 +193,13 @@ struct ChatView: View {
                 // Text + textSelection 就是系统原生选择，还自动跟动态字体走。
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if selectingText.isEmpty {
+                        if sel.text.isEmpty {
                             Text("这条没有正文可选")
                                 .font(.footnote)
                                 .foregroundStyle(Palette.dimFaint)
                                 .padding(.top, 24)
                         } else {
-                            SelectionText(text: selectingText)
+                            SelectionText(text: sel.text)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,12 +211,12 @@ struct ChatView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("完成") { showSelectText = false }
+                        Button("完成") { selectingText = nil }
                     }
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button("全选复制") {
-                            UIPasteboard.general.string = selectingText
-                            showSelectText = false
+                            UIPasteboard.general.string = sel.text
+                            selectingText = nil
                         }
                     }
                 }
@@ -989,8 +994,7 @@ struct ChatView: View {
                         // 气泡上，长按永远是自定义菜单先弹 —— 两件事同一个手势，本来就排不开。
                         // 改成把这段话单独摊到一个可选的页面里，用 UITextView，
                         // 拖选、拷贝、查询全是系统原生那一套，不跟菜单抢
-                        selectingText = m.text
-                        showSelectText = true
+                        selectingText = SelectingText(text: m.text)
                     } label: {
                         Label("选择文本", systemImage: "text.cursor")
                     }
@@ -2898,6 +2902,16 @@ struct BubbleShape: Shape {
 ///
 /// 用纯 SwiftUI 的 `.textSelection(.enabled)`：这一页没有 `contextMenu`，
 /// 长按不会被谁抢走，也就没必要再桥 UITextView。
+/// 「选择文本」页的内容载体。
+///
+/// 用 `Identifiable` 是为了走 `sheet(item:)` —— 内容一给出来就呈现，
+/// 不依赖「先把字符串赋进 `@State`、再把布尔置 true」那两步的先后。
+/// 那两步在真机上让 sheet 拿到过空串
+struct SelectingText: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
 struct SelectionText: View {
     let text: String
 
