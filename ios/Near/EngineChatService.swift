@@ -610,13 +610,42 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         "near.engine.sessionId.\(appSession)"
     }
 
+    /// 存进 UserDefaults 的值是 `<workspace>␟<sid>`，把**工作区**一起存着。
+    ///
+    /// 为什么要把路径也搭进去：iOS 每次重装 / 从备份恢复，App 容器的 UUID 都会变。
+    /// 旧会话的 `cwd` 记的是**上一任容器里的 Documents**，那条路早就不在了。
+    /// 而复用逻辑只看「有没有存过 id」，于是拿着一个死路径去 `session/prompt`，
+    /// 引擎当场回：
+    ///
+    ///     working-directory: directory does not exist:
+    ///     /var/mobile/Containers/Data/Application/16C06DCB-…/Documents
+    ///
+    /// 老格式（裸 sid，没有分隔符）没法校验，一律当过期 —— 反正它本来就可能是坏的
+    private static let sessionStamp = "\u{1F}"
+
+    private func stampedSession(_ sid: String) -> String {
+        "\(NearEngine.shared.workspacePath)\(Self.sessionStamp)\(sid)"
+    }
+
+    /// 解出来并校验工作区。对不上就是「换了容器，这条 id 作废」
+    private func unwrappedSession(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: Self.sessionStamp)
+        guard parts.count == 2, !parts[1].isEmpty else { return nil }
+        guard parts[0] == NearEngine.shared.workspacePath else { return nil }
+        return parts[1]
+    }
+
     /// 引擎那头要有会话才有地方落消息。优先复用这条 App 会话对应的那一条
     private func ensureSession(_ t: (base: String, token: String),
                                cwd: String,
                                appSession: String) async throws -> String {
         if let s = sessionId, !s.isEmpty { return s }
         let key = sessionKey(appSession)
-        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+        // 复用前先校验工作区：容器换过（重装 / 恢复备份）就作废，重新建一条。
+        // 老格式没有分隔符，`unwrappedSession` 直接返回 nil，等于一次性把
+        // 之前存下来的死 id 全清掉
+        if let saved = unwrappedSession(UserDefaults.standard.string(forKey: key)) {
             sessionId = saved
             return saved
         }
@@ -646,7 +675,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
             sessionId = sid
             boundSessionKey = key      // unbind 时照着这个删
-            UserDefaults.standard.set(sid, forKey: key)
+            UserDefaults.standard.set(stampedSession(sid), forKey: key)
             return sid
         }
         throw EngineChatError.noSession
@@ -936,7 +965,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         sessionId = engineSessionId
         let k = sessionKey(appSession)
         boundSessionKey = k          // unbind 时照着这个删，不去翻整个 UserDefaults
-        UserDefaults.standard.set(engineSessionId, forKey: k)
+        UserDefaults.standard.set(stampedSession(engineSessionId), forKey: k)
     }
 
     /// 开新会话时把「当前绑定的引擎会话」清掉。
@@ -959,6 +988,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             UserDefaults.standard.removeObject(forKey: k)
             boundSessionKey = nil
         }
+        // 「新会话」在 `AppStore.appSessionKey` 那边就是固定的 `pending`。
+        // 这条也必须删：冷启动时 `boundSessionKey` 是 nil，光靠上面那个 if
+        // 一条都不删，第一句话会被 `ensureSession` 捡回**上一条**引擎会话 ——
+        // 界面看着是新的，消息全堆进旧的里
+        UserDefaults.standard.removeObject(forKey: sessionKey("pending"))
     }
 
     /// `bindEngineSession` 写进去的那个 key。删的时候认它，不去翻整个 UserDefaults
