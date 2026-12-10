@@ -588,9 +588,21 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         guard http.statusCode == 200 else { throw EngineChatError.http(http.statusCode) }
 
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            // 回包压根不是 JSON。把前面一段原样留下来 ——
+            // 只回一句「服务器发出错误的响应」，主人在手机上看不出任何线索，
+            // 我也只能猜。落进「没认出来的事件」，一眼能看见引擎到底回了什么
+            let head = String(data: data.prefix(400), encoding: .utf8) ?? "（不是文本）"
+            recordUnknown("rpc/notJSON",
+                          raw: ["endpoint": endpoint, "status": http.statusCode, "head": head],
+                          note: "POST /api/\(endpoint)")
             throw EngineChatError.badResponse
         }
-        guard let result = obj["result"] as? [String: Any] else { throw EngineChatError.badResponse }
+        guard let result = obj["result"] as? [String: Any] else {
+            // 200 但没有 result：多半是引擎那边的接口形状变了，或者它报了个
+            // 我们没接的错。原包整个留下
+            recordUnknown("rpc/noResult", raw: obj, note: "POST /api/\(endpoint)")
+            throw EngineChatError.badResponse
+        }
         if let ok = result["ok"] as? Bool, ok {
             return result["value"] ?? [String: Any]()
         }
