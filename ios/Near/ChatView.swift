@@ -1314,6 +1314,45 @@ struct ChatView: View {
         .opacity(line.style == .done ? 0.8 : 1)
     }
 
+    // MARK: 思考那一行的标题
+
+    /// 想完了取**第一句**。之所以不是最后一句：思考常常是「先判断，再论证」，
+    /// 首句是结论，末句反而可能是「算了再看看」这种自我推翻。
+    static func firstThinkingLine(_ text: String) -> String {
+        thinkingLines(text).first ?? ""
+    }
+
+    /// 还在想的时候取**最新一句** —— 这时候首句早就看过了，主人要看的是
+    /// 「它现在想到哪儿了」
+    static func lastThinkingLine(_ text: String) -> String {
+        thinkingLines(text).last ?? ""
+    }
+
+    /// 拆成「能当一行标题」的句子。
+    ///
+    /// 三件必须做的：
+    ///   ① 去掉 markdown 的列表符和标题号（`- ` `* ` `1. ` `## `），
+    ///      不然标题行会出现「- 先看 22 端口」这种，前面挂个横杠
+    ///   ② 空行丢掉 —— 思考里空行很密，取 first 会拿到空串
+    ///   ③ 太长的不截在这儿，交给外面的 `lineLimit(1)`：截断策略要跟
+    ///      气泡宽度走，这里量不出来
+    private static func thinkingLines(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines)
+            .map { raw -> String in
+                var s = raw.trimmingCharacters(in: .whitespaces)
+                // 列表符 / 引用 / 标题号：反复剥，嵌套列表也剥干净
+                while let f = s.first, "-*+>#".contains(f) {
+                    s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
+                }
+                // 有序列表 `1. ` / `1) `
+                if let r = s.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
+                    s = String(s[r.upperBound...])
+                }
+                return s
+            }
+            .filter { !$0.isEmpty }
+    }
+
     /// 组标题。三种形状：
     ///   「正在跑命令 · 找他的原生工程」「跑了 8 个命令」「跑了 8 个命令 · 5 个失败」
     private static func groupTitle(_ g: ToolGroup) -> String {
@@ -2451,74 +2490,7 @@ struct ChatView: View {
     }
 }
 
-// MARK: - 气泡形状
-
-/// 思考正文展开后的样子：左侧一根 2pt 竖线，字比正文小一号、颜色淡 ——
-/// 读起来是旁注，不是第二段回答。
-///
-/// 高度自己量：短的时候贴着内容，长了封顶 200 自己滚。
-/// 不这么做的话 `ScrollView` 在竖直方向会吃掉所有可用高度，
-/// 一句「想过 12 字」也变成 200pt 的空白块
-private struct ThinkingBody: View {
-    let text: String
-    let running: Bool
-
-    @State private var contentHeight: CGFloat = 0
-
-    private var shown: CGFloat {
-        min(contentHeight <= 0 ? 54 : contentHeight, 200)
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Capsule()
-                .fill(Palette.borderCool)
-                .frame(width: 2)
-                .frame(height: max(shown, 16))
-
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    Text(text)
-                        .font(.system(.caption))
-                        .lineSpacing(3.6)
-                        .foregroundStyle(Palette.dim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background(
-                            GeometryReader { g in
-                                Color.clear.preference(key: ThinkHeightKey.self,
-                                                       value: g.size.height)
-                            }
-                        )
-                        .id("thinkEnd")
-                }
-                .frame(height: shown)
-                .onPreferenceChange(ThinkHeightKey.self) { h in
-                    if abs(h - contentHeight) > 1 { contentHeight = h }
-                }
-                .onChange(of: text) { _ in
-                    guard running else { return }
-                    withAnimation(.linear(duration: 0.12)) {
-                        proxy.scrollTo("thinkEnd", anchor: .bottom)
-                    }
-                }
-                .onAppear {
-                    guard running else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        proxy.scrollTo("thinkEnd", anchor: .bottom)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct ThinkHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
+// MARK: - 引擎提问卡
 
 /// 引擎提问的卡（`ask_user_question`）。
 ///
