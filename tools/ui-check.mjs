@@ -86,5 +86,12 @@ check('preset 清单空时显示「未读到」而非假选项',
       chat.includes('预设未读到') && sessions.includes('引擎没给预设清单'));
 check('broken 的 preset 点不动', chat.includes('disabled(!p.isUsable)'));
 
+console.log('\n— 工具行 —');
+check('只有一条工具时直接铺开，不套「跑了 1 个」',
+      chat.includes('if g.lines.count == 1, let only = g.lines.first'));
+check('折叠组拆成独立的 toolGroupStack（ViewBuilder 不写 return）',
+      chat.includes('private func toolGroupStack(_ g: ToolGroup) -> some View'));
+check('聊天页没有 AnyView', !stripComments(chat).includes('AnyView'));
+
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

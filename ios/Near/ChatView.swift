@@ -1333,17 +1333,36 @@ struct ChatView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    // MARK: - 工具调用（收成一组，默认折叠）
+    // MARK: - 工具调用（默认折叠；只有一条就不折）
 
-    /// 一组工具调用。**默认只有一行**：
+    /// 一组工具调用。
+    ///
+    /// **一条就直接铺开**，不套那层「跑了 1 个命令 »」的标题 ——
+    /// 那一条本身就是完整信息（工具名 + 参数 + 状态），点开才看见它纯属绕远。
+    ///
+    /// 多条才收成一行标题：
     ///   · 还在跑 —— 「正在跑命令 · <最能代表这一批的那个>」+ 转圈
-    ///   · 跑完了 —— 「跑了 8 个命令」；有失败的补「· 5 个失败」（整组一个提示，不逐条挂红）
+    ///   · 跑完了 —— 「跑了 8 个命令」；有失败的补「· 5 个失败」
     /// 点开才逐条列明细；明细里工具名说人话、参数摘要一行截断（中间截，保住头和尾）
+    ///
+    /// 用 `@ViewBuilder` 而不是 `AnyView`：后者每帧都擦除类型，
+    /// 消息流长起来之后是一笔白花的开销（skill 也要求尽量不用）
     @ViewBuilder
     private func toolGroupView(_ g: ToolGroup) -> some View {
+        if g.lines.count == 1, let only = g.lines.first {
+            toolDetailRow(only)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            toolGroupStack(g)
+        }
+    }
+
+    /// 多条时的折叠组
+    private func toolGroupStack(_ g: ToolGroup) -> some View {
         let open = openToolGroups.contains(g.id)
 
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
@@ -1410,7 +1429,6 @@ struct ChatView: View {
             !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let hasDetail = nonEmpty(line.detail) || nonEmpty(line.command) || nonEmpty(line.result)
-        let expanded = false
 
         return VStack(alignment: .leading, spacing: 5) {
             Button {
