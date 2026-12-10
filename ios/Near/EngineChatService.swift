@@ -15,6 +15,16 @@ import Combine
 /// wire 上没有 descriptor、没有 codec —— 那些全在引擎自己那侧，
 /// 所以这边只要把 JSON 摆成对的样子就行，不用做任何类型生成。
 ///
+/// 一个「这一轮 socket 的代数」的小盒子。
+///
+/// 为什么要个类而不是 `var myGen`：那个值在 `Task` 里写、在
+/// `onTermination` 派生的另一个 `Task` 里读。裸 `var` 被两个闭包捕获就是
+/// 跨任务共享可变状态，Swift 并发会警告，语义上也说不清。
+/// 盒子是引用类型，`let` 捕获住它，`gen` 只在这里写一次、之后只读
+private final class SocketGenBox: @unchecked Sendable {
+    var gen: Int = -1
+}
+
 /// `@unchecked Sendable`：所有可变状态（socket / sessionId / boundBase）只在
 /// stream() 派生出来的那条 Task 上串行动，外面只读 isAvailable。
 /// 标上它，切到 strict concurrency 也不会把这里的捕获判成错误
@@ -721,10 +731,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 appSession: String,
                 images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
-            // **这一轮 socket 的代数，声明在 Task 外面。**
+            // **这一轮 socket 的代数，装在盒子里。**
             // `onTermination` 那个闭包要用它判断「我关的是不是自己那条」，
-            // 声明在 Task 里面的话那个闭包根本看不见（作用域出不去）
-            var myGen = -1
+            // 声明在 Task 里面的话那个闭包看不见（作用域出不去）；
+            // 用裸 `var` 又是跨任务共享可变状态。盒子是引用类型，捕获得住
+            let genBox = SocketGenBox()
             let task = Task {
                 do {
                     // 这一轮 socket 归我们，重连别来抢（收尾时 finishStream 会放开）
@@ -758,7 +769,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 上面那次 `closeSocket()` 和这里 `openSocket` 都会推代数，
                     // 所以现在读到的就是「我这条连接」的号。收尾时拿它比对 ——
                     // 号变了说明下一轮已经接手，那条不是我该关的
-                    myGen = socketGen
+                    genBox.gen = socketGen
                     try await observe(t, sessionId: sid)
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
                     // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
@@ -837,7 +848,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // socket 本身交给「下一轮」去关（`stream()` 开头就关了）。
                     // 这里要是无条件关，排队的这一下会杀掉下一轮刚开好的连接 ——
                     // 就是「第二条消息必断」的真正来源
-                    if self.socketGen == myGen {
+                    if self.socketGen == genBox.gen {
                         await self.closeSocket()
                     }
                     if interrupted { await self.interrupt() }
