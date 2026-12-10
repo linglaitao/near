@@ -91,7 +91,8 @@ final class MapBridge: ObservableObject {
         guard JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
-        call("window.__caption && window.__caption(\(json.contains("{") ? json : "{}"))")
+        // 网页那边两种调法都认，这里直接给对象
+        call("window.__caption && window.__caption(\(json))")
     }
 }
 

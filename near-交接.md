@@ -9,13 +9,53 @@
 
 | 项 | 值 |
 |---|---|
-| **已打包** | `146c6b2` · 06:38 · 93.7 MB · SHA256 `12B27E557CF59C4D261FCA333D5E35B4B301C940291D8F9AC1C13006E6B2798E` |
-| 那个包里有什么 | 攻击可视化接入（`@@EV` 剥行 / 字幕 / 地球弧）、思考诊断卡、MCP 服务端修 17 处 |
-| **未打包** | 下面第三节那 11 个提交，全在 `origin/main` 上，没进任何 ipa |
+| **已打包** | `4afb6d2` · 09:12 · 93.75 MB · SHA256 `CF6B73631B43EB1A69AC08B13E8B9DA5D3C1B5BF329EF737597AB5B980AE2D98` |
+| 那个包里有什么 | 第二条消息必断（socket 复用抢帧）、思考标题带原话、空气泡占位、键盘挡滚动 |
+| **未打包** | `0e24d6a` 地图缓存、`907e113` 灰虚线+全屏字幕+提示词注入、`56b1fbf` 思考块重做 |
 | ipa 路径 | `near-repo/Near-unsigned.ipa`（未签名，主人自己 zsign） |
-| 主人手上装的 | `146c6b2` |
+| 主人手上装的 | **不确定**。让他看「设置 → 引擎 → 构建」那行，对 `67bed6e`/`4b8053a`/`4afb6d2` 才能定 |
 
-**主人明确说过：不许擅自打包。** 改完停在「等你说」的状态。
+**主人明确说过：不许擅自打包。** 改完停在「等你说」的状态。问一句「要不要打」也算多嘴，他会烦。
+
+---
+
+## 一·五、这一版（`4afb6d2` 之后）修的真凶
+
+### 1. 第二条消息必断 —— socket 被复用了
+
+`onTermination` 里那次 `closeSocket()` 是 `Task { }` **异步**跑的，第二条消息进来时它可能还没执行；而 `openSocket` 看到 `socket.state == .running` 会**直接复用**旧 socket。于是第一条的 `readLoop` 还挂在那儿 `receive()`，第二条又起一条 —— 两条抢同一条连接，帧被随机吃掉。
+
+**表现**：第一条聊得好好的，发第二条直接 `断了：服务器发出错误的响应`。
+
+**修**：`stream()` 里 `openSocket` 之前无条件 `await closeSocket()`。
+
+### 2. 「服务器发出错误的响应」什么线索都没有
+
+`rpc()` 里三处 `badResponse`，其中两处现在会把原始回包记进「没认出来的事件」（`rpc/notJSON` / `rpc/noResult`，带 endpoint / 状态码 / 前 400 字）。
+
+**顺带**：会话流的次要事件（`step/start`、`user/message`、`approval/*`）不再往诊断池记 —— 那些由 reducer 那条路处理，在这一层「没认出来」是正常的，可它把 100 格的池子几分钟占满（截图 53/100），真异常反而被挤掉。
+
+### 3. 空气泡占位
+
+气泡入口条件是 `!m.text.isEmpty || m.images.isEmpty` —— 正文空、无图时是 `false || true` = **true**，照画不误。一个空 `VStack` 加气泡 padding，白占一截高度，几十条工具行之间就堆出一片片空白。补上 `!`。
+
+### 4. 提示词从来没进过引擎
+
+`web/攻击可视化-提示词.md` 里写着「第一节整段复制，粘进 near 的系统提示词里」—— **这一步一次都没做过**。所以模型不知道要吐 `@@EV`，地图上永远只有演示弧。
+
+引擎的系统提示词是**从文件读的**：`@deepseek-ai/dsh-agent-instructions` 从会话 cwd 往上找项目根（标记 `.git`），沿途收 `AGENTS.md` / `CLAUDE.md`。所以 `NearEngine.prepareDirs()` 现在会调 `installAgentInstructions()`，把 `Resources/prompts/attack-viz.md` 写到 `workspace/AGENTS.md`。
+
+**`ios/project.yml` 必须打包 `Resources/prompts`**（`type: folder`），漏了这一条 `Bundle.main.url` 返回 nil，等于没做。
+
+### 5. 地图「改了不生效」
+
+`NearSchemeHandler` 发了 `Cache-Control: no-cache`，但 `WKWebView` 自己的资源缓存不认 —— 同一串 URL 一直吃上次那份 HTML。`mapURL` 现在带 `&v=<NearBuildCommit>`。
+
+**调试台和运行时是两个文件**：`web/viz-lab.html` 由 `tools/build-vizlab.mjs` 从 `map.html` 生成（复制 + 注入调试层）。**改完 `map.html` 必须重跑那个脚本**，否则调试台看着是老的，会误判成「升级没生效」。
+
+### 6. 思考过程不该收成按钮
+
+主人原话「脱裤子放屁」。原来是一个「思考 >」按钮弹 sheet；现在直接铺在正文下面，一行一句、前面一个 💡，默认 4 行，多了给「展开全部 N 行」内联展开。逻辑在 `ChatView.thinkingBlock` / `thinkingLines`。
 
 ---
 

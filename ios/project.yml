@@ -29,6 +29,12 @@ targets:
       - path: Resources/fixtures
         type: folder
         buildPhase: resources
+      # 攻击可视化那套系统提示词。引擎是从 workspace/AGENTS.md 读的，
+      # 这份是源，NearEngine 启动时把它写到那儿。
+      # **不打包就永远找不到**，`Bundle.main.url` 返回 nil，提示词形同不存在
+      - path: Resources/prompts
+        type: folder
+        buildPhase: resources
       - path: Resources/engine-runtime.zip
         buildPhase: resources
     dependencies:
