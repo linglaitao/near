@@ -844,8 +844,8 @@ enum EngineEventReducerSelfCheck {
             failures.append("turn/end kind=error，state 应是 .failed，实际 \(r.state)")
         }
         // elapsed：turn/start 1796821528752 → turn/end 1796821529082 = 330ms
-        check(r.elapsedMs == 330,
-              "elapsed 应是 330ms（引擎时间戳算出来的），实际 \(r.elapsedMs.map(String.init) ?? "nil")")
+        check(r.elapsedMs == 330.0,
+              "elapsed 应是 330ms（引擎时间戳算出来的），实际 \(r.elapsedMs.map { String($0) } ?? "nil")")
         check(r.unknownTypes.isEmpty, "真实这 8 条全认识，不该有未知类型：\(r.unknownTypes)")
 
         // ② 幂等：同一批再喂一遍，一条都不许变
@@ -855,7 +855,7 @@ enum EngineEventReducerSelfCheck {
             guard let event = EngineSessionEvent(record: record) else { continue }
             let delta = r.feed(event)
             check(delta.upserts.isEmpty,
-                  "幂等失败：重喂 \(event.type) seq=\(event.seq.map(String.init) ?? "nil") 又产出了 \(delta.upserts.count) 条")
+                  "幂等失败：重喂 \(event.type) seq=\(event.seq.map { String($0) } ?? "nil") 又产出了 \(delta.upserts.count) 条")
         }
         // 元组数组不能直接 `==`（元组不遵循 Equatable，Swift 5.9 也不行），
         // 拼成字符串再比。分隔符用 U+001F，正文里不会出现
