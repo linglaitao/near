@@ -756,6 +756,15 @@ struct ChatView: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
+            // **光盯 `items.count` 不够。**
+            // 流式回复的时候条目数量不变，涨的是**最后那一条的字**；
+            // 所以除了新气泡出现，还得盯住正文长度，不然她一行一行往外写，
+            // 画面停在上一条，得自己往下扒 —— 看着像"不会自动滚"
+            .onChange(of: streamTailLength) { _ in
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
             .onChange(of: kbHeight) { _ in
                 withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
@@ -841,6 +850,17 @@ struct ChatView: View {
 
     /// 正文折叠的高度（约 12 行 + 内边距）
     private static let bodyFoldHeight: CGFloat = 300
+
+    /// 最后一条**她自己说的**正文长度。
+    ///
+    /// 流式回复时 `items.count` 不变，涨的只有这一条的字 —— 自动滚动要盯它。
+    /// 从后往前找第一条 `msg`：工具行可能插在末尾，直接取 `items.last` 会拿错
+    private var streamTailLength: Int {
+        for item in store.items.reversed() {
+            if case .msg(let m) = item, m.role == .her { return m.text.count }
+        }
+        return 0
+    }
     /// 折叠判定：callout 一行大约 18~20 个汉字
     private static let charsPerLine = 20
     private static let foldLineLimit = 12
@@ -1109,7 +1129,11 @@ struct ChatView: View {
                             .font(.system(size: 9, weight: .medium))
                     }
 
-                    Text(running ? "正在想" : "想过 \(m.thinking.count) 字")
+                    // 以前收起来时也报字数（「想过 4056 字」）。
+                    // 那个数字对读的人没有用 —— 他关心的是「她想没想、想了什么」，
+                    // 不是一个字数统计。还在想就说「正在想」，想完了就「想过」，
+                    // 想看的点开看正文
+                    Text(running ? "正在想" : "想过")
                         .font(.system(.caption2))
                         .tracking(0.2)
 
@@ -3015,7 +3039,11 @@ private struct MarkdownTableModel {
     }
 
     /// 这一行像不像表格行。有前导 `|` 直接算；
-    /// 没前导的（GFM 允许 `a | b`）要求至少出现一个**未转义**的竖线
+    /// 没前导的（GFM 允许 `a | b`）要求至少出现**两个**未转义的竖线。
+    ///
+    /// 以前是「一个就行」—— 于是正文里出现单个 `|`（命令行管道、「原因 | 结果」
+    /// 这种分隔）整行就被当表格切进格子，中间那段字被列间距吃掉，
+    /// 看着像原文「凭空少了几个字」。真表格一行至少三个单元格，也就是两个竖线
     static func looksLikeRow(_ line: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return false }
@@ -3027,7 +3055,7 @@ private struct MarkdownTableModel {
             if ch == "\\" { escaped = true; continue }
             if ch == "|" { bars += 1 }
         }
-        return bars >= 1
+        return bars >= 2
     }
 
     static func parse(_ raw: String) -> MarkdownTableModel? {
@@ -3373,7 +3401,7 @@ private struct ThinkingInspector: View {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 10, weight: .medium))
                         }
-                        Text(running ? "正在想" : "想过 \(text.count) 字")
+                        Text(running ? "正在想" : "想过")
                             .font(.system(.caption2))
                         Spacer(minLength: 0)
                     }
