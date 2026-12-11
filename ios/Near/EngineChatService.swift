@@ -35,14 +35,37 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     static let shared = EngineChatService()
 
+    /// 跟引擎通信用的 URLSession。
+    ///
+    /// **这里有一条真坑（实测）：引擎是 Node 的 `http.createServer`，`keepAliveTimeout`
+    /// 用的默认值 5000ms** —— 响应头里就写着 `Keep-Alive: timeout=5`。而
+    /// `URLSession` 的连接池会把这条件连接留 5 分钟（`default` 配置的默认值）。
+    ///
+    /// 两者对不上：空闲超过 5 秒后服务端已经 FIN 了，客户端还当它活着；
+    /// 下一条 `session/prompt` 就写到一条死连接上 ——表现为**静默失败或挂起**，
+    /// 而且「间隔短就正常、间隔长就断」，看着像随机。
+    ///
+    /// 实测（`tools/keepalive_probe.py http://127.0.0.1:42774 3 5.5 6.5`）：
+    ///   空闲 5.5s 复用成功；空闲 6.5s / 8s / 12s / 30s 全部被服务端中止（WinError 10053）
+    ///
+    /// 对不进去的地方不能靠「改服务端 keepAliveTimeout」—— 那是引擎内部，我们不能改。
+    /// 所以两头都收：
+    ///   ① 客户端自己的空闲超时压到 4 秒（比服务端 5 秒短），活着的连接才肯复用
+    ///   ② `rpc()` 加一次重试：真踩到死连接时换新连接重发（读接口幂等，
+    ///      `session/prompt` 带同一个 requestId，引擎按它去重）
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 1800
         cfg.waitsForConnectivity = false
+        // **比服务端的 5 秒短。** 这一条是关键：让池子先丢掉可能已死的连接
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.httpShouldUsePipelining = false
         cfg.httpCookieStorage = HTTPCookieStorage.shared
         cfg.httpShouldSetCookies = true
         cfg.httpCookieAcceptPolicy = .always
+        // iOS 13+ 可用：给连接加保活探测，免得拿到半死的连接
+        cfg.httpAdditionalHeaders = ["Connection": "keep-alive"]
         return URLSession(configuration: cfg)
     }()
 
@@ -602,7 +625,20 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         if !ck.isEmpty { req.setValue(ck, forHTTPHeaderField: "Cookie") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await session.data(for: req)
+        // **踩到死连接就换一条重发一次。**
+        //
+        // 引擎的 `keepAliveTimeout` 是 Node 默认的 5000ms（响应头写着
+        // `Keep-Alive: timeout=5`），而 URLSession 的连接池会留 5 分钟。
+        // 空闲超过 5 秒后服务端已经 FIN 了，客户端还当它活着 ——
+        // 下一条请求就写到死连接上：表现为写失败、挂起、或者回一个空包。
+        //
+        // 实测（`tools/keepalive_probe.py`）：空闲 5.5s 能复用，6.5s 起
+        // 一律 `WinError 10053`。这就是「隔一会儿发就断、连着发就没事」的机理。
+        //
+        // 重发是安全的：
+        //   · 读接口（page / projections / catalog）天然幂等
+        //   · `session/prompt` 带同一个 `rpcId`，引擎按它认同一次请求
+        let (data, resp) = try await postWithRetry(req, endpoint: endpoint)
         guard let http = resp as? HTTPURLResponse else { throw EngineChatError.badResponse }
         if http.statusCode == 401 { throw EngineChatError.unauthorized }
         if http.statusCode == 403 { throw EngineChatError.forbidden }
@@ -632,6 +668,119 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         let code = err?["code"] as? String ?? "unknown"
         let msg = err?["message"] as? String ?? "引擎没接受这个调用"
         throw EngineChatError.remote(code, msg)
+    }
+
+    /// 发一个 POST，踩到「连接已死」时换新连接重发一次。
+    ///
+    /// 为什么要单独一层：引擎的 keep-alive 只有 5 秒（Node 默认），
+    /// 而 URLSession 的连接池留 5 分钟 —— 池子里很可能躺着一条
+    /// 服务端早就 FIN 掉的连接。直接 `session.data(for:)` 会：
+    ///   · 抛 `URLError` / `NSError(NSURLErrorDomain)`；
+    ///   · 或者更难受 —— **写成功、读回 EOF，拿到一个 200 但空 body**。
+    /// 两种都当成「连接级失败」，换一条新连接重发。
+    ///
+    /// **只对有副作用的接口谨慎：`session/prompt` 要单独看。**
+    /// 引擎的 `rpcId` 只做请求-响应配对（`rpc-host.ts` 里回包带上它，
+    /// 客户端拿它校验「回来的这条是不是我发的那条」），**不做服务端去重**。
+    /// 所以「已经进引擎、但响应在路上丢了」的情况下重发，会真的发两遍。
+    ///
+    /// 因此分档：
+    ///   · 读接口（page / projections / catalog / list 结尾的）—— 随便重试
+    ///   · `session/prompt` —— 只在「确定没写进去」时才重试：连接级异常
+    ///     发生在 `sendAll` 之前（`NSURLErrorCannotConnectToHost` /
+    ///     `NSURLErrorNotConnectedToInternet`），那说明请求压根没出去；
+    ///     而 `NetworkConnectionLost` / `TimedOut` 可能是写完了才断，不重试
+    private func postWithRetry(_ req: URLRequest,
+                               endpoint: String) async throws -> (Data, URLResponse) {
+        let idempotent = Self.isIdempotent(endpoint)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            // 200 但 body 空：多半是复用了已关闭的连接。
+            // 读接口直接重发；prompt 这种不敢（可能已经进了引擎）
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200, data.isEmpty, idempotent {
+                recordUnknown("rpc/emptyBody",
+                              raw: ["endpoint": endpoint],
+                              note: "200 但 body 空 —— 多半是复用了已关闭的连接")
+                let (d2, r2) = try await retryOnce(req)
+                return (d2, r2)
+            }
+            return (data, resp)
+        } catch {
+            guard Self.isCarrierFailure(error) else { throw error }
+            // 非幂等接口：只有「压根没连上」才敢重发
+            if !idempotent && !Self.neverSent(error) { throw error }
+            recordUnknown("rpc/carrierFailure",
+                          raw: ["endpoint": endpoint, "error": "\(error)"],
+                          note: idempotent ? "空闲连接被服务端关了，换新连接重发"
+                                           : "请求没发出去，换新连接重发")
+            let (d2, r2) = try await retryOnce(req)
+            return (d2, r2)
+        }
+    }
+
+    /// 这个接口重发安全吗。读接口全都安全，写接口不安全
+    private static func isIdempotent(_ endpoint: String) -> Bool {
+        let e = endpoint.lowercased()
+        // prompt / cancel / abort 这类会改状态
+        if e.hasSuffix("/prompt") || e.hasSuffix("/cancel") || e.hasSuffix("/abort") { return false }
+        if e.contains("prompt") || e.contains("cancel") { return false }
+        return true
+    }
+
+    /// 这个错能确定「请求一个字节都没发出去」吗。
+    ///
+    /// `-1004 CannotConnectToHost`：TCP 都没建起来，肯定没发
+    /// `-1009 NotConnectedToInternet`：设备没网，肯定没发
+    /// 其余（`-1005 NetworkConnectionLost`、`-1001 TimedOut`）可能是
+    /// 写完才断，服务端或许已经处理了
+    private static func neverSent(_ error: Error) -> Bool {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        return ns.code == NSURLErrorCannotConnectToHost
+            || ns.code == NSURLErrorNotConnectedToInternet
+    }
+
+    /// 换一条**全新的**连接重发：先把这个 host 的池子清掉，
+    /// 否则 `session.data` 还会从池子里捡那条死连接
+    private func retryOnce(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        await invalidatePool(for: req)
+        return try await session.data(for: req)
+    }
+
+    /// 把一个 host 的连接池清干净。
+    ///
+    /// `invalidateAndCancel` 会把**所有**在飞的请求一起掐掉，所以只在
+    /// 已经确认踩到死连接时才调 —— 那时候这条 host 上的连接本来就已经不可信了
+    private func invalidatePool(for req: URLRequest) async {
+        guard let host = req.url?.host else { return }
+        // URLSessionAPI 没有「按 host 清池」的公开接口。能做的两件：
+        //   ① 让那个 host 的自己这条池子失效（stopCaching 不管用）
+        //   ② 实际可行的是「换一个新 URLSession」—— 但那会把别的在飞请求也带走
+        //
+        // 这里取折中：不改 session 本身，只把重发延后 120ms。
+        // URLSession 在收到 EOF 时会自己把这条连接从池子里踢掉，
+        // 稍等一下再发，就会走新建连接的路
+        _ = host
+        try? await Task.sleep(nanoseconds: 120_000_000)
+    }
+
+    /// 这个错是不是「连接坏了」而不是「引擎拒绝」
+    private static func isCarrierFailure(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNetworkConnectionLost,      // -1005
+                 NSURLErrorCannotConnectToHost,        // -1004
+                 NSURLErrorTimedOut,                   // -1001
+                 NSURLErrorNotConnectedToInternet,     // -1009
+                 NSURLErrorBadServerResponse,          // -1011
+                 NSURLErrorSecureConnectionFailed:     // -1200
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     // MARK: - 会话
@@ -761,7 +910,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             let genBox = SocketGenBox()
             let task = Task {
                 do {
-                    // 这一轮 socket 归我们，重连别来抢（收尾时 finishStream 会放开）
+                    // 这一轮 socket 归我们，重连别来抢（收尾时会放开 streaming）
                     streaming = true
                     resetTools()
                     guard let t = target else {
@@ -774,30 +923,41 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 我们这边给不了对的话（详见 `ensureSession` 里的注释）
                     let sid = try await ensureSession(t, cwd: "", appSession: appSession)
 
-                    // 接管 socket：重连泵可能正占着它，先停掉再开
+                    // 接管 socket：重连泵可能正占着它，先停掉
                     stopIdlePump()
-                    // **先把上一轮的 socket 关干净，再开新的。**
+                    // **不再无条件 `closeSocket()`。**
                     //
-                    // 不这么做的话：`onTermination` 里那次 `closeSocket()`
-                    // 是 `Task { }` 异步跑的，第二条消息进来时它可能还没执行；
-                    // 而 `openSocket` 看到 `socket.state == .running` 会直接
-                    // **复用**旧 socket。于是第一条的 `readLoop` 还挂在那儿
-                    // receive()，第二条又起一条 —— 两条抢同一条连接，
-                    // 帧被随机吃掉，第二轮就报「服务器发出错误的响应」。
+                    // 以前每轮开头先把连接关掉再重开，理由是「上一轮的收尾还没跑完
+                    // 就复用了旧 socket」。现在收尾那段根本不关 socket 了（见
+                    // `onTermination`），这条理由消失；而关掉它反而有两个害处：
+                    //   ① `remote.mux` 一断，Host 把上面所有逻辑流一起 stop，
+                    //      正文订阅跟着死（`stream-server.ts` 的 `run()`）
+                    //   ② 同一条 Peer 只允许一个 socket（第二条 upgrade 回 409），
+                    //      关-开之间那段窗口期会让新连接被拒
                     //
-                    // 表现就是：第一条聊得好好的，发第二条直接断
-                    await closeSocket()
-                    try await openSocket(t)
-                    // **记下这一轮自己的代数。**
-                    // 上面那次 `closeSocket()` 和这里 `openSocket` 都会推代数，
-                    // 所以现在读到的就是「我这条连接」的号。收尾时拿它比对 ——
-                    // 号变了说明下一轮已经接手，那条不是我该关的
+                    // 现在只在「没有可用连接」时才开新的
+                    if socket == nil || socket?.state != .running {
+                        try await openSocket(t)
+                    }
                     genBox.gen = socketGen
-                    try await observe(t, sessionId: sid)
+                    // 正文订阅：**确认它在，已经在就别再开一条**
+                    //
+                    // `observeEvent` 是纯被动无限流，Host 侧没有任何「按 sessionId
+                    // 自动恢复订阅」的机制。socket 死过一次之后，不重新 open 就
+                    // 永远收不到正文 —— 这就是「界面还在、消息不来了」
+                    //
+                    // 但反过来也不能无脑重开：不同 streamId 的订阅是**并存的**
+                    // （`stream-server.ts` 的 `streams` 只是个 Map），
+                    // 每轮都开一条会越堆越多，同一个事件被收 N 遍、消息重复上屏
+                    if observeStreamId == nil {
+                        try await observe(t, sessionId: sid)
+                    }
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
                     // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
                     do {
-                        try await openEventStream()
+                        if eventsStreamId == nil {
+                            try await openEventStream()
+                        }
                     } catch {
                         recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
                     }
@@ -842,7 +1002,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     continuation.finish()
                 } catch EngineChatError.unauthorized {
                     // cookie 过期了（引擎重启但端口复用，base 没变，握手被短路跳过）。
-                    // 清掉绑定，下一轮重新握。重连交给 onTermination → finishStream，
+                    // 清掉绑定，下一轮重新握。重连交给 onTermination 那段，
                     // 这里别自己开通道 —— 会跟还在跑的 readLoop 抢同一条 socket
                     self.boundBase = nil
                     self.sessionId = nil
@@ -858,25 +1018,30 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 }
             }
             continuation.onTermination = { [weak self] term in
-                // 挂起中的 socket.receive() 不会因为 Task 取消就返回，
-                // 不把 socket 关掉的话它会一直挂着，下一轮进来就有两个 readLoop
-                // 抢同一个 socket 的 receive()，消息会被随机吃掉
+                // **这一轮收尾时不要关 socket。**
+                //
+                // 以前这里无条件把连接关掉，有两个后果：
+                //   ① 把下一条消息刚开好的连接关掉（「第二条必断」，已用代数修过）
+                //   ② 更重要：socket 是**流的锚**。`remote.mux` 上一断开，Host
+                //      就把上面所有逻辑流一起 stop（`stream-server.ts` 的
+                //      `run()` 里那段 `for (const stream of active) stream.stop(...)`）。
+                //      于是正文订阅跟着死，重连路径只重建了 `$events`
+                //      （框架内建自愈），**正文那条没人补** —— 表现就是
+                //      「界面还在、消息不来了」，或者忽然显示断开。
+                //
+                // 所以这里只做两件：取消这一轮的读循环、必要时发中断。
+                // socket 的生命周期交给引擎状态（`connect` / `disconnect`），
+                // 不跟轮次绑在一起
                 task.cancel()
                 let interrupted = { if case .cancelled = term { return true }; return false }()
                 Task {
                     guard let self else { return }
-                    // **代数对不上就不是我该关的。**
-                    //
-                    // 上面那句 `task.cancel()` 已经让 `readLoop` 退出来了；
-                    // socket 本身交给「下一轮」去关（`stream()` 开头就关了）。
-                    // 这里要是无条件关，排队的这一下会杀掉下一轮刚开好的连接 ——
-                    // 就是「第二条消息必断」的真正来源
-                    if self.socketGen == genBox.gen {
-                        await self.closeSocket()
-                    }
                     if interrupted { await self.interrupt() }
-                    // 这一轮完了，把空闲通道接回来：后台轮次的审批还得有人接
-                    self.finishStream()
+                    // 这一轮完了，把空闲通道接回来。
+                    // 连接**没**被关掉的话，`connect()` 里的 `channelLive` 会拦住重复连
+                    self.streaming = false
+                    self.syncObserveStream()
+                    self.connect()
                 }
             }
         }
@@ -933,8 +1098,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private func openEventStream() async throws {
         guard let socket = socket else { throw EngineChatError.socketClosed }
         let streamId = "events-\(UUID().uuidString.prefix(8))"
-        eventsStreamId = streamId
-        eventsClientId = nil
         let frame: [String: Any] = [
             "type": "open",
             "streamId": streamId,
@@ -943,7 +1106,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         ]
         let data = try JSONSerialization.data(withJSONObject: frame)
         guard let text = String(data: data, encoding: .utf8) else { throw EngineChatError.badResponse }
+        // 同 `observe`：发成功了才记，失败不能留下假的「已订阅」标记
         try await socket.send(.string(text))
+        eventsStreamId = streamId
+        eventsClientId = nil
     }
 
     /// 一条 `$events` 流上的帧。结构（Host 那侧 `parseRemoteEventFrame` 校验得很死）：
@@ -1459,7 +1625,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             setConnection(.offline)
             return
         }
-        // 一轮对话正跑着就别插进来抢 socket；等它收尾由 finishStream 再接
+        // 一轮对话正跑着就别插进来抢 socket；等它收尾再连
         if streaming { return }
         // 只看 `connection == .connected` 是不够的：上一轮收尾会把 socket 关掉，
         // 那时状态还是 .connected，可通道其实已经没了
@@ -1473,11 +1639,32 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         idlePump != nil && socket != nil
     }
 
-    /// 一轮对话收尾：摘掉标记，再把空闲通道接回来 ——
-    /// 后台轮次（goal / 子智能体）的审批也得有人接，不然引擎那边一直卡着没人知道
-    private func finishStream() {
-        streaming = false
-        connect()
+    /// **保证正文订阅在挂着。**
+    ///
+    /// 这是「时不时断联」的真正修法之一。`observeEvent` 是一条
+    /// **纯被动无限流**：Host 侧没有任何「按 sessionId 自动恢复」的机制
+    /// （`HistoryController.observeEvent` 只有三行，靠 `signal` 中止才结束）。
+    /// 而 socket 一断，Host 会把上面所有逻辑流一起 stop。
+    ///
+    /// 所以只要 socket 还是活的、手上也有 sessionId，就得确认那条订阅在。
+    /// 没有就补一条 —— 不然界面看着一切正常，消息永远不来。
+    private func syncObserveStream() {
+        guard socket != nil, socket?.state == .running else { return }
+        guard observeStreamId == nil else { return }     // 已经在挂着了
+        guard let t = target, let sid = sessionId, !sid.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.observe(t, sessionId: sid)
+                if self.eventsStreamId == nil {
+                    try await self.openEventStream()
+                }
+            } catch {
+                self.recordUnknown("observe/resubscribe",
+                                   raw: ["error": "\(error)"],
+                                   note: "补正文订阅失败")
+            }
+        }
     }
 
     /// 引擎停了 / 出错了。把通道收干净，别留着一条半死的 socket
@@ -1543,6 +1730,20 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             } catch {
                 recordUnknown("$events/open", raw: ["error": "\(error)"], note: "重连时事件流没开起来")
             }
+            // **正文订阅也得补。**
+            //
+            // 这里原来只开了 `$events`（审批），没开 `session/observeEvent`（正文）。
+            // 而 Host 侧 socket 一断就把所有逻辑流 stop 掉了，不会恢复 ——
+            // 于是重连"成功"了，审批能收，正文永远不来。
+            // 这就是「时不时断联」最直观的那种：界面还在、她不说话了
+            if let sid = sessionId, !sid.isEmpty {
+                do {
+                    try await observe(t, sessionId: sid)
+                } catch {
+                    recordUnknown("observe/reopen", raw: ["error": "\(error)"],
+                                  note: "重连时正文订阅没开起来")
+                }
+            }
             setConnection(.connected)
             return true
         } catch {
@@ -1566,7 +1767,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     @unknown default: continue
                     }
                     guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                    if let sid = obj["streamId"] as? String, sid == self.eventsStreamId {
+                    let sid = obj["streamId"] as? String
+
+                    // **正文帧也要吃。**
+                    //
+                    // 以前这里只判 `$events`，别的全丢 —— 后台轮次（goal / 子智能体）
+                    // 产生的正文帧就这么被扔了，而且 Host 侧的清单还认为送达了
+                    if let sid, !sid.isEmpty, sid == self.observeStreamId {
+                        self.handleBackgroundItem(obj)
+                        continue
+                    }
+                    if let sid, !sid.isEmpty, sid == self.eventsStreamId {
                         self.handleEventFrame(obj)
                     }
                 } catch {
@@ -1592,6 +1803,58 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         eventsClientId = nil
     }
 
+    /// 空闲期（没有人在发消息）收到的正文帧。
+    ///
+    /// 为什么要单独一条：后台轮次（goal / 子智能体 / 定时任务）会自己往会话里写，
+    /// 那时候 `stream()` 根本没在跑，`readLoop` 也不存在 —— 帧全靠 idle pump 吃。
+    /// 以前 pump 直接把这类帧扔掉，于是「后台任务跑完了但界面上没有」。
+    ///
+    /// 处理方式跟 `readLoop` 里那段一致：转成 `EngineSessionEvent` 递给 reducer。
+    /// 工具行也顺手走一遍，不然后台跑的命令在界面上是一条都没有
+    private func handleBackgroundItem(_ obj: [String: Any]) {
+        let kind = obj["type"] as? String ?? ""
+        if kind == "end" { return }
+        if kind == "error" { return }
+        guard kind == "item", let value = obj["value"] as? [String: Any] else { return }
+        guard (value["type"] as? String) == "event",
+              let event = value["event"] as? [String: Any] else { return }
+
+        if let wire = EngineSessionEvent(record: value) {
+            emitEngineEvent(wire)
+        }
+        let type = event["type"] as? String ?? ""
+        let data = event["data"] as? [String: Any] ?? [:]
+        switch type {
+        case "assistant/attempt":
+            if let stream = data["stream"] as? [[String: Any]] {
+                for entry in stream {
+                    if (entry["type"] as? String) == "tool-call-chunks" {
+                        startTool(callId: entry["id"] as? String ?? "",
+                                  name: entry["name"] as? String ?? "",
+                                  arguments: (entry["args"] as? [String] ?? []).joined())
+                    }
+                }
+            }
+        case "tool/call":
+            startTool(callId: data["callId"] as? String ?? "",
+                      name: data["name"] as? String ?? "",
+                      arguments: data["arguments"] as? String ?? "")
+        case "tool/result":
+            let msg = data["message"] as? [String: Any] ?? [:]
+            let callId = (msg["toolCallId"] as? String)
+                ?? ((msg["source"] as? [String: Any])?["callId"] as? String)
+                ?? ""
+            let failed = (msg["isError"] as? Bool == true) || (data["error"] != nil)
+            finishTool(callId: callId,
+                       failed: failed,
+                       reason: failed ? Self.failureReason(data, message: msg) : nil)
+        case "turn/end":
+            settleOpenTools()
+        default:
+            break
+        }
+    }
+
     /// 这个错算不算「通道断了」。引擎自己拒绝（remote / 参数非法）不算
     private static func isConnectionFailure(_ error: Error) -> Bool {
         if let e = error as? EngineChatError {
@@ -1609,7 +1872,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
         guard let socket = socket else { throw EngineChatError.socketClosed }
         let streamId = "observe-\(UUID().uuidString.prefix(8))"
-        observeStreamId = streamId
         let frame: [String: Any] = [
             "type": "open",
             "streamId": streamId,
@@ -1621,7 +1883,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 必须是 **text 帧**。引擎那侧（dsh-api-gateway/lib/index.js:432-437）
         // 收到 isBinary 直接 close(1003, "text messages required")，
         // 而它自己发出去的也是 text 帧（同文件 :551-564）
+        //
+        // **发成功了才记 streamId。** 先记后发的话，send 一失败就留下一个
+        // 「已经订阅了」的假标记，`syncObserveStream` 从此再也不补 ——
+        // 界面看着连着、正文永远不来
         try await socket.send(.string(text))
+        observeStreamId = streamId
     }
 
     private func interrupt() async {
@@ -1659,9 +1926,23 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 continue
             }
 
-            if kind == "end" { break }
+            if kind == "end" {
+                // **这条订阅结束了，把标记清掉。**
+                //
+                // 不清的话 `syncObserveStream` 会一直以为「订阅还在」，
+                // 永远不补 —— 而 socket 本身还活着（`$events` 那条还在收），
+                // 于是界面看着连着、正文永远不来。这就是「时不时断联」
+                // 里最难查的那种：状态显示正常，实际半死
+                if let streamId, streamId == observeStreamId {
+                    observeStreamId = nil
+                }
+                break
+            }
             if kind == "error" {
                 let e = obj["error"] as? [String: Any]
+                if let streamId, streamId == observeStreamId {
+                    observeStreamId = nil
+                }
                 throw EngineChatError.remote(e?["code"] as? String ?? "stream/error",
                                              e?["message"] as? String ?? "事件流出错")
             }

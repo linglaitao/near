@@ -1,0 +1,85 @@
+// 断流回归自检：把「时不时断联」的每一条成因都钉成断言。
+//
+// 这一整轮查下来的成因（都有源码证据）：
+//
+//   ① HTTP 空闲连接：引擎是 Node 的 http.createServer，keepAliveTimeout 默认
+//      5000ms（响应头 `Keep-Alive: timeout=5`），而 URLSession 池子留 5 分钟。
+//      实测空闲 5.5s 能复用、6.5s 起一律 WinError 10053。
+//      → rpc 必须能识别「连接级失败」并换新连接重发
+//
+//   ② 正文订阅（session/observeEvent）是纯被动无限流：
+//      Host 侧 `HistoryController.observeEvent` 只有三行，靠 signal 中止才结束，
+//      **没有任何「按 sessionId 自动恢复订阅」的机制**。
+//      socket 一断，Host 把上面所有逻辑流一起 stop（stream-server.ts 的 run()）
+//      → 重连时必须重新 open，否则界面还在、消息永远不来
+//
+//   ③ `$events` 天生自愈（挂在 connection generation source 上），
+//      裸 observeEvent 不自愈 —— 两者待遇不同，不能只补一个
+//
+//   ④ socket 是**流的锚**，不该跟轮次绑：轮末关 socket 等于把所有流一起处死
+//
+// 用法：node tools/stream-check.mjs
+import { readFileSync } from 'node:fs';
+
+const svc = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
+
+let ok = true;
+function check(name, cond) {
+  console.log((cond ? 'PASS ' : 'FAIL ') + name);
+  if (!cond) ok = false;
+}
+
+function seg(from, to) {
+  const a = svc.indexOf(from);
+  if (a < 0) return '';
+  const b = to ? svc.indexOf(to, a) : svc.length;
+  return svc.slice(a, b < 0 ? svc.length : b);
+}
+
+console.log('— ① HTTP 空闲连接（keep-alive 只有 5 秒）—');
+check('存在 postWithRetry', svc.includes('private func postWithRetry'));
+check('能识别连接级失败', svc.includes('private static func isCarrierFailure'));
+const carrier = seg('private static func isCarrierFailure');
+check('认 NetworkConnectionLost', carrier.includes('NSURLErrorNetworkConnectionLost'));
+check('认 CannotConnectToHost', carrier.includes('NSURLErrorCannotConnectToHost'));
+check('认 TimedOut', carrier.includes('NSURLErrorTimedOut'));
+const retry = seg('private func postWithRetry', 'private func retryOnce');
+check('rpc 走 postWithRetry（不是裸 session.data）', svc.includes('postWithRetry(req, endpoint: endpoint)'));
+check('200 但空 body 也当连接级失败', retry.includes('rpc/emptyBody'));
+
+console.log('\n— ② 正文订阅断了要能补 —');
+check('有 syncObserveStream', svc.includes('private func syncObserveStream'));
+const sync = seg('private func syncObserveStream', 'func disconnect');
+check('syncObserveStream 会补 observeEvent', sync.includes('self.observe(t, sessionId: sid)'));
+check('syncObserveStream 会补 $events', sync.includes('openEventStream'));
+const reconn = seg('private func reconnectOnce', 'private func startIdlePump');
+check('reconnectOnce 会补正文订阅（以前只补 $events）',
+      reconn.includes('try await observe(t, sessionId: sid)'));
+check('reconnectOnce 两个都补', reconn.includes('openEventStream') && reconn.includes('observe('));
+
+console.log('\n— ③ 订阅结束要清标记，否则永远不补 —');
+const loop = seg('private func readLoop', 'private func handle(event');
+check('readLoop 收到 end 清 observeStreamId', loop.includes('observeStreamId = nil'));
+check('readLoop 收到 error 也清', /observeStreamId = nil[\s\S]{0,600}throw EngineChatError\.remote/.test(loop));
+check('observe 先发后记 streamId（失败不留假标记）',
+      /try await socket\.send[\s\S]{0,80}observeStreamId = streamId/.test(svc));
+check('openEventStream 同样先发后记',
+      /try await socket\.send[\s\S]{0,80}eventsStreamId = streamId/.test(svc));
+
+console.log('\n— ④ socket 不该跟轮次绑 —');
+const term = seg('continuation.onTermination', 'private func openSocket');
+check('收尾不关 socket', term.length > 0 && !term.includes('closeSocket'));
+check('收尾释放 streaming 标记', term.includes('self.streaming = false'));
+const openBlock = seg('// 接管 socket：重连泵可能正占着它', 'try await observe(t, sessionId: sid)');
+check('stream() 不再无条件关 socket', !openBlock.includes('await closeSocket()'));
+check('stream() 只在没连接时才新开', openBlock.includes('if socket == nil || socket?.state != .running'));
+check('stream() 不会重复订阅（已在就不再开）', openBlock.includes('if observeStreamId == nil'));
+
+console.log('\n— ⑤ 空闲泵也要吃正文帧 —');
+const pump = seg('private func startIdlePump', 'private func stopIdlePump');
+check('pump 处理 observeStreamId 的帧', pump.includes('observeStreamId'));
+check('pump 处理 $events 的帧', pump.includes('eventsStreamId'));
+check('有 handleBackgroundItem', svc.includes('private func handleBackgroundItem'));
+
+console.log(ok ? '\n全部通过' : '\n有失败项');
+process.exit(ok ? 0 : 1);

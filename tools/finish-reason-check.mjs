@@ -62,7 +62,15 @@ check('reducer 不调 failureFrom', !reducer.includes('failureFrom'));
 // ---- ⑤ 别的老结论还在 ----
 check('AppStore 不再二次拼 code', !store.includes('msg += "（\\(code)）"'));
 check('存在 socketGen', svc.includes('private var socketGen = 0'));
-check('onTermination 按代数判断', svc.includes('if self.socketGen == genBox.gen'));
+// **这一条从「收尾只关自己那条」改成了「收尾根本不关 socket」。**
+// 理由：socket 是流的锚，一断 Host 就把上面所有逻辑流 stop 掉，
+// 正文订阅跟着死。所以判据反过来 —— 收尾那段里不许出现 closeSocket
+const termBlock = svc.slice(svc.indexOf('continuation.onTermination'),
+                            svc.indexOf('private func openSocket'));
+check('收尾不关 socket（socket 生命周期归引擎状态，不跟轮次绑）',
+      termBlock.length > 0 && !termBlock.includes('closeSocket'));
+check('收尾会补正文订阅',
+      termBlock.length > 0 && termBlock.includes('syncObserveStream'));
 check('有 ComposerBottomKey 探针', chat.includes('ComposerBottomKey.self'));
 check('垫片用「还原后再算」防自激', chat.includes('composerBottomOnScreen + kbPad'));
 

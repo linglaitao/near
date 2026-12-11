@@ -18,6 +18,7 @@ const CHECKS = [
   ['调了但没定义', 'tools/swift-undef.mjs', null],
   ['跨 actor 读', 'tools/swift-actor.mjs', null],
   ['界面与摸头契约', 'tools/ui-check.mjs', null],
+  ['断流回归', 'tools/stream-check.mjs', null],
   ['错误原因字段名', 'tools/finish-reason-check.mjs', null]
 ];
 
