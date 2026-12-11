@@ -9,13 +9,15 @@
 
 | 项 | 值 |
 |---|---|
-| **已打包** | `4afb6d2` · 09:12 · 93.75 MB · SHA256 `CF6B73631B43EB1A69AC08B13E8B9DA5D3C1B5BF329EF737597AB5B980AE2D98` |
-| 那个包里有什么 | 第二条消息必断（socket 复用抢帧）、思考标题带原话、空气泡占位、键盘挡滚动 |
-| **未打包** | `0e24d6a` 地图缓存、`907e113` 灰虚线+全屏字幕+提示词注入、`56b1fbf` 思考块重做 |
+| **已打包** | `36851e3` · 07:44 · 93.85 MB · SHA256 `65AC20E48D44D4915694C72267AA0501833173D6C517093C39505A067050A5BD` |
+| 那个包里有什么 | 第二条必断（socket 代数）、错误原因字段名、重连误报断开、摸头抖+黑脸、五档状态联动、模式改成 agent preset、思考照 dsh 摆法、调试台进包、工具行单条直出、第三方键盘、崩溃三处 |
+| **未打包** | 无。清单 `dc876c4` 只是文档 |
 | ipa 路径 | `near-repo/Near-unsigned.ipa`（未签名，主人自己 zsign） |
-| 主人手上装的 | **不确定**。让他看「设置 → 引擎 → 构建」那行，对 `67bed6e`/`4b8053a`/`4afb6d2` 才能定 |
+| 主人手上装的 | 让他看「设置 → 引擎 → 构建」那行，对 `36851e3` 就说明是最新的 |
 
 **主人明确说过：不许擅自打包。** 改完停在「等你说」的状态。问一句「要不要打」也算多嘴，他会烦。
+
+**推之前先跑 `node tools/preflight.mjs`。** 这一夜因为没跑，连挂四趟，每趟二十分钟白等。
 
 ---
 
@@ -225,22 +227,76 @@ token   C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.cod
 
 | 文件 | 干什么 |
 |---|---|
-| `cdp-shot.mjs` | headless Edge + CDP：截图 + 抓控制台错误 + 执行 JS。参数 `<url> <out.png> [等ms] [PRE_JS] [宽] [高]` |
-| `swift-balance.mjs` | Swift 括号平衡检查（跳过字符串/注释/三引号）。**不是编译器**，但能挡手滑 |
+| **`preflight.mjs`** | **推之前跑这个。** 七项静态检查一起过，绿了才推 |
+| `swift-balance.mjs` | Swift 括号平衡（跳过字符串/注释/三引号）。**不是编译器**，但能挡手滑 |
+| `swift-oneline.mjs` | 扫「两句话挤一行」（edit 换行没对齐留下的） |
+| `swift-types.mjs` | 扫 `CGRect`/`CGSize` 混用 |
+| `swift-undef.mjs` | 扫 `Self.xxx(` 调了但全项目没定义 |
+| `swift-actor.mjs` | 扫跨 actor 读 `@MainActor` 属性（带 await 的放过） |
+| `ui-check.mjs` | 摸头/工具行/preset 的契约检查 |
+| `finish-reason-check.mjs` | 两个 reason 类型的字段名核对（拿真是 fixture 比） |
+| `cdp-shot.mjs` | headless Edge + CDP：截图 + 抓控制台错误 + 执行 JS。`<url> <out.png> [等ms] [PRE_JS] [宽] [高]` |
+| `lab-probe.mjs` | CDP 喂 `@@EV` 给调试台、截图、收控制台报错 |
+| `live2d-states.mjs` | 逐档切状态读参数（证明每档真的不同） |
+| `live2d-pat.mjs` | CDP 合成五种手势，断言摸头/点击/拖拽各触发几次 |
+| `live2d-gif.mjs` | 逐帧录状态动画，配 `animation-capture` 的 make_gif.py 出 GIF |
 | `build-vizlab.mjs` | 读 `map.html` → 注入协议层 → 生成 `web/viz-lab.html`（调试台） |
 | `real-bridge.mjs` | 把 `dsh headless --json` 的流转成 SSE，给调试台真连 |
 | `fake-engine.mjs` | 假引擎，验证半行切分 |
 | `web/serve.mjs` | 静态服务：`node web/serve.mjs 8896 --root <dir>` |
+| `syntax-check.mjs` | 页面里 `<script>` 块语法检查 |
+| `replace-range.mjs` | 按行号区间替换（大段改写用，避开 PowerShell 毁 UTF-8） |
+
+**本地验证服务**：`node web/serve.mjs 8897 --root ios/Resources/web` 起 Live2D 调试台；
+`8899 --root web` 起攻击可视化调试台。
 
 ---
 
 ## 六、待办（按咬人程度）
 
-1. **闪退**（点「新会话」直接崩）—— 最可疑的是 `dictionaryRepresentation()`，已改（`3a1d3a0`），**未验证**。还崩就要崩溃日志：设置 → 隐私与安全性 → 分析与改进 → 分析数据 → 翻到 **N** 找 `Near-*.ips`；侧载的可能不记，用 3uTools 导。
-2. **插件本地添加** —— 卡在 profile 目录名（见第四节）
-3. **打包验证上面 11 个提交**
-4. 已知问题里 C4（思考）**根因已找到并修了**，等真机确认
-5. 技能第 12 条（动作残留回收）—— 做了但默认关，见 `更新清单.md`
+> 更新于 `36851e3` 打包之后（2026-12-11 07:44）。
+
+### 主人已经报的、这一版改了的（等他真机确认）
+
+1. **第二条消息必断** —— socket 收尾异步排队，会关掉下一轮刚开的连接。加代数认号（`6d2d95f`）
+2. **错误原因被吞** —— `turn/end` 用 `reason.error`、`chunk.finish` 用 `reason.failure`，两个类型混了。拆开各读各的
+3. **模型重连就显示断开** —— `finish` 里 `kind=error` 是「引擎要重试」，被当成「这轮完了」抛错。改成只记一笔，界在 `turn/end`（`c019f70`）
+4. **摸头抖 + 摸一会儿黑脸** —— 「摸」写成了反复触发「点」。改成持续状态（`70df144`）
+5. **工具行只有一条还折叠** —— 单条直接铺开（`7bec2c7`）
+6. **第三方键盘挡住输入框** —— 量输入条底边与键盘顶边差多少补多少
+7. **聊天页角色会消失** —— mask 每次重建 + 键盘一起来就无条件藏。改成复用同一 layer；只在她真被键盘压住时才藏
+8. **新会话的「模式」** —— 之前读的是权限档（三档），改成引擎 agent preset（`agentPresets/list`）
+
+### 还没验的
+
+1. **启动自检**要全绿。上一轮红的是「失败原因应带引擎原话」，就是第 2 条那个字段名
+2. **五档状态联动**（thinking / tool / writing / success / fail）—— 浏览器里逐档读数过了，
+   每档 `ParamAngleX` 差 9~21 度，但真机没看过
+3. **调试台**（地图页锤子按钮）—— 接引擎事件了，真机上看事件日志会不会刷出来
+
+### 还没做的
+
+1. **插件本地添加** —— 卡在 profile 目录名（第四节）
+2. **iCTRL** —— 客户端写好了（`NearICTRL.swift`），但**没有配对 UI**，
+   四个 `phone_*` 能力全返回「这台设备还没配对过」；`:8200` 那个服务也没起
+3. 22 个原生工具（先做 4 个：`notify` / `clipboard` / `speak` / `vision`）
+4. 插件管理页、Share Extension、通知、Live Activity + Widget、Siri/快捷指令
+5. 工作台（文件 / 浏览器 / 变更 / 上下文）、模型切换、余额、上下文用量 + 压缩、审批弹层、会话搜索
+
+---
+
+## 六·五、这一夜踩的最狠的几个坑（按"下次还会犯"排序）
+
+1. **`edit` 换行没对齐会把两行粘起来** —— 已栽两次（`pureNotice(...) }`、`isReady = true if let`）。
+   `tools/swift-oneline.mjs` 专治这个
+2. **跨 actor 读 `@MainActor` 属性** —— `EnginePresets` 整个类是主线程隔离的，
+   `AppStore` 的普通方法读它的 `$presets` 编不过。`tools/swift-actor.mjs` 专治
+3. **`CGRect` 塞进 `size:` 位置** —— `web.bounds` 本来就是 CGRect。
+   `tools/swift-types.mjs` 专治
+4. **别自信判字段名** —— 同一个引擎里 `FinishReasonMap` 用 `failure`、
+   `TurnEndReasonMap` 用 `error`。**去源码里读声明，别凭印象**
+5. **推之前跑 `node tools/preflight.mjs`** —— 七项一起过，绿了再推。
+   这一夜因为没跑，白费了四趟构建（每趟二十分钟）
 
 ---
 
