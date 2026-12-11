@@ -736,7 +736,8 @@ struct ChatView: View {
 
     /// 一轮的工作内容（思考 + 工具 + 中间正文），折成一行展示
     private struct WorkTurn: Identifiable {
-        /// 取这一轮**第一条**的 id：轮内追加不影响身份，展开状态不会被重启
+        /// 这一轮的稳定键。取这一轮**触发它的那条用户消息** id ——
+        /// 轮内追加不影响身份，展开状态不会每帧被重置
         let id: UUID
         /// 这一轮里她的最终回答（最后一条非空的 her 消息）
         let answer: ChatMessage?
@@ -744,19 +745,28 @@ struct ChatView: View {
         let steps: [WorkStep]
         /// 这一轮是不是还在跑
         let running: Bool
-        /// 从开始到最后一条事件，引擎口径的秒数
-        let seconds: Int
+        /// 从开始到最后一条事件，引擎口径的秒数。
+        /// **只有"正在跑"或"最后一轮"才有值** —— 历史轮拿不到自己的耗,
+        /// 给 nil 就不写用时，别拿本轮的秒表冒充（审计第 7 条）
+        let seconds: Int?
     }
 
-    /// 一轮里的一步：要么是思考，要么是一条工具调用
+    /// 一轮里的一步：思考、工具调用、或者中间的过渡正文。
+    ///
+    /// **id 必须唯一。** 以前 `.thought` 直接用消息 id 当 id，
+    /// 而一条她的消息可能同时有 thinking 和 text —— 那会连抛两个
+    /// 同一个 id 的 step，`ForEach` 拿到重复 id 会复用错视图、展开状态乱跳
+    /// （审计第 5 条）。现在三种分支各自带后缀
     private enum WorkStep: Identifiable {
         case thought(UUID, String)
+        case text(UUID, String)
         case tool(ToolLine)
 
-        var id: UUID {
+        var id: String {
             switch self {
-            case .thought(let id, _): return id
-            case .tool(let t): return t.id
+            case .thought(let id, _): return id.uuidString + "-t"
+            case .text(let id, _): return id.uuidString + "-x"
+            case .tool(let t): return t.id.uuidString
             }
         }
     }
@@ -852,14 +862,24 @@ struct ChatView: View {
             }
             flushTools()
 
-            let firstID = steps.first?.id ?? seg.first?.id ?? UUID()
-            // 这一轮在跑：它是最后一轮、而且引擎说还在跑
-            let isLast = seg.last?.id == store.items.last?.id
-            out.append(.turn(WorkTurn(id: firstID,
+            // **轮的键取「触发这一轮的那条用户消息」** —— 段里一定有它（上面刚 guard 过），
+            // 所以不会再退化到 `UUID()`：那个每帧都新生成，展开状态会每帧归零（审计第 8 条）
+            var meID = seg.first?.id ?? UUID()
+            for item in seg {
+                if case .msg(let m) = item, m.role == .me { meID = m.id; break }
+            }
+            // 这一轮在跑：引擎说 busy，而且**这一段就是最后一段**。
+            // 用「段尾是不是 items 的最后一条」判，比拿 UUID 去比稳
+            let isLastSeg = seg.last?.id == store.items.last?.id
+            let running = store.busy && isLastSeg
+            out.append(.turn(WorkTurn(id: meID,
                                       answer: answer,
                                       steps: steps,
-                                      running: store.busy && isLast,
-                                      seconds: store.elapsed)))
+                                      running: running,
+                                      // **只有跑着的/最后一轮才给用时**：
+                                      // 历史轮拿不到自己的耗时，给 nil 就不显示，
+                                      // 别拿本轮的秒表冒充（审计第 7 条）
+                                      seconds: running || isLastSeg ? store.elapsed : nil)))
         }
         return out
     }
@@ -1632,13 +1652,14 @@ struct ChatView: View {
             Button {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    // 点一下就是翻转。不记第二套状态 —— 一个集合就够
-                    withAnimation(.snappy) {
-                        if open {
-                            openToolGroups.remove(g.id)
-                        } else {
-                            openToolGroups.insert(g.id)
-                        }
+                    // 点一下就是翻转。**读实时的值，不用闭包捕获的 `open`** ——
+                    // 捕获的是这一帧的快照，连点两下时第二下还按旧值判断，
+                    // 表现就是"点两下才收得起来"
+                    if openToolGroups.contains(g.id) {
+                        openToolGroups.remove(g.id)
+                    } else {
+                        openToolGroups.insert(g.id)
+                    }
                     }
                 }
             } label: {
