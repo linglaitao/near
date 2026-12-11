@@ -147,11 +147,6 @@ enum SettingsData {
     /// 这三样都是**本地偏好**（换个手机还该在），所以走 `AppStore.picks`，
     /// 不进引擎 —— 引擎那边没有对应设置项
     static let transcriptPage = SettingPage(title: "工作步骤", groups: [
-        SettingGroup(title: "思考过程", rows: [
-            SettingRow(label: "自动折叠",
-                       kind: .toggle(key: "think.autoCollapse", on: true),
-                       desc: "思考时展开，一开始写正文就收起。关掉就永远展开")
-        ]),
         SettingGroup(title: "工作步骤展示", rows: [
             SettingRow(label: "详细程度",
                        kind: .radio(key: "transcript.level",

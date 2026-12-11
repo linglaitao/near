@@ -140,6 +140,29 @@ struct ChatView: View {
         // 攻击可视化那页的输入条之所以完美，就是因为它底部什么都没忽略、什么都没算
         pageContent
             .ignoresSafeArea(.container, edges: .top)
+            // **面板压在最外层，不能被输入条盖住。**
+            //
+            // 以前 `plusSheet` / `modePanel` / `workspacePicker` 挂在 `pageContent`
+            // 的 ZStack 里，而输入条在 `.safeAreaInset(edge: .bottom)` ——
+            // SwiftUI 的 safeAreaInset **是叠在页面内容之上的**，所以面板
+            // 虽然 zIndex 20，输入条还是画在它上面：加号弹窗被输入框挡住了。
+            //
+            // 挪到 body 这一层，整棵页面树之后，才真正在最上层。
+            // `ignoresSafeArea` 让它铺满全屏，遮罩才能压住输入条
+            .overlay {
+                ZStack {
+                    if showPlus {
+                        plusSheet
+                    }
+                    if showModePanel {
+                        modePanel
+                    }
+                    if showWorkspacePicker {
+                        workspacePicker
+                    }
+                }
+                .ignoresSafeArea()
+            }
             // 跟手走这一条：simultaneousGesture 是「和别人的手势一起识别」，
             // 不会把滚动抢走（.gesture 才会抢，以前踩的就是那个坑）。
             // GazeTracker 那套挂在 window 上的 pan 留着当后备，
@@ -461,18 +484,8 @@ struct ChatView: View {
             questionLayer
                 .zIndex(31)
 
-            Group {
-                if showPlus {
-                    plusSheet
-                }
-                if showModePanel {
-                    modePanel
-                }
-                if showWorkspacePicker {
-                    workspacePicker
-                }
-            }
-            .zIndex(20)
+            // 面板（加号 / 模式 / 工作区）已经挪到 body 那一层的 overlay 里了 ——
+            // 挂在这儿会被 `.safeAreaInset` 里的输入条盖住
         }
         // 输入条交给系统的安全区。高度、键盘避让、滚动区让位，全由 SwiftUI 算，
         // 不再靠 `composerGap` 那个手量出来的数字去凑

@@ -1791,71 +1791,32 @@ final class AppStore: ObservableObject {
     /// 一轮里的工具、思考要一起折
     @Published var collapsedRounds: Set<String> = []
 
-    /// **用户在哪些消息上手动碰过折叠开关。**
+    /// **用户在哪些消息上手动点开过。**
     ///
-    /// 需求第 3 条：手动点开（或点收）过的那条，**不再自动折叠**。
-    /// 键是 `ChatMessage.id`，按条记而不是按轮 —— 一轮里他只想留住某一小段
-    /// 思考的情况是真实的
+    /// 只有点过的才展开，其余**全部折叠** —— 不管是在流式输出、刚跑完、
+    /// 还是历史记录。
     @Published var userTouchedThinking: Set<UUID> = []
 
-    /// 全局开关：思考流式输出时展开、一结束就自动折叠。
-    /// 关掉 = 永远展开（需求第 2 条）。值走本地偏好，不进引擎
-    var autoCollapseThought: Bool {
-        toggles["think.autoCollapse"] ?? true
-    }
-
-    /// 一条思考该不该现在展开。**这是唯一的判据，UI 只读它。**
+    /// 一条思考该不该展开。**就一条规则：我点开过的那条展开，其余全折。**
     ///
-    /// 四条规则按优先级：
-    ///   ① 用户碰过这条 → 听用户的（`userTouchedThinking`）
-    ///   ② 全局开关关了 → 永远展开
-    ///   ③ 这条还在流式思考（它就是最后一条、而且当前阶段是 thinking）→ 展开
-    ///   ④ 其余 → 折起来
+    /// 主人连着几轮说的都是「思考过程全部折叠」—— 不是"流式时展开、跑完再折"
+    /// 那一套。所以自动判断整个去掉了：没有阶段、没有时机、没有全局开关。
+    /// 默认就是一条一条折成「思考 · 摘要」，想看哪条点哪条。
     ///
-    /// **历史记录天然是折的**：加载回来的消息不是最后一条、阶段也不是 thinking，
-    /// 一进来就命中 ④，没有"先展开再收起"那一下（需求第 4 条）
+    /// 历史记录天然也是折的：`userTouchedThinking` 是空的，全命中 false，
+    /// 一挂载就折，没有"先展开再收起"
     func thinkingIsOpen(_ m: ChatMessage) -> Bool {
-        if userTouchedThinking.contains(m.id) { return manualThinkingOpen.contains(m.id) }
-        guard autoCollapseThought else { return true }
-        return isStreamingThought(m)
+        userTouchedThinking.contains(m.id)
     }
 
-    /// 用户手动点过的那几条，现在是开着还是关着。
-    /// 跟 `userTouchedThinking` 配对使用
-    @Published var manualThinkingOpen: Set<UUID> = []
-
-    /// 这条消息是不是"此刻正在流式思考"。
-    ///
-    /// 判据：它是最后一条她说的、当前阶段是 `thinking`、而且这一轮在跑。
-    /// 三个都成立才是 —— 少一个都会让历史里的旧消息误判成"还在想"
-    private func isStreamingThought(_ m: ChatMessage) -> Bool {
-        guard m.role == .her, !m.thinking.isEmpty else { return false }
-        guard runState.isRunning, characterPhase == "thinking" else { return false }
-        guard let last = items.last, case .msg(let tail) = last else { return false }
-        return tail.id == m.id
-    }
-
-    /// 点一下某条思考的折叠开关。
-    ///
-    /// 点完记进 `userTouchedThinking` —— 这条从此不再自动折叠（需求第 3 条）。
-    /// 当前是开着的就关掉，反之打开
+    /// 点一下某条思考：展开 ↔ 折叠。点了记下来，重新渲染也保持
     func toggleThinking(_ id: UUID) {
         Haptics.tap()
-        let wasOpen = thinkingIsOpen(id)
-        userTouchedThinking.insert(id)
-        if wasOpen {
-            manualThinkingOpen.remove(id)
+        if userTouchedThinking.contains(id) {
+            userTouchedThinking.remove(id)
         } else {
-            manualThinkingOpen.insert(id)
+            userTouchedThinking.insert(id)
         }
-    }
-
-    /// 按 id 查这条思考该不该展开（`toggleThinking` 用）
-    private func thinkingIsOpen(_ id: UUID) -> Bool {
-        for item in items {
-            if case .msg(let m) = item, m.id == id { return thinkingIsOpen(m) }
-        }
-        return false
     }
 
     /// 这一轮叫什么。用最后一条消息的 id 顶 ——
