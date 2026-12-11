@@ -116,10 +116,21 @@ check('兜底里的握手不强制（别换掉 socket 正用的 cookie）',
       !/waitForOutput[\s\S]{0,2000}handshake\(t, force: true\)/.test(svc));
 
 const storeSrc = readFileSync('ios/Near/AppStore.swift', 'utf8');
-check('send() 里起了兜底轮询', storeSrc.includes('svc.startPollBackup(sessionId: sidNow'));
+check('send() 里起了兜底轮询', storeSrc.includes('startPollBackupIfReady()'));
+check('空 sessionId 不发给 session/wait（引擎会报 empty path segment）',
+      svc.includes('guard !sid.isEmpty else { return (0, false) }'));
+check('sessionId 落定后由 onSessionReady 起兜底',
+      svc.includes('var onSessionReady') &&
+      storeSrc.includes('svc.onSessionReady = {'));
+check('busy 卡死时会自动松开', storeSrc.includes('if busy, !runState.isRunning, !runState.blocksInput'));
+check('秒表没起点时必须起一个（elapsed 恒 0 的坑）',
+      /tickElapsed[\s\S]{0,1800}if tickStart == nil \{/.test(storeSrc));
 check('游标跟着 reducer 走', storeSrc.includes('seqCursor.store(reducer.maxSeq)'));
-check('收尾 / 取消 / 换会话都会停兜底',
-      (storeSrc.match(/stopPollBackup\(\)/g) || []).length >= 3);
+// 只数真实调用，注释里出现的不算（以前这条被注释混过去过）
+const pollStops = (storeSrc.match(/^\s*EngineChatService\.shared\.stopPollBackup\(\)/gm) || []).length;
+check('取消 / 换会话会停兜底（收尾不停，交给它自己认）', pollStops >= 2);
+check('finishRound 不再提前停兜底（第二条没反应就是这么来的）',
+      !/private func finishRound\(\) async \{[\s\S]{0,260}?stopPollBackup\(\)/.test(storeSrc));
 check('有 SeqCursor 这个加锁盒子', readFileSync('ios/Near/Models.swift', 'utf8').includes('final class SeqCursor'));
 
 console.log(ok ? '\n全部通过' : '\n有失败项');

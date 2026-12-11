@@ -316,6 +316,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 回调已经派发到主线程，直接写 `@Published` 不用再切
     var onEngineEvent: ((EngineSessionEvent) -> Void)?
 
+    /// **引擎把会话 id 交上来的那一刻。**
+    ///
+    /// 为什么需要这一条：`send()` 里 AppStore 手上的 `sessionId` 在第一条
+    /// 消息之前是空串 —— 真 id 由 `session/create` 回来才拿到（见
+    /// `ensureSession`）。兜底轮询要拿这个 id 去 `session/wait`，
+    /// 用空串会被引擎顶回来：`cannot encode an empty path segment`。
+    ///
+    /// 所以这个回调在 `ensureSession` 成功之后立刻发一次，AppStore 收到
+    /// 才起兜底。**这是唯一可靠的时刻** —— 别在 send() 里猜
+    var onSessionReady: ((String) -> Void)?
+
     private func emitEngineEvent(_ event: EngineSessionEvent) {
         guard let sink = onEngineEvent else {
             // **没人接就记一笔。** 这正是「后端跑着、前端什么都没有」的形状：
@@ -1044,6 +1055,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 工作目录交给引擎自己定：它认的是虚拟文件系统里的路径，
                     // 我们这边给不了对的话（详见 `ensureSession` 里的注释）
                     let sid = try await ensureSession(t, cwd: "", appSession: appSession)
+
+                    // **id 到手了，通知界面。** 兜底轮询要它才能开工 ——
+                    // 空串送去 `session/wait` 会被引擎回
+                    // `cannot encode an empty path segment`
+                    onMain { [weak self] in self?.onSessionReady?(sid) }
 
                     // 接管 socket：重连泵可能正占着它，先停掉
                     stopIdlePump()
@@ -1851,6 +1867,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     @discardableResult
     func waitForOutput(sessionId sid: String, afterSeq: Int?) async throws -> (count: Int, running: Bool) {
         guard let t = target else { throw EngineChatError.notRunning }
+        // **空 sessionId 直接拒绝。**
+        //
+        // 真实踩到的：传空串进去，引擎回
+        //   remote("gateway/internal", "failed to observe session \"\": cannot encode an empty path segment")
+        // 然后每 1.5 秒刷一条「长轮询兜底取正文失败」，把诊断页刷满
+        guard !sid.isEmpty else { return (0, false) }
         // **握手用非强制那版。**
         //
         // 这里要是 `force: true`，它会换一张新 cookie —— 而 socket 正用着
@@ -1858,9 +1880,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 正在跑的那条 socket 的凭证撤了。非强制版看到 base|token 没变就跳过，
         // 正好复用现有那张
         try await handshake(t)
+        // **`timeoutMs` 别给太大。**
+        //
+        // 它是「引擎最多挂多久再回」。给 20000 的话每次 wait 都要挂满 20 秒
+        // 才返回，而外面是死循环在调 —— 请求会一直排着队，`-999 已取消`
+        // 就是这么来的（上一次还没回，下一次已经把它取消）。
+        //
+        // 既然外面自己每 1.5 秒调一次，这里只要 5 秒：够引擎把新记录攒出来，
+        // 也不至于压住下一条
         var req: [String: Any] = [
             "sessionId": sid,
-            "timeoutMs": 20_000,
+            "timeoutMs": 5_000,
             "maxMessages": 6
         ]
         if let afterSeq { req["afterSeq"] = afterSeq }
@@ -1920,9 +1950,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         }
                     }
                 } catch {
-                    // 单次失败不致命（引擎在等 / 网络抖）：歇一下再来
-                    self.recordUnknown("wait/retry", raw: ["error": "\(error)"],
-                                       note: "长轮询兜底取正文失败")
+                    // 单次失败不致命（引擎在等 / 网络抖）：歇一下再来。
+                    // **`-999 已取消` 不算错** —— 那是我们自己取消上一发造成的，
+                    // 记进诊断页只会把真正的问题淹掉
+                    let ns = error as NSError
+                    if ns.domain != NSURLErrorDomain || ns.code != NSURLErrorCancelled {
+                        self.recordUnknown("wait/retry", raw: ["error": "\(error)"],
+                                           note: "长轮询兜底取正文失败")
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }

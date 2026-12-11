@@ -802,6 +802,18 @@ final class AppStore: ObservableObject {
             Task { @MainActor in self?.ingest(event) }
         }
         svc.onTool = nil
+        // **引擎把会话 id 交上来时，先把 AppStore 这份补上，再起兜底轮询。**
+        //
+        // 以前 AppStore 的 `sessionId` 只有"点开历史会话"那条路会写，
+        // 发第一条消息时它是空串 —— 于是兜底轮询拿空串去 `session/wait`，
+        // 引擎回 `cannot encode an empty path segment`，每 1.5 秒刷一条
+        svc.onSessionReady = { [weak self] sid in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.sessionId != sid { self.sessionId = sid }
+                self.startPollBackupIfReady()
+            }
+        }
 
         svc.$connection
             .receive(on: RunLoop.main)
@@ -1150,9 +1162,20 @@ final class AppStore: ObservableObject {
                 tickBase = engineSeconds
                 tickStart = Date()
             }
-        } else if tickStart == nil {
-            tickBase = 0
+        }
+
+        // **没有起点就必须起一个。**
+        //
+        // 这一条是上一版埋的坑：`turn/start` 那一下 `elapsedMs` 是 **0**，
+        // 走上面的分支时 `0 > 0` 不成立，`tickStart` 没被设；
+        // 而下面原来是 `else if tickStart == nil` —— 上面命中了就永远进不去。
+        // 结果 tick 任务第一跳就 `guard let start` 失败、直接退出，
+        // `elapsed` 永远是 0，界面上「正在跑」后面那个用时就不显示了。
+        // 所以这一句**独立判**，跟上面那个比较没关系
+        if tickStart == nil {
+            tickBase = max(tickBase, engineSeconds ?? 0)
             tickStart = Date()
+            elapsedKnown = true
         }
 
         guard tickTask == nil else { return }
@@ -1376,7 +1399,16 @@ final class AppStore: ObservableObject {
     /// **可去重** —— `optimistic` 记着它的 id，引擎那条一到就删它，绝不留两条。
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 只发图、没打字也要能发出去
+        // 只发图、没打字也要能发出去。
+        //
+        // **`busy` 卡死时自动松开。** 真实踩到的：第一条跑完 `turn/end` 没上来，
+        // `busy` 一直 true，第二条在这儿被 `!busy` **静默** return ——
+        // 连消息气泡都不加，界面上「连正在跑都没有」，刷新才从
+        // `session/page` 看到。这里判一下：busy 但引擎其实没在跑，就是卡住了
+        if busy, !runState.isRunning, !runState.blocksInput {
+            busy = false
+            stopElapsed()
+        }
         guard !text.isEmpty || !pendingImages.isEmpty, !busy else { return }
         input = ""
         debugNotice = nil
@@ -1425,25 +1457,16 @@ final class AppStore: ObservableObject {
 
         // **长轮询兜底，跟 WebSocket 并行跑。**
         //
-        // 这是 dsh 网页端的读法（`session/wait` + `afterSeq` 排他游标）。
-        // 只靠 WebSocket 那条被动无限流是不够的 —— 它会静默半死：
-        // 帧计数在涨、界面不动。主人报的就是这个形状。
+        // **必须等引擎把 sessionId 交上来。** 真实踩到的坑：这里直接用
+        // `sessionId` 起循环，而第一条消息之前它还是空串（真 id 由
+        // `session/create` 回来才写进 AppStore）。空串送去 `session/wait`
+        // 引擎当场回：
+        //   remote("gateway/internal", "failed to observe session \"\": cannot encode an empty path segment")
+        // 然后每 1.5 秒刷一条，把诊断页刷满，兜底一条记录也取不到。
         //
-        // 游标取 reducer 的 `maxSeq`：它跑到哪儿，兜底就只要它之后的。
-        // 两边都喂同一个 reducer，`seq` 去重兜重叠，不会出现两条一样的
-        let svc = EngineChatService.shared
-        let sidNow = sessionId
-        svc.startPollBackup(sessionId: sidNow,
-                            cursor: { [weak self] in self?.seqCursor.value },
-                            onIdle: { [weak self] in
-                                Task { @MainActor in
-                                    guard let self else { return }
-                                    // 引擎说会话静默了：把界面收回来
-                                    if self.runState.isRunning {
-                                        self.applyRunState(.idle, elapsedMs: self.reducer.elapsedMs)
-                                    }
-                                }
-                            })
+        // 所以等 AppStore 这边拿到 id 再起 —— 由 `startPollBackupIfReady()`
+        // 在 sessionId 落定后调（见 `ingest` 尾部与 `openEngineSession`）
+        startPollBackupIfReady()
 
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
@@ -1494,6 +1517,12 @@ final class AppStore: ObservableObject {
     /// 引擎推来的正文帧没人接，直接扔了 —— 退出去再点进来（`session/page`
     /// 重放）才看得到东西。回调现在活到进程结束
     ///
+    /// **也不立刻停兜底轮询。** 这条函数是 `for try await` 循环退出时调的，
+    /// 而那条循环可能在 `turn/end` 之前就结束了（socket 半死就是这个形状）。
+    /// 以前在这里 `stopPollBackup()`，等于把唯一能补正文的路一起掐了 ——
+    /// 第二条消息「连正在跑都没有」就是这么来的。
+    /// 兜底自己会认收工（见过 running 才停，见 `startPollBackup`），交给它
+    ///
     /// **不改 `busy` / `stateKey`** —— 那两样由引擎的 `turn/end` 决定。
     /// 只有"引擎连不上、压根没推 `turn/end`"这种收尾才兜一下
     /// **同 `loadHistoryPage`，必须标 `@MainActor`。**
@@ -1502,8 +1531,6 @@ final class AppStore: ObservableObject {
     /// `PinStore.prune` 还在后台改 `SessionsView` 观察着的那份集合
     @MainActor
     private func finishRound() async {
-        // 兜底轮询跟着轮次收：这一轮完了就不再向引擎要
-        EngineChatService.shared.stopPollBackup()
         // 引擎没给结局（断线 / 流异常退出）时别一直转圈
         if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
 
@@ -1544,6 +1571,29 @@ final class AppStore: ObservableObject {
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let word = last.lowercased()
         return moods.contains(word) ? word : nil
+    }
+
+    /// 会话 id 落定了才起兜底轮询。
+    ///
+    /// 谁调：`ingest`（引擎第一条事件带 `session` 信息）、`openEngineSession`
+    /// （点开一条历史会话）、以及 `send()` 之后 `sessionId` 被 `ensureSession`
+    /// 填上的那一刻。**空串绝不发出去** —— 引擎会用
+    /// `cannot encode an empty path segment` 顶回来
+    @MainActor
+    private func startPollBackupIfReady() {
+        guard !sessionId.isEmpty else { return }
+        let svc = EngineChatService.shared
+        guard svc.isAvailable else { return }
+        svc.startPollBackup(sessionId: sessionId,
+                            cursor: { [weak self] in self?.seqCursor.value },
+                            onIdle: { [weak self] in
+                                Task { @MainActor in
+                                    guard let self else { return }
+                                    if self.runState.isRunning {
+                                        self.applyRunState(.idle, elapsedMs: self.reducer.elapsedMs)
+                                    }
+                                }
+                            })
     }
 
     /// 引擎会话 → `EngineChatService` 里那张映射表的键。
