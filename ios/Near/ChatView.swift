@@ -346,6 +346,18 @@ struct ChatView: View {
         .onChange(of: kbTop) { _ in
             fixKeyboardOcclusionIfNeeded()
         }
+        .onChange(of: store.busy) { on in
+            // **一轮跑完，思考全部收起来。**
+            //
+            // 以前展开过的思考块会一直摊在那儿：一轮里她可能想七八次，
+            // 每次都是一大段，跑完之后屏幕上全是灰色小字，正经回答被埋了。
+            // 收工就折回一行「思考 · 摘要」，想看再点
+            if !on, !openThinking.isEmpty {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                    openThinking.removeAll()
+                }
+            }
+        }
         .onChange(of: inputFocused) { on in
             // 收键盘时立刻把垫片撤掉，不等通知。
             // `keyboardWillChangeFrame` 在部分第三方键盘上收起来那一帧不发，

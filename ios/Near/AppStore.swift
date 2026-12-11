@@ -778,6 +778,21 @@ final class AppStore: ObservableObject {
     /// 另外盯住引擎的 phase：起来了就把通道接上，停了就收干净
     private func bindEngineChannel() {
         let svc = EngineChatService.shared
+
+        // **事件回调常驻，不跟轮次走。**
+        //
+        // 以前它只在 `send()` 里挂上、`finishRound()` 里摘掉 —— 那意味着一轮
+        // 结束到下一轮开始之间，**没有任何人接引擎的正文帧**：`emitEngineEvent`
+        // 里 `guard let sink` 直接 return，帧就这么没了。
+        // 于是退出会话再点进来（走 `session/page` 重放）才看得到东西。
+        //
+        // 引擎是唯一真相源，它的推送不该因为"这一轮结束了"就断线。
+        // 挂一次，活到进程结束
+        svc.onEngineEvent = { [weak self] event in
+            Task { @MainActor in self?.ingest(event) }
+        }
+        svc.onTool = nil
+
         svc.$connection
             .receive(on: RunLoop.main)
             .sink { [weak self] s in
@@ -1391,13 +1406,10 @@ final class AppStore: ObservableObject {
         let images = pendingImages
         pendingImages = []
 
-        // 接收引擎事件：**这是正文和运行态的唯一来源**
-        EngineChatService.shared.onEngineEvent = { [weak self] event in
-            Task { @MainActor in self?.ingest(event) }
-        }
-        // 工具行走 reducer（`tool/call` / `tool/result`），旁路那条不再用 ——
-        // 两条都挂的话同一张卡会被画两遍
-        EngineChatService.shared.onTool = nil
+        // 接收引擎事件：**这是正文和运行态的唯一来源**。
+        // 回调已经在 `bindEngineChannel()` 里常驻挂上了，这里不再重复挂 ——
+        // 每轮重挂一次会在收尾时留下"摘掉"的窗口，那段时间的帧全丢
+        // （以前就是 send 里挂、finishRound 里摘，退出会话再进来才看得见东西）
 
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
@@ -1442,7 +1454,11 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 一轮收尾：摘掉事件回调、落盘、让列表跟着变、必要时推一条通知。
+    /// 一轮收尾：落盘、让列表跟着变、必要时推一条通知。
+    ///
+    /// **不摘事件回调。** 以前这里 `onEngineEvent = nil`，收尾到下一轮之间
+    /// 引擎推来的正文帧没人接，直接扔了 —— 退出去再点进来（`session/page`
+    /// 重放）才看得到东西。回调现在活到进程结束
     ///
     /// **不改 `busy` / `stateKey`** —— 那两样由引擎的 `turn/end` 决定。
     /// 只有"引擎连不上、压根没推 `turn/end`"这种收尾才兜一下
@@ -1452,9 +1468,6 @@ final class AppStore: ObservableObject {
     /// `PinStore.prune` 还在后台改 `SessionsView` 观察着的那份集合
     @MainActor
     private func finishRound() async {
-        EngineChatService.shared.onEngineEvent = nil
-        EngineChatService.shared.onTool = nil
-
         // 引擎没给结局（断线 / 流异常退出）时别一直转圈
         if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
 
@@ -1521,8 +1534,8 @@ final class AppStore: ObservableObject {
     func cancel() {
         streamTask?.cancel()
         streamTask = nil
-        EngineChatService.shared.onEngineEvent = nil
-        EngineChatService.shared.onTool = nil
+        // **不摘事件回调**：按了停止，引擎随后还会推 `turn/end(aborted)`
+        // 和被打断的正文尾巴，摘掉的话这些全丢，界面停在半截
         // 停止是**主人的动作**，不用等引擎回 `turn/end`：先把界面收回来。
         // 引擎那边随后会推 `turn/end(aborted)`，reducer 收到也只是再置一次 idle
         applyRunState(.idle, elapsedMs: reducer.elapsedMs)

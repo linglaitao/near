@@ -86,6 +86,23 @@ check('preset 清单空时显示「未读到」而非假选项',
       chat.includes('预设未读到') && sessions.includes('引擎没给预设清单'));
 check('broken 的 preset 点不动', chat.includes('disabled(!p.isUsable)'));
 
+console.log('\n— 实时事件不能丢 —');
+// 主人报的：「后端都开始了，前端连个屁都不显示，退出会话刷新一次才有」。
+// 根因是 onEngineEvent 只在 send() 里挂、finishRound() 里摘 ——
+// 收尾到下一轮之间没人接帧，emitEngineEvent 拿 nil sink 直接 return
+check('事件回调在 bindEngineChannel 里常驻',
+      /private func bindEngineChannel\(\)[\s\S]{0,600}svc\.onEngineEvent = \{/.test(store));
+check('send() 里不再挂回调（避免和收尾抢着摘）',
+      !/func send\(\)[\s\S]{0,2500}EngineChatService\.shared\.onEngineEvent = \{/.test(store));
+check('finishRound 不再摘回调',
+      !/private func finishRound\(\) async \{[\s\S]{0,300}onEngineEvent = nil/.test(store));
+check('cancel 不再摘回调',
+      !/func cancel\(\)[\s\S]{0,300}onEngineEvent = nil/.test(store));
+
+console.log('\n— 思考块别堆着 —');
+check('一轮跑完自动全部折叠',
+      /onChange\(of: store\.busy\)[\s\S]{0,700}openThinking\.removeAll\(\)/.test(chat));
+
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',
       chat.includes('if g.lines.count == 1, let only = g.lines.first'));
