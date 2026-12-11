@@ -89,7 +89,7 @@ for (const f of files) {
 }
 
 if (!problems.length) {
-  console.log('\n✓ 没扫到跨 actor 读');
+  console.log('✓ 没扫到跨 actor 读');
 } else {
   console.log('\n可疑 ' + problems.length + ' 处：');
   for (const p of problems) {
@@ -97,4 +97,95 @@ if (!problems.length) {
     console.log('      ' + p.text);
   }
 }
-process.exit(problems.length ? 1 : 0);
+
+// ---------- ② 同类内部：非隔离函数里直接调 @MainActor 方法 ----------
+//
+// 真实栽过的：`startPollBackupIfReady()` 标了 @MainActor，而 `send()` 是
+// nonisolated，直接调下去编译报
+//   call to main actor-isolated instance method ... in a synchronous nonisolated context
+// 上面那段只扫 `Type.shared.prop`，扫不到这一类 —— 补上
+const inClassProblems = [];
+
+for (const f of files) {
+  const src = readFileSync(join(DIR, f), 'utf8');
+  const lines = src.split('\n');
+
+  // 这个文件里所有 @MainActor func 的名字
+  const mainFuncs = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*@MainActor\s*$/.test(lines[i])) continue;
+    const m = lines.slice(i + 1, i + 3).join('\n').match(/func\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    if (m) mainFuncs.add(m[1]);
+  }
+  if (!mainFuncs.size) continue;
+
+  // 哪些函数体是 @MainActor 的（行号区间）
+  const mainRanges = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*@MainActor\s*$/.test(lines[i])) continue;
+    const m = lines.slice(i + 1, i + 3).join('\n').match(/func\s+([A-Za-z_][A-Za-z0-9_]*)/);
+    if (!m) continue;
+    let depth = 0, started = false, end = lines.length - 1;
+    for (let k = i; k < lines.length; k++) {
+      depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
+      if (depth > 0) started = true;
+      if (started && depth === 0) { end = k; break; }
+    }
+    mainRanges.push([i, end]);
+  }
+
+  // **哪些行已经被 `Task { @MainActor in` 这类闭包包住了。**
+  //
+  // 闭包会跨好几十行，只看同一行是查不出来的（会误报）。
+  // 从 `@MainActor` 出现处起算大括号深度，直到闭合，这一段都算安全
+  const closureRanges = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/@MainActor/.test(lines[i])) continue;
+    if (/^\s*@MainActor\s*$/.test(lines[i])) continue;      // 属性标注，另算
+    if (/Task\s*\{|withAnimation|Button|do\s*\{/.test(lines[i]) || /\bin\s*$/.test(lines[i])) {
+      let depth = 0, started = false, end = lines.length - 1;
+      for (let k = i; k < lines.length; k++) {
+        depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
+        if (depth > 0) started = true;
+        if (started && depth === 0) { end = k; break; }
+      }
+      closureRanges.push([i, end]);
+    }
+  }
+
+  // View 里的 `Button { ... }` action 本身不写 @MainActor，但 `View.body`
+  // 是主 actor 隔离的，闭包跟着继承 —— 这类不算问题。
+  // 粗略判：这个文件里有 `struct Xxx: View`，且这一行在 `var body` 之后
+  const isViewFile = /struct\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*View\b/.test(src);
+  const bodyStart = lines.findIndex((l) => /var\s+body\s*:\s*some\s+View/.test(l));
+  const viewRange = isViewFile && bodyStart >= 0 ? [bodyStart, lines.length - 1] : null;
+
+  lines.forEach((line, i) => {
+    const t = line.trim();
+    if (t.startsWith('//') || t.startsWith('///')) return;
+    if (mainRanges.some(([a, b]) => i >= a && i <= b)) return;   // 自己在隔离上下文里
+    if (closureRanges.some(([a, b]) => i >= a && i <= b)) return; // 在 Task { @MainActor in } 里
+    if (viewRange && i >= viewRange[0] && i <= viewRange[1]) return; // View.body 里
+    for (const name of mainFuncs) {
+      // 直接调、或 self?. 调；带 await 的合法（async 里跳 actor 是允许的）
+      const re = new RegExp('(?:\\.|\\b)' + name + '\\s*\\(');
+      if (!re.test(line)) continue;
+      if (/\bawait\b/.test(line)) continue;
+      // 被 `Task { @MainActor in ... }` 包住的同一行也算安全
+      if (/@MainActor/.test(line)) continue;
+      inClassProblems.push({ file: f, line: i + 1, name, text: t.slice(0, 110) });
+    }
+  });
+}
+
+if (!inClassProblems.length) {
+  console.log('✓ 没扫到「非隔离函数里直调 @MainActor 方法」');
+} else {
+  console.log('\n可疑 ' + inClassProblems.length + ' 处（补 @MainActor 或包 Task { @MainActor in }）：');
+  for (const p of inClassProblems) {
+    console.log('  ' + p.file + ':' + p.line + '  ' + p.name + '()');
+    console.log('      ' + p.text);
+  }
+}
+
+process.exit(problems.length || inClassProblems.length ? 1 : 0);

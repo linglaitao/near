@@ -1465,8 +1465,10 @@ final class AppStore: ObservableObject {
         // 然后每 1.5 秒刷一条，把诊断页刷满，兜底一条记录也取不到。
         //
         // 所以等 AppStore 这边拿到 id 再起 —— 由 `startPollBackupIfReady()`
-        // 在 sessionId 落定后调（见 `ingest` 尾部与 `openEngineSession`）
-        startPollBackupIfReady()
+        // 在 sessionId 落定后调（见 `openSession` / `onSessionReady`）。
+        // **必须跳主线程**：那个函数是 `@MainActor` 的，而 `send()` 不是
+        // （上一版直接调，编译报 main actor-isolated ... in a synchronous nonisolated context）
+        Task { @MainActor [weak self] in self?.startPollBackupIfReady() }
 
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
