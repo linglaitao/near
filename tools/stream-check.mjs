@@ -103,5 +103,24 @@ check('握手要求 302/303，不接受跟走后的 404',
 check('cookie 从这一条响应的 Set-Cookie 里取',
       svc.includes('firstCookiePair'));
 
+console.log('\n— ⑦ 长轮询兜底（dsh 网页端的读法）—');
+// 只靠 websocket 那条被动无限流会静默半死：帧计数在涨、界面不动。
+// dsh 网页端靠 session/wait + afterSeq 排他游标「补课」，我们照做
+check('有 waitForOutput（session/wait）', svc.includes('func waitForOutput('));
+check('用 afterSeq 排他游标', svc.includes('req["afterSeq"] = afterSeq'));
+check('兜底轮询有 startPollBackup', svc.includes('func startPollBackup('));
+check('见过 running 才认收工（否则一上来就退出）', svc.includes('var seenRunning = false'));
+check('兜底记录走同一个 emitEngineEvent', /waitForOutput[\s\S]{0,2200}emitEngineEvent\(wire\)/.test(svc));
+check('兜底里的握手不强制（别换掉 socket 正用的 cookie）',
+      /waitForOutput[\s\S]{0,2000}try await handshake\(t\)\s*\n/.test(svc) &&
+      !/waitForOutput[\s\S]{0,2000}handshake\(t, force: true\)/.test(svc));
+
+const storeSrc = readFileSync('ios/Near/AppStore.swift', 'utf8');
+check('send() 里起了兜底轮询', storeSrc.includes('svc.startPollBackup(sessionId: sidNow'));
+check('游标跟着 reducer 走', storeSrc.includes('seqCursor.store(reducer.maxSeq)'));
+check('收尾 / 取消 / 换会话都会停兜底',
+      (storeSrc.match(/stopPollBackup\(\)/g) || []).length >= 3);
+check('有 SeqCursor 这个加锁盒子', readFileSync('ios/Near/Models.swift', 'utf8').includes('final class SeqCursor'));
+
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

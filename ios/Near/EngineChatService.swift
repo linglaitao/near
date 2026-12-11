@@ -1824,6 +1824,118 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         idlePump != nil && socket != nil
     }
 
+    // MARK: - 长轮询兜底（dsh 网页端的做法）
+
+    /// **`session/wait`：按游标要一段正文，跟 WebSocket 生死无关。**
+    ///
+    /// 这是 dsh 网页端真正用的读法（`session/wait`，声明见
+    /// `dsh-api-session-controller/lib/typert.host.js:2612`）：
+    ///
+    ///   POST /api/session/wait
+    ///   {"request": {"sessionId": "…", "afterSeq": 41, "timeoutMs": 20000,
+    ///                "maxMessages": 6}}
+    ///   → {"reason": "idle"|"input-required"|"timeout",
+    ///      "state": {cursor, active, running, queue, pendingInput},
+    ///      "output": {"records": [{type:"event", event:{…}}], "truncated"}}
+    ///
+    /// 关键在 `afterSeq` **排他游标**：只要给一个位置，它就把这之后的所有
+    /// assistant 记录补给你 —— 不管中间 WebSocket 断过几次、订阅有没有挂上。
+    /// 网页端就是靠这个「补课」，而不是只靠那条被动无限流。
+    ///
+    /// 我们之前只走 `session/observeEvent`（纯被动无限流，Host 侧没有
+    /// 「按 sessionId 自动恢复」的机制）。那条流一断就静默半死：
+    /// 帧计数看着正常、界面却不动 —— 主人报的正是这个。
+    ///
+    /// - Parameter afterSeq: 已经处理到哪了。nil = 要所有还能给的
+    /// - Returns: 这次拿到了多少条记录，以及会话是不是还在跑
+    @discardableResult
+    func waitForOutput(sessionId sid: String, afterSeq: Int?) async throws -> (count: Int, running: Bool) {
+        guard let t = target else { throw EngineChatError.notRunning }
+        // **握手用非强制那版。**
+        //
+        // 这里要是 `force: true`，它会换一张新 cookie —— 而 socket 正用着
+        // 上一张。引擎侧一条 cookie 的 peer 绑一条 socket，换了新的等于把
+        // 正在跑的那条 socket 的凭证撤了。非强制版看到 base|token 没变就跳过，
+        // 正好复用现有那张
+        try await handshake(t)
+        var req: [String: Any] = [
+            "sessionId": sid,
+            "timeoutMs": 20_000,
+            "maxMessages": 6
+        ]
+        if let afterSeq { req["afterSeq"] = afterSeq }
+
+        let value = try await rpc("session/wait", args: ["request": req], base: t.base)
+        guard let obj = value as? [String: Any] else { return (0, false) }
+        let output = obj["output"] as? [String: Any] ?? [:]
+        let records = output["records"] as? [[String: Any]] ?? []
+
+        // 每一条都走跟实时流同一个归一化入口 → 同一个 reducer。
+        // 两条路喂同一个解析器，结果必然一致（`seq` 去重兜重叠）
+        for record in records {
+            if let wire = EngineSessionEvent(record: record) { emitEngineEvent(wire) }
+        }
+        let state = obj["state"] as? [String: Any] ?? [:]
+        let running = (state["running"] as? Bool) == true
+        return (records.count, running)
+    }
+
+    /// **边等边补**：一轮进行中起一条循环，每隔一段时间用 `session/wait`
+    /// 按游标取一次。WebSocket 那条路正常时它基本是空转（`afterSeq` 一直
+    /// 追着最新走）；那条路半死时，它就是唯一能把正文捞回来的手段。
+    ///
+    /// 停的条件：会话不跑了，或者这一轮已经结束
+    func startPollBackup(sessionId sid: String, cursor: @escaping () -> Int?, onIdle: @escaping () -> Void) {
+        pollBackup?.cancel()
+        pollBackup = Task { [weak self] in
+            // **见过 running 才认「收工」。**
+            //
+            // 时序上这条循环是跟 `session/prompt` 一起起来的：第一次 wait 时
+            // 引擎多半还没开始跑，`running` 就是 false。这时候要是认了收工，
+            // 兜底等于一条记录都没取就退出了 —— 白搭。
+            // 所以先等着看到一次 running，之后才是「它停了 = 这一轮完了」
+            var seenRunning = false
+            var idleStreak = 0
+            // **先等一下再开口。**
+            //
+            // 这条循环是跟 `session/prompt` 一起起来的，那时候 `send()` 正在
+            // 握手、建 socket。两边同时进 `handshake` 会各自换一张 cookie，
+            // 后写的把先写的顶掉 —— 虽然两张都有效（不同 peer），但没必要。
+            // 先歇一拍，等主路径把通道立好，兜底再开始「补课」
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    let r = try await self.waitForOutput(sessionId: sid, afterSeq: cursor())
+                    if r.running {
+                        seenRunning = true
+                        idleStreak = 0
+                    } else if seenRunning {
+                        // 会话已经静默：把最后一段取干净再收工
+                        idleStreak += 1
+                        if idleStreak >= 2 {
+                            _ = try? await self.waitForOutput(sessionId: sid, afterSeq: cursor())
+                            self.onMain { onIdle() }
+                            return
+                        }
+                    }
+                } catch {
+                    // 单次失败不致命（引擎在等 / 网络抖）：歇一下再来
+                    self.recordUnknown("wait/retry", raw: ["error": "\(error)"],
+                                       note: "长轮询兜底取正文失败")
+                }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+    }
+
+    func stopPollBackup() {
+        pollBackup?.cancel()
+        pollBackup = nil
+    }
+
+    private var pollBackup: Task<Void, Never>?
+
     /// **保证正文订阅在挂着。**
     ///
     /// 这是「时不时断联」的真正修法之一。`observeEvent` 是一条

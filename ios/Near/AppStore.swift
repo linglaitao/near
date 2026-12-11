@@ -72,6 +72,13 @@ final class AppStore: ObservableObject {
     /// 两条路同一个解析器，结果必然一致
     private let reducer = EngineEventReducer()
 
+    /// 「已经处理到哪个 seq」的加锁盒子，给 `session/wait` 兜底轮询当游标。
+    ///
+    /// 为什么要单独一个：`reducer.maxSeq` 只在主线程写（`ingest` 走
+    /// `@MainActor`），而兜底轮询的游标闭包在后台任务上读 ——
+    /// 裸读就是数据竞争。盒子是引用类型，两边都能安全碰
+    private let seqCursor = SeqCursor()
+
     /// 攻击可视化的左下角字幕。
     /// 事件来源是 `reducer.attackStream` —— reducer 已经从正文里把 `@@EV` 行剥出来了，
     /// 这边只负责"怎么显示"。构造不需要主线程（`CaptionQueue.init` 是 nonisolated），
@@ -137,6 +144,9 @@ final class AppStore: ObservableObject {
     private func resetEngineSession() {
         items = []
         reducer.reset()
+        // 换会话 = 换一条日志，游标必须归零，否则兜底轮询拿旧位置去要新会话的记录
+        seqCursor.reset()
+        EngineChatService.shared.stopPollBackup()
         optimistic.removeAll()
         sessionId = ""
         isEmptySession = true
@@ -972,6 +982,8 @@ final class AppStore: ObservableObject {
             for item in collected { Self.upsert(item, into: &next, optimistic: &optimistic) }
             items = next          // 一次赋值 = 一次通知
         }
+        // 游标跟着 reducer 往前走：兜底轮询拿它要"这之后"的记录
+        seqCursor.store(reducer.maxSeq)
         applyRunState(state, elapsedMs: elapsedMs)
         let empty = items.isEmpty
         if isEmptySession != empty { isEmptySession = empty }
@@ -1411,6 +1423,28 @@ final class AppStore: ObservableObject {
         // 每轮重挂一次会在收尾时留下"摘掉"的窗口，那段时间的帧全丢
         // （以前就是 send 里挂、finishRound 里摘，退出会话再进来才看得见东西）
 
+        // **长轮询兜底，跟 WebSocket 并行跑。**
+        //
+        // 这是 dsh 网页端的读法（`session/wait` + `afterSeq` 排他游标）。
+        // 只靠 WebSocket 那条被动无限流是不够的 —— 它会静默半死：
+        // 帧计数在涨、界面不动。主人报的就是这个形状。
+        //
+        // 游标取 reducer 的 `maxSeq`：它跑到哪儿，兜底就只要它之后的。
+        // 两边都喂同一个 reducer，`seq` 去重兜重叠，不会出现两条一样的
+        let svc = EngineChatService.shared
+        let sidNow = sessionId
+        svc.startPollBackup(sessionId: sidNow,
+                            cursor: { [weak self] in self?.seqCursor.value },
+                            onIdle: { [weak self] in
+                                Task { @MainActor in
+                                    guard let self else { return }
+                                    // 引擎说会话静默了：把界面收回来
+                                    if self.runState.isRunning {
+                                        self.applyRunState(.idle, elapsedMs: self.reducer.elapsedMs)
+                                    }
+                                }
+                            })
+
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
         streamTask = Task { @MainActor in
@@ -1468,6 +1502,8 @@ final class AppStore: ObservableObject {
     /// `PinStore.prune` 还在后台改 `SessionsView` 观察着的那份集合
     @MainActor
     private func finishRound() async {
+        // 兜底轮询跟着轮次收：这一轮完了就不再向引擎要
+        EngineChatService.shared.stopPollBackup()
         // 引擎没给结局（断线 / 流异常退出）时别一直转圈
         if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
 
@@ -1534,6 +1570,7 @@ final class AppStore: ObservableObject {
     func cancel() {
         streamTask?.cancel()
         streamTask = nil
+        EngineChatService.shared.stopPollBackup()
         // **不摘事件回调**：按了停止，引擎随后还会推 `turn/end(aborted)`
         // 和被打断的正文尾巴，摘掉的话这些全丢，界面停在半截
         // 停止是**主人的动作**，不用等引擎回 `turn/end`：先把界面收回来。

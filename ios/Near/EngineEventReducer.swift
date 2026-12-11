@@ -134,6 +134,13 @@ final class EngineEventReducer {
 
     /// 已经处理过的 seq。历史翻页和实时流重叠时全靠它
     private var seenSeqs: Set<Int> = []
+    /// **处理到哪儿了。** 给 `session/wait` 的 `afterSeq` 当游标用（排他的）。
+    ///
+    /// 为什么要单独记一个最大值、而不是从 `seenSeqs` 里取 max：那个集合
+    /// 每轮 `feed` 都往里塞，取 max 要遍历，而这条被长轮询每秒问一次。
+    /// 顺手维护一个数就行。**只往前推，不回退** —— 引擎重启 seq 从 0 再来，
+    /// 回退会让轮询重复取一大堆老记录
+    private(set) var maxSeq: Int = 0
     /// "turn-step" → assistant 气泡在 items 里的下标
     private var assistantAt: [String: Int] = [:]
     /// callId → 工具行在 items 里的下标
@@ -192,6 +199,7 @@ final class EngineEventReducer {
                 return same          // changed 保持 false
             }
             seenSeqs.insert(seq)
+            if seq > maxSeq { maxSeq = seq }
         }
 
         // ② 时间线：只往前走（引擎重启后 seq 会从 0 再来，时间也可能回退）

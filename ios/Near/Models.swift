@@ -328,6 +328,39 @@ struct AgentMode: Identifiable, Equatable {
     }
 }
 
+/// 「已经处理到哪个 seq」的加锁盒子。
+///
+/// 给 `session/wait` 长轮询兜底当 `afterSeq` 游标用（那个参数是**排他的**：
+/// 传 41 就只要 42 之后）。写它的是主线程（`applyEngineBatch` 里跟着 reducer
+/// 走），读它的是兜底轮询那条后台任务 —— 裸 var 两边碰就是数据竞争
+final class SeqCursor: @unchecked Sendable {
+
+    private let lock = NSLock()
+    private var stored: Int = 0
+
+    /// nil = 还没处理过任何事件，兜底轮询要「所有还能给的」。
+    /// 用 0 当初始值是不行的：seq 0 常是会话头（`permission/preset`），
+    /// 传 afterSeq: 0 会把 seq 1 之后的全要一遍，等于从头重放
+    var value: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored > 0 ? stored : nil
+    }
+
+    func store(_ seq: Int) {
+        lock.lock()
+        // 只往前推：引擎重启 seq 从 0 再来，回退会让轮询重复取一堆老记录
+        if seq > stored { stored = seq }
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        stored = 0
+        lock.unlock()
+    }
+}
+
 /// 引擎档位的快照（给 `AgentMode.all` 这个 nonisolated 入口用）。
 ///
 /// 为什么要单独一个盒子：`AgentMode.all` 会被 SwiftUI 的 View 在没有
