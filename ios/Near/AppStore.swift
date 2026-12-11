@@ -583,6 +583,8 @@ final class AppStore: ObservableObject {
     @Published var userQuestionNotice: String? = nil
 
     private var streamTask: Task<Void, Never>?
+    /// 收表情用的定时器。推完情绪自己回 neutral，别挂着不散
+    private var moodTimer: Task<Void, Never>?
     private var engineSinks: Set<AnyCancellable> = []
 
     private let roleKey = "near.role.settings.v2"
@@ -1447,6 +1449,17 @@ final class AppStore: ObservableObject {
         }
 
         busy = true
+        // **这一轮从按发送那一刻就开始算。**
+        //
+        // 以前秒表全靠引擎的 `turn/start` 起：那条事件没来（或者来了但
+        // reducer 没认出来），表就不动，界面上「正在跑」后面没有秒数。
+        // 主人报的「只有第一条消息显示在跑 N 秒」正是这个 —— 第一次
+        // `turn/start` 事件赶上了，后面几轮都在半死状态里丢掉了。
+        //
+        // 按发送就起表，跟引擎事件脱钩：它至少会走，不会一片空白。
+        // 引擎给真值时 `applyRunState` 会把基准校准回去
+        tickElapsed(engineSeconds: 0)
+        applyRunState(.running(turnId: -1), elapsedMs: nil)
         let images = pendingImages
         pendingImages = []
 
@@ -1505,10 +1518,21 @@ final class AppStore: ObservableObject {
 
             await finishRound()
 
-            // 末尾的情绪词给角色（气泡里不显示是 reducer 的事，这里只管表情）
+            // 末尾的情绪词给角色（气泡里不显示是 reducer 的事，这里只管表情）。
+            //
+            // **推完要自己收回来。** 以前推了就不管，那张脸一直挂着 ——
+            // 下一轮要是没状态切换（`setState` 只在 `st.mood` 存在时才改表情），
+            // 表情就一直停在上一轮那个。主人报的就是「不会回正」。
+            // 现在 3 秒后无条件回 neutral，跟点她那个 `react._t` 是同一套节奏
             if let last = lastAssistantText(),
                let mood = Self.trailingMood(last) {
                 pump(.emotion(mood))
+                moodTimer?.cancel()
+                moodTimer = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.pump(.emotion("neutral"))
+                }
             }
         }
     }

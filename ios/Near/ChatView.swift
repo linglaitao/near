@@ -56,11 +56,6 @@ struct ChatView: View {
     @State private var kbHeight: CGFloat = 0
     /// 键盘顶边在屏幕坐标里的 y。没键盘时是 `greatestFiniteMagnitude`
     @State private var kbTop: CGFloat = .greatestFiniteMagnitude
-    /// 输入条底边在屏幕坐标里的 y（`composerBottomKey` 量出来的）
-    @State private var composerBottomOnScreen: CGFloat = 0
-    /// 自己补的避让量。系统让得不够时（第三方键盘带工具栏那种）用它垫。
-    /// 只用系统算的不补：两套都在避让，加起来就是被顶到屏幕外
-    @State private var kbPad: CGFloat = 0
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
@@ -339,13 +334,6 @@ struct ChatView: View {
                 kbHeight = h
             }
         }
-        .onPreferenceChange(ComposerBottomKey.self) { y in
-            composerBottomOnScreen = y
-            fixKeyboardOcclusionIfNeeded()
-        }
-        .onChange(of: kbTop) { _ in
-            fixKeyboardOcclusionIfNeeded()
-        }
         .onChange(of: store.busy) { on in
             // **一轮跑完，思考全部收起来。**
             //
@@ -359,45 +347,33 @@ struct ChatView: View {
             }
         }
         .onChange(of: inputFocused) { on in
-            // 收键盘时立刻把垫片撤掉，不等通知。
+            // 收键盘时立刻把键盘高度归零，不等通知。
             // `keyboardWillChangeFrame` 在部分第三方键盘上收起来那一帧不发，
-            // 垫片留着就等于凭空多出一大块空白
+            // 高度留着就等于输入条下面一直空一截
             if !on {
                 kbTop = .greatestFiniteMagnitude
-                if kbPad != 0 { withAnimation(.easeOut(duration: 0.16)) { kbPad = 0 } }
+                if kbHeight != 0 {
+                    withAnimation(.easeOut(duration: 0.16)) { kbHeight = 0 }
+                }
             }
         }
     }
 
-    /// 输入条被键盘压住时补一截。
+    // MARK: - 键盘
+
+    /// **键盘位置只靠一条来源：`keyboardWillChangeFrame`。**
     ///
-    /// **只在「系统让得不够」的时候补。** 判断方式是量出来的：输入条底边的
-    /// 屏幕 y 比键盘顶边还大，就是压在底下了，差多少补多少。
+    /// 以前这里还有一套「量输入条底边 → 比键盘顶边 → 补差」的自反馈垫片
+    /// （`kbPad` / `fixKeyboardOcclusionIfNeeded`）。它有三个问题：
     ///
-    /// 为什么不用 `kbHeight` 直接补：系统那一层（`safeAreaInset` + 键盘避让）
-    /// 已经让了一部分，我们不知道它让了多少。按高度补一定会补两遍，
-    /// 表现为「键盘一弹输入框飞到屏幕外」；按顶边补只会补差的那一点。
+    ///   · `safeAreaInset(edge: .bottom)` 本身就在做键盘避让，再补是第二遍
+    ///     → 键盘一弹输入条飞得比键盘还高
+    ///   · 补了之后量到的底边会变，于是算出「不再被压」、把垫片归零
+    ///     → 输入条在键盘上方一上一下地抖
+    ///   · 第三方键盘带候选栏时 `frame.height` 跟真实占屏对不上，越算越歪
     ///
-    /// 第三方键盘（百度 / 搜狗）带一条候选词工具栏，`frame.height` 跟它
-    /// 真正占的高度对不上，差的那截就在这里被兜住
-    private func fixKeyboardOcclusionIfNeeded() {
-        let kb = kbTop
-        guard kb < .greatestFiniteMagnitude, composerBottomOnScreen > 0 else {
-            if kbPad != 0 { withAnimation(.easeOut(duration: 0.16)) { kbPad = 0 } }
-            return
-        }
-        // **把已经补的那截加回去，还原成「没补时它会在哪儿」。**
-        //
-        // 不还原就会自激：补了 kbPad → 输入条往上移 → 量到的底边变小 →
-        // 算出「不再被压」→ 垫片归零 → 又落回键盘底下 → 再补一次。
-        // 表现为输入条在键盘上方一上一下地抖
-        let naturalBottom = composerBottomOnScreen + kbPad
-        // 差多少。留 6pt 余量 —— 贴得太紧看着像贴着键盘长出来的
-        let overlap = naturalBottom - kb + 6
-        let want = overlap > 1 ? overlap : 0
-        guard abs(want - kbPad) > 1 else { return }
-        withAnimation(.easeOut(duration: 0.16)) { kbPad = want }
-    }
+    /// 现在只用高度：有键盘就把底部那条 12pt 缝收掉，没有就留着。
+    /// 抬多高由系统的 `safeAreaInset` 负责，我们不插手。
 
     private var pageContent: some View {
         ZStack(alignment: .top) {
@@ -1811,31 +1787,24 @@ struct ChatView: View {
                 .padding(.horizontal, 17)
         }
         .padding(.top, 8)
-        // 输入条自己跟键盘走。只有它动，消息区那边完全不参与键盘动画 ——
-        // 地震是「上千 pt 的 padding 在动画里插值」闹的，不是这个位移
-        .padding(.bottom, composerBottom)
-        // **系统让得不够时补的那一截**（第三方键盘带工具栏那种）。
-        // 正常键盘下 `kbPad` 一直是 0，这一行等于没有
-        .padding(.bottom, kbPad)
+        // **底部只留这一条缝，且键盘弹出时缩成 0。**
+        //
+        // 这里以前是 `composerBottom` + `kbPad` 两截叠着：
+        //   · `safeAreaInset(edge: .bottom)` 本身已经把整块抬到键盘上方了
+        //     （SwiftUI 的键盘避让就是在这个 inset 上做的）
+        //   · 再补 `kbPad` 等于补第二遍，键盘一弹输入条就飞高
+        //   · 而 `kbPad` 是「量输入条底边 → 比键盘顶边 → 补差」这套
+        //     自反馈回路，贴边那 1pt 抖动会让它反复加减，看着像抖
+        //
+        // 现在：有键盘就贴 0（系统已经让到位了），没键盘才留那 12pt 缝
+        .padding(.bottom, kbHeight > 0 ? 0 : composerBottom)
         // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
         // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
         // 自己再撑满的话整块会被算成全屏
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
-        // 量输入条底边在屏幕上的位置，`fixKeyboardOcclusionIfNeeded` 靠它算差多少。
-        // **必须挂在 `.offset` 之后** —— 挂在前面量到的是位移前的坐标，
-        // 滚起来收起底栏那 140pt 会让它算出「被压了 140」，凭空垫一大截。
-        // 用 `.global` 坐标系：键盘顶边也是屏幕坐标，同一套才能相减
-        .background(
-            GeometryReader { g in
-                Color.clear
-                    .preference(key: ComposerBottomKey.self,
-                                value: g.frame(in: .global).maxY)
-            }
-        )
-        .opacity(store.chromeHidden ? 0 : 1)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
+        .animation(.easeOut(duration: 0.2), value: kbHeight > 0)
     }
 
     /// 状态统一到底部这一条小字。

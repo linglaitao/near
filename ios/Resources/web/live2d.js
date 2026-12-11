@@ -621,8 +621,7 @@
     if (st.back) {
       var back = st.back;
       stateTimer = setTimeout(function () { setState(lastWorkState); }, back);
-    }
-    startRecycle();   // 换状态顺手把动作留下的自定义参数收一收
+    }    startRecycle();   // 换状态顺手把动作留下的自定义参数收一收
     post({ type: "state", state: key, text: st.text, busy: !!st.busy });
   }
 

@@ -71,8 +71,18 @@ check('收尾不关 socket（socket 生命周期归引擎状态，不跟轮次�
       termBlock.length > 0 && !termBlock.includes('closeSocket'));
 check('收尾会补正文订阅',
       termBlock.length > 0 && termBlock.includes('syncObserveStream'));
-check('有 ComposerBottomKey 探针', chat.includes('ComposerBottomKey.self'));
-check('垫片用「还原后再算」防自激', chat.includes('composerBottomOnScreen + kbPad'));
+// 键盘：以前那套「量底边 → 比键盘顶 → 补差」的自反馈垫片已经删了。
+// 它会和 safeAreaInset 的键盘避让叠成两遍（输入条飞高），而且自己跟自己
+// 打架会抖。现在只认 keyboardWillChangeFrame 给的高度。
+//
+// 判的时候要把注释剥掉 —— 解释「为什么删」的注释里本来就要提这两个名字
+const chatCode = chat.split('\n')
+  .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+  .join('\n');
+check('不再有自反馈垫片（kbPad / composerBottomOnScreen）',
+      !chatCode.includes('kbPad') && !chatCode.includes('composerBottomOnScreen'));
+check('底部缝跟键盘走（有键盘贴 0）',
+      chatCode.includes('.padding(.bottom, kbHeight > 0 ? 0 : composerBottom)'));
 
 // ---- ⑥ 用真实 fixture 的两种形状跑一遍 ----
 // 直接对着 fixture 里的字段名断言，防止以后又被「我以为」改回去
