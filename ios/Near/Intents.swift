@@ -56,10 +56,13 @@ struct AskNearIntent: AppIntent {
         guard let reply, !reply.isEmpty else {
             return .result(dialog: "她没回，进 App 看看")
         }
-        // `IntentDialog` 按 `ExpressibleByStringLiteral` 收字符串 ——
-        // 直接 `IntentDialog(line)` 走的是 `init(_:)`，比 `stringLiteral:` 稳
+        // **动态字符串必须带 `stringLiteral:` 标签。**
+        //
+        // 这是编挂过一次的地方：不带标签直接构造会报
+        // `missing argument label 'stringLiteral:' in call`。
+        // 文档上看着像能省，实际不能
         let line = Self.oneLine(reply)
-        return .result(dialog: IntentDialog(line))
+        return .result(dialog: IntentDialog(stringLiteral: line))
     }
 
     /// Siri 念不了长篇：折成一行、截到 240 字（系统那边还会再截一次）

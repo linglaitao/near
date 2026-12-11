@@ -121,6 +121,10 @@ console.log('\n— Siri 入口（照 App Intents 官方约束）—');
 const intents = readFileSync('ios/Near/Intents.swift', 'utf8');
 check('问一句带 ProvidesDialog（Siri 才念得出来）',
       /AskNearIntent[\s\S]{0,1200}ProvidesDialog/.test(intents));
+// 动态字符串必须走 stringLiteral: 标签 —— `IntentDialog(line)` 会报
+// missing argument label 'stringLiteral:' in call（编挂过一次）
+check('IntentDialog 用 stringLiteral: 标签',
+      intents.includes('IntentDialog(stringLiteral:') && !/IntentDialog\((?!stringLiteral:)/.test(intents));
 check('supportedModes 全部带 @available(iOS 26.0, *)（部署目标 16.0）',
       (intents.match(/static var supportedModes/g) || []).length ===
       (intents.match(/@available\(iOS 26\.0, \*\)\s*\n\s*static var supportedModes/g) || []).length);
