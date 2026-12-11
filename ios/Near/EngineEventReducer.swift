@@ -411,6 +411,14 @@ final class EngineEventReducer {
                         text += feedAttack(s, key: key)
                         continue
                     }
+                    // **推理分片也要剥。** 模型会在思考里也吐 `@@EV`
+                    // （提示词没限定只写在正文），那几行 JSON 进了 thinking
+                    // 就会在展开的思考块里露出来
+                    if let t = chunk["type"] as? String, t.contains("reason") || t.contains("think"),
+                       !Self.chunkText(chunk).isEmpty {
+                        thinking += Self.stripAttackLines(Self.chunkText(chunk))
+                        continue
+                    }
                     Self.takeChunk(chunk, text: &text, thinking: &thinking)
                 }
             case "text-chunks":
@@ -667,16 +675,39 @@ final class EngineEventReducer {
     static func takeChunk(_ chunk: [String: Any],
                           text: inout String,
                           thinking: inout String) {
-        switch chunk["type"] as? String {
+        let type = chunk["type"] as? String ?? ""
+        // **字段名不止 `text`。** 引擎的 `StreamChunk` 按类型给不同字段名，
+        // 不同版本也漂过（见过 `delta` / `content` / `value`）。
+        // 只认 `text` 的话，那个分片到了也会被当成空串 —— 界面上就是
+        // 「思考一个字都没有」，而计数里 `reasoning-delta` 明明在涨。
+        // 三个都试，谁先给非空用谁
+        let body = Self.chunkText(chunk)
+
+        switch type {
         case "text-delta":
-            text += chunk["text"] as? String ?? ""
+            text += body
         case "reasoning-delta":
-            thinking += chunk["text"] as? String ?? ""
+            thinking += body
         default:
-            // block-start / block-end / usage / finish / tool-call-delta
-            // 都不带正文，跳过（工具 delta 走 tool-call-chunks 那条）
-            break
+            // 类型名变了但**带 text 字段的 reasoning/text**：按前缀兜一层。
+            // 认不出来的（block-start / block-end / usage / finish /
+            // tool-call-delta）本来就不带正文，走不到这里
+            let low = type.lowercased()
+            if body.isEmpty { break }
+            if low.contains("reason") || low.contains("think") {
+                thinking += body
+            } else if low.contains("text") {
+                text += body
+            }
         }
+    }
+
+    /// 从一个分片里取正文。三种字段名都试，取第一个非空的
+    static func chunkText(_ chunk: [String: Any]) -> String {
+        for key in ["text", "delta", "content", "value"] {
+            if let s = chunk[key] as? String, !s.isEmpty { return s }
+        }
+        return ""
     }
 
     /// 两份同源文本怎么合：前缀关系判累积/增量（见 `appendAttempt` 的注释）
@@ -981,6 +1012,36 @@ enum EngineEventReducerSelfCheck {
                   "正文应只包含 text part：实际 \(her.first?.text ?? "nil")")
         } else {
             failures.append("reasoning 用的那条 record 解不开")
+        }
+
+        // ⑧ **思考分片的字段名不止 `text`。**
+        //
+        // 只认 `chunk["text"]` 的写法有个静默失败：分片确实到了
+        // （`chunkCounts["reasoning-delta"]` 在涨），但字段叫 `delta` / `content`
+        // ——拿不到值就是空串，拼进 thinking 之后等于什么都没加。
+        // 界面上表现正是「思考全部折叠、一个字都不出来」，而计数看着正常。
+        let alt = EngineEventReducer()
+        let altRecord: [String: Any] = ["event": [
+            "type": "assistant/attempt", "seq": 960, "time": 960.0,
+            "data": ["turn": 1, "step": 1, "stream": [
+                ["type": "chunk", "chunk": ["type": "reasoning-delta", "delta": "换个字段名也得认"]],
+                ["type": "chunk", "chunk": ["type": "thinking-delta", "content": "连类型名漂了也要认"]]
+            ]]
+        ]]
+        if let event = EngineSessionEvent(record: altRecord) {
+            alt.feed(event)
+            let her = alt.items.compactMap { item -> ChatMessage? in
+                guard case .msg(let m) = item, m.role == .her else { return nil }
+                return m
+            }
+            check(her.count == 1, "只有思考分片时也该出一条 her 气泡，实际 \(her.count)")
+            let think = her.first?.thinking ?? ""
+            check(think.contains("换个字段名也得认"),
+                  "`delta` 字段没认出来：实际 \(think)")
+            check(think.contains("连类型名漂了也要认"),
+                  "`thinking-delta` 这个类型名没认出来：实际 \(think)")
+        } else {
+            failures.append("字段名兼容用的那条 record 解不开")
         }
 
         return failures

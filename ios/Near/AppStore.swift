@@ -1032,13 +1032,35 @@ final class AppStore: ObservableObject {
         if keyChanged { stateKey = key }
         if stateText != text { stateText = text }
 
-        if let ms = elapsedMs {
-            elapsedKnown = true
-            let seconds = Int(ms / 1000)
-            if elapsed != seconds { elapsed = seconds }
+        // **秒表的写法分两档。**
+        //
+        //   · 在跑：数字由本地秒表管（见 `tickElapsed`）。引擎只在**发事件**
+        //     的时候带时间戳，工具跑十分钟中间可能一条事件都不来 —— 那时候
+        //     数字就冻在最后一个数上，看着像卡死（主人原话：「底下的用时不动，
+        //     只有刷新了才变」）。引擎值只当基准，不直接写 `elapsed`，
+        //     否则两边一起写、数字来回抽
+        //   · 不在跑：引擎值才是最终结论（`turn/end` 给的就是这一轮用了多久），
+        //     直接落；没给就归零
+        //
+        // 等待人类回答（`waitingApproval` / `waitingQuestion`）也算"没完"：
+        // 那会儿秒表继续走，停掉的话数字停在半路，看着像这一轮已经收了
+        let ticking: Bool
+        switch state {
+        case .running, .waitingApproval, .waitingQuestion: ticking = true
+        case .idle, .failed: ticking = false
+        }
+        if ticking {
+            tickElapsed(engineSeconds: elapsedMs.map { Int($0 / 1000) })
         } else {
-            elapsedKnown = false
-            if elapsed != 0 { elapsed = 0 }
+            stopElapsed()
+            if let ms = elapsedMs {
+                elapsedKnown = true
+                let seconds = Int(ms / 1000)
+                if elapsed != seconds { elapsed = seconds }
+            } else {
+                elapsedKnown = false
+                if elapsed != 0 { elapsed = 0 }
+            }
         }
 
         // 角色那侧跟运行态走（表情是本地偏好，但"现在在跑"这件事是引擎说的）。
@@ -1075,6 +1097,57 @@ final class AppStore: ObservableObject {
             }
             wasRunning = state.isRunning
         }
+    }
+
+    // MARK: - 秒表（只补引擎不发事件那段空档）
+
+    /// 本地计时器。`.running` 期间每秒把 `elapsed` 往前推一格
+    private var tickTask: Task<Void, Never>?
+    /// 这一轮本地秒表的起点（`Date`）。nil = 没在走
+    private var tickStart: Date?
+    /// 起点那一刻引擎已经给了多少秒。本地秒表在它上面累加，
+    /// 这样「引擎说 3 秒」+「本地再走 2 秒」= 5 秒，不会从 0 重新数
+    private var tickBase: Int = 0
+
+    /// 秒表推进。**只在 `.running` 时被调**（见 `applyRunState`）。
+    ///
+    /// - Parameter engineSeconds: 引擎这一批给的秒数；没给传 nil
+    private func tickElapsed(engineSeconds: Int?) {
+        // 引擎这次报的值比本地走得还快（中间漏过事件）：把基准追上去。
+        // 不能每批都重置起点 —— 引擎一秒推几十条分片，每条都
+        // `tickBase = …; tickStart = now` 的话，两个数一起长，差值永远是 0，
+        // 秒表反而一步都不走
+        if let engineSeconds {
+            let local = tickStart.map { tickBase + Int(Date().timeIntervalSince($0)) } ?? 0
+            if engineSeconds > local {
+                tickBase = engineSeconds
+                tickStart = Date()
+            }
+        } else if tickStart == nil {
+            tickBase = 0
+            tickStart = Date()
+        }
+
+        guard tickTask == nil else { return }
+        tickTask = Task { @MainActor [weak self] in
+            // 半秒一跳：这个数字只显示整秒，半秒够及时，也不至于每秒唤醒两次
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard let start = self.tickStart else { return }
+                let secs = self.tickBase + Int(Date().timeIntervalSince(start))
+                self.elapsedKnown = true
+                if self.elapsed != secs { self.elapsed = secs }
+            }
+        }
+    }
+
+    /// 停表。离开 `.running` 时调
+    private func stopElapsed() {
+        tickTask?.cancel()
+        tickTask = nil
+        tickStart = nil
+        tickBase = 0
     }
 
     // MARK: - 通用设置存盘

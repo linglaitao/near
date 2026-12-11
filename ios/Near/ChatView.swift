@@ -1650,7 +1650,15 @@ struct ChatView: View {
                      text: store.currentWorkspace.isEmpty ? "默认工作区" : store.currentWorkspace) {
                     showWorkspacePicker = true
                 }
-                pill(icon: "square.grid.2x2", text: store.currentMode.shortName) {
+                // **这颗胶囊显示的是「模式」（agent preset），不是权限档。**
+                //
+                // 以前这里绑的是 `store.currentMode.shortName` —— 那是权限档
+                // （read-only / workspace-write / danger-full-access），而点开这颗
+                // 胶囊列出来的是 `store.agentPresets`（引擎声明的 agent preset）。
+                // 两处根本不是同一个东西，于是「不管选哪个，胶囊上永远写着完全访问」：
+                // 权限档只有三档、且这条会话的投影一直停在 danger-full-access。
+                // 现在胶囊跟面板同一个来源
+                pill(icon: "square.grid.2x2", text: store.agentPresetName) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }

@@ -81,5 +81,23 @@ check('pump 处理 observeStreamId 的帧', pump.includes('observeStreamId'));
 check('pump 处理 $events 的帧', pump.includes('eventsStreamId'));
 check('有 handleBackgroundItem', svc.includes('private func handleBackgroundItem'));
 
+console.log('\n— ⑥ 握手与 socket 同命（-1011 / 401 那一族）—');
+// 引擎侧：一条 cookie 的 peer 和一条 socket 同生共死
+// （dsh-client-connection/src/rpc-host.ts 的 admitConnection → release()）
+// 所以「关 socket 但留着 cookie」＝ 拿废凭证去 upgrade ＝ 401 → URLSession 报 -1011
+const stampLine = svc.split('\n').find(l => l.includes('let stamp =')) || '';
+check('握手认 token 不认 base',
+      stampLine.includes('t.base') && stampLine.includes('t.token'));
+check('关 socket 时把 cookie 一起作废', /closeSocket[\s\S]{0,900}authCookie = ""/.test(svc));
+check('stopIdlePump 也作废 cookie', /stopIdlePump[\s\S]{0,700}authCookie = ""/.test(svc));
+check('openSocket 里自己握一次手（不许分家）',
+      /openSocket[\s\S]{0,900}handshake\(t, force: true\)/.test(svc));
+check('有 RedirectBlocker（挡住 302 自动跳转）', svc.includes('class RedirectBlocker'));
+check('session 挂了 delegate', svc.includes('delegate: RedirectBlocker.shared'));
+check('握手要求 302/303，不接受跟走后的 404',
+      svc.includes('http.statusCode == 302 || http.statusCode == 303'));
+check('cookie 从这一条响应的 Set-Cookie 里取',
+      svc.includes('firstCookiePair'));
+
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

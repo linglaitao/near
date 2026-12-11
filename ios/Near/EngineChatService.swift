@@ -25,6 +25,32 @@ private final class SocketGenBox: @unchecked Sendable {
     var gen: Int = -1
 }
 
+/// **不许自动跳转。**
+///
+/// 引擎的 `/connect?token=…` 用 302 把 cookie 交出来（`browser-auth.ts` 的
+/// `authorizeConnect`：`writeHead(302, {location: './api/remote.mux', 'set-cookie': …})`）。
+///
+/// URLSession 默认会跟这条跳转 —— 而跳过去的 `/api/remote.mux` 是一条
+/// 纯升级路由，普通 GET 拿到 404，**响应里没有 Set-Cookie**。
+/// 于是「跟着跳」这个动作本身就把凭证弄丢了，后面每一条请求都是 401。
+///
+/// 这个 delegate 只做一件事：拦住跳转，把 302 原样交给调用方
+private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+
+    static let shared = RedirectBlocker()
+
+    private override init() { super.init() }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // 交 nil = 不跟，停在当前这一条响应上
+        completionHandler(nil)
+    }
+}
+
 /// `@unchecked Sendable`：所有可变状态（socket / sessionId / boundBase）只在
 /// stream() 派生出来的那条 Task 上串行动，外面只读 isAvailable。
 /// 标上它，切到 strict concurrency 也不会把这里的捕获判成错误
@@ -66,7 +92,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         cfg.httpCookieAcceptPolicy = .always
         // iOS 13+ 可用：给连接加保活探测，免得拿到半死的连接
         cfg.httpAdditionalHeaders = ["Connection": "keep-alive"]
-        return URLSession(configuration: cfg)
+        // **必须挂这个 delegate。** 不挂的话 `/connect` 那条 302 会被自动跟随，
+        // 跟到 `./api/remote.mux`（一条 404），而 Set-Cookie 只在 302 那条上 ——
+        // 跟着跳等于把 cookie 丢了。`RedirectBlocker` 让它停在 302
+        return URLSession(configuration: cfg,
+                          delegate: RedirectBlocker.shared,
+                          delegateQueue: nil)
     }()
 
     private init() {}
@@ -515,8 +546,28 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     // MARK: - 状态
 
-    /// 跟当前引擎实例绑定的会话。引擎重启（baseUrl 变）就作废
-    private var boundBase: String?
+    /// **已经握过手的那一对 (base, token)**，存成 `"base|token"` 一个串。
+    ///
+    /// 以前只存 `base`，于是踩了这个坑：引擎重启后**端口复用、base 一模一样，
+    /// 只有 token 是新的**，`handshake` 一看 `boundBase == t.base` 直接 return，
+    /// 拿着一张早作废的 cookie 去发请求 → 引擎回 401。
+    /// 这就是「断了：引擎不认这张凭证（401）」的来历。
+    /// 现在 token 也算进来，token 一变就一定重新握
+    private var boundAuth: String?
+
+    /// **当前这张 cookie**。所有请求（一元 RPC + WebSocket 升级）都带它。
+    ///
+    /// 为什么不能用 `HTTPCookieStorage` 里那份：引擎侧一条 cookie 的 peer
+    /// **和一条 socket 同生共死**（`rpc-host.ts` 的 `admitConnection` →
+    /// `release()` 里 `this.peers.delete(...)`，socket 一 close peer 就没了）。
+    /// 于是这之后拿同一张 cookie 再去 upgrade，`peers.get(id)` 查不到 → 401；
+    /// 而 URLSession 收到一个不是 101 的 upgrade 响应，报的就是
+    /// `NSURLErrorBadServerResponse (-1011) 服务器发出错误的响应`。
+    /// 截图里那三条「事件流没开起来 · Code=-1011」全是它。
+    ///
+    /// 所以：**一条 socket 配一张新 cookie**，握手和开 socket 必须成对。
+    /// 这份存的是最新那张，rpc 也用它 —— 这样 HTTP 和 WS 永远同一个 peer
+    private var authCookie: String = ""
     private var sessionId: String?
     private var socket: URLSessionWebSocketTask?
     /// 每关一次 socket 就 +1。**收尾的那次关闭要认代数** ——
@@ -559,9 +610,20 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     // MARK: - 握手
 
     /// dsh web 认 URL 上的 token：GET /connect?token=…&interactions=answer
-    /// 会回 302 + 一张 HttpOnly cookie，之后所有 /api 都靠它
-    private func handshake(_ t: (base: String, token: String)) async throws {
-        if boundBase == t.base { return }
+    /// 会回 **302 + 一张 HttpOnly cookie**，之后所有 /api 和 WebSocket 升级都靠它。
+    ///
+    /// 三件必须做对的事，错一件就是截图里那三条报错：
+    ///
+    ///   ① **认 token，不认 base。** 引擎重启会复用端口，base 一字不差，
+    ///      只有 token 是新的。以前只看 base 就 return，拿死 cookie 去发 → 401
+    ///   ② **必须拦住 302 自动跳转。** cookie 在 302 那一条的响应头上；
+    ///      URLSession 默认跟到 `./api/remote.mux`，那一条是 404，响应里
+    ///      **没有** Set-Cookie —— 跟着跳就等于把 cookie 丢了（见 `RedirectBlocker`）
+    ///   ③ **握手和开 socket 必须紧挨着。** 这张 cookie 的 peer 和 socket
+    ///      同一条命，中间插别的操作没意义。调用方照 `connectChannel` 的顺序走
+    private func handshake(_ t: (base: String, token: String), force: Bool = false) async throws {
+        let stamp = "\(t.base)|\(t.token)"
+        if !force, boundAuth == stamp, !authCookie.isEmpty { return }
         guard var comps = URLComponents(string: t.base) else { throw EngineChatError.badBase }
         comps.path = "/connect"
         comps.queryItems = [
@@ -570,35 +632,52 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         ]
         guard let url = comps.url else { throw EngineChatError.badBase }
 
-        // 302 会自动跟到 ./api/remote.mux（那条跟过去是 404 也无所谓，
-        // 我们要的是响应头里那张 cookie）
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(t.token)", forHTTPHeaderField: "Authorization")
-        _ = try? await session.data(for: req)
-
-        // 兜一层：万一 cookie 没进共享存储，直接把响应里的 Set-Cookie 手工塞进去
-        let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
-        if cookies.isEmpty {
-            let probe = try? await session.data(from: url)
-            if let http = probe?.1 as? HTTPURLResponse {
-                let headers = http.allHeaderFields
-                for (k, v) in headers where (k as? String)?.lowercased() == "set-cookie" {
-                    if let s = v as? String,
-                       let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": s],
-                                                       for: url).first {
-                        HTTPCookieStorage.shared.setCookie(cookie)
-                    }
-                }
-            }
+        req.httpMethod = "GET"
+        // 别让缓存把上一次的 302 拿回来
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let (_, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw EngineChatError.badResponse }
+        // 403 = Host/Origin 栅栏没过（不可能是我们，我们不带 Origin）；
+        // 401 = token 不对（引擎重启了，NearEngine 那边的 token 还没刷新）
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw EngineChatError.unauthorized
+        }
+        // 302 才是成功。200/404 说明跳转被跟走了，cookie 已经丢了
+        guard http.statusCode == 302 || http.statusCode == 303 else {
+            throw EngineChatError.http(http.statusCode)
         }
 
-        boundBase = t.base
-        // 别在这儿把 sessionId 清掉。清了就会重新 create，
-        // 引擎那边每重启一次就多一条空会话 —— 网页端一看全是新的
-        await closeSocket()
+        // 直接从这一条响应里取 cookie。**不从 `HTTPCookieStorage` 取** ——
+        // 那里的 cookie 会被 URLSession 合并、按 host 存，混着上一次的死凭证，
+        // 而我们需要的是"这一条 socket 专用的那一张"
+        let raw = http.value(forHTTPHeaderField: "Set-Cookie") ?? ""
+        guard let cookie = Self.firstCookiePair(raw), !cookie.isEmpty else {
+            throw EngineChatError.badResponse
+        }
+
+        authCookie = cookie
+        boundAuth = stamp
+    }
+
+    /// 从一条 `Set-Cookie` 里取 `name=value`（属性全丢掉）。
+    ///
+    /// 引擎回的形状（`browser-auth.ts` 的 `sessionCookie`）：
+    ///   `dsh-auth-<hash>=v2.<body>.<sig>; Max-Age=…; Path=/; Expires=…; HttpOnly; SameSite=Strict`
+    /// HttpOnly 只约束浏览器脚本，原生 URLSession 手工带头不受限
+    static func firstCookiePair(_ raw: String) -> String? {
+        guard !raw.isEmpty else { return nil }
+        // 多条 Set-Cookie 被 http 栈用逗号合并过：取第一条
+        let head = raw.split(separator: ";", maxSplits: 1,
+                             omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        let pair = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let eq = pair.firstIndex(of: "="), eq != pair.startIndex else { return nil }
+        return pair
     }
 
     private func cookieHeader(for url: URL) -> String {
+        _ = url
+        if !authCookie.isEmpty { return authCookie }
         let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
         return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
@@ -1001,10 +1080,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 } catch is CancellationError {
                     continuation.finish()
                 } catch EngineChatError.unauthorized {
-                    // cookie 过期了（引擎重启但端口复用，base 没变，握手被短路跳过）。
-                    // 清掉绑定，下一轮重新握。重连交给 onTermination 那段，
-                    // 这里别自己开通道 —— 会跟还在跑的 readLoop 抢同一条 socket
-                    self.boundBase = nil
+                    // cookie 过期了（引擎重启但端口复用，token 换了）。
+                    // 把绑定和 cookie 一起清掉，下一轮重新握。
+                    self.boundAuth = nil
+                    self.authCookie = ""
                     self.sessionId = nil
                     self.setConnection(.connecting)
                     continuation.finish(throwing: EngineChatError.unauthorized)
@@ -1053,6 +1132,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         if let s = socket, s.state == .running { return }
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+
+        // **建新 socket 必须配一张新 cookie，先握一次手。**
+        //
+        // 这是那三条 `-1011 / 401` 的最终落点。引擎侧一条 cookie 的 peer
+        // 只活到它的 socket 关闭为止（`rpc-host.ts` 的 `admitConnection`：
+        // `release()` 里 `peers.delete(peer.id)`，而 release 挂在 socket 的
+        // close 上）。所以：
+        //
+        //   旧 socket 一关 → 旧 peer 没了 → 旧 cookie 变成废纸
+        //   拿着这张废纸去 upgrade → 引擎回 401 → URLSession 当成
+        //   「服务器发出错误的响应（-1011）」抛出来
+        //
+        // 而 `stream()` 里的顺序正好是 handshake → … → stopIdlePump（关 socket）
+        // → openSocket。握手因为 token 没变被短路，cookie 还是旧的那张，
+        // 于是**每一轮都撞 1011**。截图里连续三条就是连发三轮。
+        //
+        // 现在把「握手」钉在「建 socket」里，谁也没法让它们分家
+        try await handshake(t, force: true)
+
         var ws = t.base
         if ws.hasPrefix("https://") {
             ws = "wss://" + String(ws.dropFirst(8))
@@ -1067,6 +1165,24 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         task.resume()
         socket = task
         socketGen &+= 1
+
+        // **等它真的升上来。**
+        //
+        // 以前 `resume()` 完就返回，把 socket 当活的。而 upgrade 被拒
+        // （401 / 409）是异步失败的 —— `send` 那一下才抛，或者干脆静默。
+        // 于是 `socket?.state == .running` 这个判据永远是 true，坏 socket
+        // 一直留着，**后面每一轮都在用它**，谁也不会去重开。
+        // 这就是「连着三条 1011，刷新一下又好了」那种味道。
+        //
+        // 引擎那边的拒绝很快（同一个进程、本地回环），200ms 足够看出结果
+        try await Task.sleep(nanoseconds: 200_000_000)
+        if task.state != .running {
+            task.cancel(with: .goingAway, reason: nil)
+            if socket === task { socket = nil }
+            authCookie = ""
+            boundAuth = nil
+            throw EngineChatError.socketClosed
+        }
     }
 
     /// 关 socket。返回关之前那个代数 —— 收尾时拿它判断「我关的是不是我自己那条」
@@ -1079,6 +1195,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        // **cookie 跟着 socket 一起作废。**
+        // 引擎侧那个 peer 是绑在 socket 上的（`admitConnection` 的 release
+        // 挂在 socket close 上），socket 一关它就没了。留着这张 cookie 只会
+        // 让后面每一条请求都吃 401 / 1011 —— 空掉它，谁要 socket 谁先握手
+        authCookie = ""
+        boundAuth = nil
         socketGen &+= 1        // 代数往前推：之后任何「按旧代数关」的请求都作废
         return socketGen
     }
@@ -1719,10 +1841,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     private func reconnectOnce() async -> Bool {
         guard let t = target else { return false }
-        // 重新握手一次：引擎重启过、端口复用过，cookie 可能早过期了
-        boundBase = nil
         do {
-            try await handshake(t)
+            // 顺序同 `stream()`：先停泵（它会顺手关掉旧 socket），
+            // 再 `openSocket` —— 那里面自己会握一次新手，cookie 一定是活的
             stopIdlePump()
             try await openSocket(t)
             do {
@@ -1801,6 +1922,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         socket = nil
         eventsStreamId = nil
         eventsClientId = nil
+        // 同 `closeSocket`：peer 跟着 socket 走，cookie 一起作废
+        authCookie = ""
+        boundAuth = nil
     }
 
     /// 空闲期（没有人在发消息）收到的正文帧。
