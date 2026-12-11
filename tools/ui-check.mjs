@@ -130,9 +130,25 @@ check('finishRound 不再摘回调',
 check('cancel 不再摘回调',
       !/func cancel\(\)[\s\S]{0,300}onEngineEvent = nil/.test(store));
 
-console.log('\n— 思考块别堆着 —');
-check('一轮跑完自动全部折叠',
-      /onChange\(of: store\.busy\)[\s\S]{0,700}openThinking\.removeAll\(\)/.test(chat));
+console.log('\n— 思考折叠四条需求 —');
+// 主人点名要的四条：流式时展开、结束即折、全局开关、用户意图优先、历史不闪。
+// 判据只能有一处（AppStore.thinkingIsOpen），UI 不许自己再存一套
+check('有唯一的判据 thinkingIsOpen', store.includes('func thinkingIsOpen(_ m: ChatMessage) -> Bool'));
+check('全局开关 autoCollapseThought', store.includes('var autoCollapseThought: Bool'));
+check('开关进设置（think.autoCollapse）',
+      readFileSync('ios/Near/SettingsData.swift', 'utf8').includes('key: "think.autoCollapse"'));
+check('用户意图优先（userTouchedThinking）', store.includes('var userTouchedThinking: Set<UUID>'));
+check('流式思考时展开（isStreamingThought）', store.includes('private func isStreamingThought'));
+check('开始写正文/调工具就不再算「在想」（characterPhase 可观察）',
+      store.includes('@Published private(set) var characterPhase'));
+check('UI 读判据、不再自己存 openThinking',
+      chat.includes('store.thinkingIsOpen(m)') && !stripComments(chat).includes('openThinking'));
+// 历史防抖：判据要求「是最后一条 + 这一轮在跑 + 阶段是 thinking」三者同时成立。
+// 历史消息不是最后一条、也不在跑 —— 一挂载就命中"折"，
+// 不存在「先展开再收起」那一下
+check('历史消息不会误判成正在思考（要求是最后一条）',
+      /isStreamingThought[\s\S]{0,400}let last = items\.last/.test(store));
+check('不在跑就不算正在思考', /isStreamingThought[\s\S]{0,200}runState\.isRunning/.test(store));
 
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',

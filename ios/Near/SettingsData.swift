@@ -6,6 +6,11 @@ enum RowKind {
     case sub(go: String?)
     case toggle(key: String, on: Bool)
     case segment(key: String, options: [String], pick: Int)
+    /// **竖排单选。** `segment` 那个是横着挤一行的，只适合「小 / 标准 / 大 / 特大」
+    /// 这种一两个字。四个中文长词（简洁 / 标准 / 详细 / 完全展开）横着排一行
+    /// 是塞不下的 —— 会挤成一坨，就是主人截图里那个样子。
+    /// 这个类型把标题和说明放上面，选项竖着一条一条列，右边打勾
+    case radio(key: String, options: [String], pick: Int)
     case input(key: String, value: String)
     case readonly(value: String)
     case action(cta: String, go: String?)
@@ -142,25 +147,30 @@ enum SettingsData {
     /// 这三样都是**本地偏好**（换个手机还该在），所以走 `AppStore.picks`，
     /// 不进引擎 —— 引擎那边没有对应设置项
     static let transcriptPage = SettingPage(title: "工作步骤", groups: [
+        SettingGroup(title: "思考过程", rows: [
+            SettingRow(label: "自动折叠",
+                       kind: .toggle(key: "think.autoCollapse", on: true),
+                       desc: "思考时展开，一开始写正文就收起。关掉就永远展开")
+        ]),
         SettingGroup(title: "工作步骤展示", rows: [
             SettingRow(label: "详细程度",
-                       kind: .segment(key: "transcript.level",
-                                      options: TranscriptLevel.allCases.map(\.title),
-                                      pick: TranscriptLevel.standard.rawValue),
+                       kind: .radio(key: "transcript.level",
+                                    options: TranscriptLevel.allCases.map(\.title),
+                                    pick: TranscriptLevel.standard.rawValue),
                        desc: "选择希望看到多少工具调用细节")
         ]),
         SettingGroup(title: "工作步骤收起时机", rows: [
             SettingRow(label: "收起时机",
-                       kind: .segment(key: "transcript.collapse",
-                                      options: CollapseTiming.allCases.map(\.title),
-                                      pick: CollapseTiming.completion.rawValue),
+                       kind: .radio(key: "transcript.collapse",
+                                    options: CollapseTiming.allCases.map(\.title),
+                                    pick: CollapseTiming.completion.rawValue),
                        desc: "选择何时自动收起工作步骤")
         ]),
         SettingGroup(title: "收起后显示的回复", rows: [
             SettingRow(label: "保留哪些",
-                       kind: .segment(key: "transcript.folded",
-                                      options: FoldedReplies.allCases.map(\.title),
-                                      pick: FoldedReplies.all.rawValue),
+                       kind: .radio(key: "transcript.folded",
+                                    options: FoldedReplies.allCases.map(\.title),
+                                    pick: FoldedReplies.all.rawValue),
                        desc: "工作步骤收起后，保留哪些助手回复")
         ])
     ])

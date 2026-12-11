@@ -406,6 +406,12 @@ struct SettingsView: View {
                 NearSegment(options: options, pick: store.binding(pick: key, fallback: pick))
             }
 
+        case .radio(let key, let options, let pick):
+            // **竖排单选。** 标题和说明在上面，选项一条一行，右边打勾。
+            // 横排那个 `NearSegment` 塞不下「简洁 / 标准 / 详细 / 完全展开」
+            // 这种四个中文长词 —— 会挤成一行看不清
+            radioRow(r, key: key, options: options, fallback: pick)
+
         case .input(let key, let value):
             Button {
                 editingRow = r
@@ -639,6 +645,61 @@ struct SettingsView: View {
     }
 
     // MARK: - 导航
+
+    /// 竖排单选那一行。标题 + 说明在上，选项一条一行。
+    ///
+    /// 为什么不用 `NearSegment`：那是横着一行排的小胶囊，四个中文字
+    /// （完全展开）横排放不下，整行会被压成一坨 —— 主人截图里就是这个。
+    /// 现在每条独占一行，右边打勾，跟系统设置里那种单选列表一样
+    private func radioRow(_ r: SettingRow, key: String,
+                          options: [String], fallback: Int) -> some View {
+        let binding = store.binding(pick: key, fallback: fallback)
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.label)
+                    .font(.system(.callout))
+                    .foregroundStyle(Palette.ink)
+                if let d = r.desc {
+                    Text(d)
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 13)
+            .padding(.bottom, 6)
+
+            VStack(spacing: 0) {
+                ForEach(Array(options.enumerated()), id: \.offset) { idx, name in
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                            binding.wrappedValue = idx
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(name)
+                                .font(.system(.subheadline))
+                                .foregroundStyle(binding.wrappedValue == idx
+                                                 ? Palette.ink : Palette.inkMuted)
+                            Spacer(minLength: 8)
+                            Image(systemName: "checkmark")
+                                .font(.system(.caption, weight: .bold))
+                                .foregroundStyle(Palette.blue)
+                                .opacity(binding.wrappedValue == idx ? 1 : 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPressStyle())
+                }
+            }
+            .padding(.bottom, 6)
+        }
+    }
 
     private func push(_ key: String) {
         withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {

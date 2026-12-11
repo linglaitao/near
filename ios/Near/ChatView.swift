@@ -67,9 +67,6 @@ struct ChatView: View {
     @State private var selectingText: SelectingText?
     /// 点了「分享为图片」之后要交给系统分享面板的那张图
     @State private var sharePNG: SharedPNG?
-    /// 哪些思考块被点开了。跟工具组一样：默认折成一行，
-    /// 点开就在消息流里往下摊（不弹面板 —— dsh 也是这么展开的）
-    @State private var openThinking: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
     /// 手动收起的工具组。跟 `openToolGroups` 一起构成「手动优先」——
@@ -335,18 +332,6 @@ struct ChatView: View {
                 }
             } else {
                 kbHeight = h
-            }
-        }
-        .onChange(of: store.busy) { on in
-            // **一轮跑完，思考全部收起来。**
-            //
-            // 以前展开过的思考块会一直摊在那儿：一轮里她可能想七八次，
-            // 每次都是一大段，跑完之后屏幕上全是灰色小字，正经回答被埋了。
-            // 收工就折回一行「思考 · 摘要」，想看再点
-            if !on, !openThinking.isEmpty {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                    openThinking.removeAll()
-                }
             }
         }
         .onChange(of: inputFocused) { on in
@@ -1223,9 +1208,20 @@ struct ChatView: View {
     ///
     /// 点开是**在消息流里往下摊开**，不弹面板 —— dsh 也是这么展开的。
     /// 长内容封顶 220 自己滚，不封的话一条长思考能把整页顶开
+    ///
+    /// **展开与否完全由 `store.thinkingIsOpen` 决定，这里不再自己存一份。**
+    ///
+    /// 以前这儿用 `openThinking` 这个本地集合：一进来是空的（= 全折），
+    /// 而"正在流式思考"要展开只能靠别处推。两套状态各记各的，于是
+    /// 「思考时该展开」「跑完该收」「用户点过要听用户的」「历史不许闪」
+    /// 四条谁都管不住谁 —— 主人看到的「思考一直展开」「全折叠也乱」
+    /// 就是两套账打架。
+    ///
+    /// 现在判据只有一处（`AppStore.thinkingIsOpen(_:)`），UI 纯被动。
+    /// 历史消息天然命中"折"，从挂载那一刻就是折的，没有先展开再收起
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
-        let open = openThinking.contains(m.id)
+        let open = store.thinkingIsOpen(m)
         let summary = Self.cleanThinkingSummary(
             running ? Self.lastThinkingLine(m.thinking)
                     : Self.firstThinkingLine(m.thinking)
@@ -1233,9 +1229,9 @@ struct ChatView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                Haptics.tap()
+                // 点一下 = 表态，这条从此不自动折叠（`userTouchedThinking`）
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    if open { openThinking.remove(m.id) } else { openThinking.insert(m.id) }
+                    store.toggleThinking(m.id)
                 }
             } label: {
                 HStack(spacing: 6) {

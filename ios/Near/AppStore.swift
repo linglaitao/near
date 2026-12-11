@@ -95,7 +95,14 @@ final class AppStore: ObservableObject {
     /// 这一轮她处在哪一段：想 → 跑工具 → 写回答。
     /// **由引擎事件推**，不是猜的：`assistant/attempt` 带 reasoning 就是"在想"，
     /// `tool/call` 就是"在跑命令"，只有正文 chunk 就是"在写"
-    private var characterPhase = "thinking"
+    /// 这一轮她处在哪一段：想 → 跑工具 → 写回答。
+    ///
+    /// **由引擎事件推**（`applyEngineBatch` 里），不是猜的。
+    /// 公开成 `@Published`：思考块要不要展开全靠它判 ——
+    /// 「一开始写正文/调工具就折叠」这件事必须有东西能观察到，
+    /// 以前它是个裸 private var，UI 想读读不到，只能另存一套状态，
+    /// 那就是两套账打架的源头
+    @Published private(set) var characterPhase = "thinking"
     /// 上一次真正推给角色的 phase。不记的话一直 "running" 时每批事件都会重推一遍
     private var pushedPhase = ""
 
@@ -980,6 +987,10 @@ final class AppStore: ObservableObject {
         var collected: [ChatItem] = []
         var state = runState
         var elapsedMs: Double?
+        // 先攒在本地变量里，这一批收完只赋一次。`characterPhase` 现在是
+        // `@Published`（思考块要观察它才知道该折了），一批里改十几次
+        // 就是十几次 UI 重算
+        var phase = characterPhase
 
         for event in batch {
             // **她正处在哪一段，就在这儿判。** 引擎事件是唯一真相：
@@ -990,12 +1001,12 @@ final class AppStore: ObservableObject {
             // 在那儿写 `characterPhase` 就和这里的读构成数据竞争
             switch event.type {
             case "tool/call", "tool/result":
-                characterPhase = "tool"
+                phase = "tool"
             case "assistant/attempt":
-                if Self.hasReasoning(event.data) { characterPhase = "thinking" }
-                else if Self.hasText(event.data) { characterPhase = "writing" }
+                if Self.hasReasoning(event.data) { phase = "thinking" }
+                else if Self.hasText(event.data) { phase = "writing" }
             case "turn/start":
-                characterPhase = "thinking"
+                phase = "thinking"
             default:
                 break
             }
@@ -1011,6 +1022,8 @@ final class AppStore: ObservableObject {
             for item in collected { Self.upsert(item, into: &next, optimistic: &optimistic) }
             items = next          // 一次赋值 = 一次通知
         }
+        // 这一批判出来的阶段，一次写进去
+        if characterPhase != phase { characterPhase = phase }
         // 游标跟着 reducer 往前走：兜底轮询拿它要"这之后"的记录
         seqCursor.store(reducer.maxSeq)
         applyRunState(state, elapsedMs: elapsedMs)
@@ -1832,6 +1845,73 @@ final class AppStore: ObservableObject {
     /// 哪些轮的工作步骤被收起了。键是「轮次」，不是单条消息 ——
     /// 一轮里的工具、思考要一起折
     @Published var collapsedRounds: Set<String> = []
+
+    /// **用户在哪些消息上手动碰过折叠开关。**
+    ///
+    /// 需求第 3 条：手动点开（或点收）过的那条，**不再自动折叠**。
+    /// 键是 `ChatMessage.id`，按条记而不是按轮 —— 一轮里他只想留住某一小段
+    /// 思考的情况是真实的
+    @Published var userTouchedThinking: Set<UUID> = []
+
+    /// 全局开关：思考流式输出时展开、一结束就自动折叠。
+    /// 关掉 = 永远展开（需求第 2 条）。值走本地偏好，不进引擎
+    var autoCollapseThought: Bool {
+        toggles["think.autoCollapse"] ?? true
+    }
+
+    /// 一条思考该不该现在展开。**这是唯一的判据，UI 只读它。**
+    ///
+    /// 四条规则按优先级：
+    ///   ① 用户碰过这条 → 听用户的（`userTouchedThinking`）
+    ///   ② 全局开关关了 → 永远展开
+    ///   ③ 这条还在流式思考（它就是最后一条、而且当前阶段是 thinking）→ 展开
+    ///   ④ 其余 → 折起来
+    ///
+    /// **历史记录天然是折的**：加载回来的消息不是最后一条、阶段也不是 thinking，
+    /// 一进来就命中 ④，没有"先展开再收起"那一下（需求第 4 条）
+    func thinkingIsOpen(_ m: ChatMessage) -> Bool {
+        if userTouchedThinking.contains(m.id) { return manualThinkingOpen.contains(m.id) }
+        guard autoCollapseThought else { return true }
+        return isStreamingThought(m)
+    }
+
+    /// 用户手动点过的那几条，现在是开着还是关着。
+    /// 跟 `userTouchedThinking` 配对使用
+    @Published var manualThinkingOpen: Set<UUID> = []
+
+    /// 这条消息是不是"此刻正在流式思考"。
+    ///
+    /// 判据：它是最后一条她说的、当前阶段是 `thinking`、而且这一轮在跑。
+    /// 三个都成立才是 —— 少一个都会让历史里的旧消息误判成"还在想"
+    private func isStreamingThought(_ m: ChatMessage) -> Bool {
+        guard m.role == .her, !m.thinking.isEmpty else { return false }
+        guard runState.isRunning, characterPhase == "thinking" else { return false }
+        guard let last = items.last, case .msg(let tail) = last else { return false }
+        return tail.id == m.id
+    }
+
+    /// 点一下某条思考的折叠开关。
+    ///
+    /// 点完记进 `userTouchedThinking` —— 这条从此不再自动折叠（需求第 3 条）。
+    /// 当前是开着的就关掉，反之打开
+    func toggleThinking(_ id: UUID) {
+        Haptics.tap()
+        let wasOpen = thinkingIsOpen(id)
+        userTouchedThinking.insert(id)
+        if wasOpen {
+            manualThinkingOpen.remove(id)
+        } else {
+            manualThinkingOpen.insert(id)
+        }
+    }
+
+    /// 按 id 查这条思考该不该展开（`toggleThinking` 用）
+    private func thinkingIsOpen(_ id: UUID) -> Bool {
+        for item in items {
+            if case .msg(let m) = item, m.id == id { return thinkingIsOpen(m) }
+        }
+        return false
+    }
 
     /// 这一轮叫什么。用最后一条消息的 id 顶 ——
     /// 一轮里最后那条会换（流式追加），所以不能拿它当稳定键
