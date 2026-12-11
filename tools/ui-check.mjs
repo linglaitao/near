@@ -117,6 +117,30 @@ check('简洁档不画工具行、完全展开档全摊',
       chat.includes('level == .compact') && chat.includes('level == .verbose'));
 check('收起时机接进收尾', store.includes('autoCollapseIfNeeded()'));
 
+console.log('\n— 工具卡片：默认折一行，点开才展 —');
+check('工具组默认折叠（只判 openToolGroups）',
+      /toolGroupStack[\s\S]{0,900}let open = openToolGroups\.contains/.test(chat));
+check('不再有 closedToolGroups 第二套状态',
+      !stripComments(chat).includes('closedToolGroups'));
+check('右箭头展开时转 90°（照 fish-pocket 的 FoldRow）',
+      /chevron\.right[\s\S]{0,200}rotationEffect\(\.degrees\(open \? 90 : 0\)\)/.test(chat));
+
+console.log('\n— 用时要有分和小时 —');
+check('有 durationText（秒/分秒/时分秒三档）',
+      /static func durationText[\s\S]{0,700}total \/ 3600/.test(chat));
+check('状态条用它，不再只写「N 秒」',
+      chat.includes('durationText(elapsed)') && !chat.includes('"用时 \\(elapsed) 秒"'));
+
+console.log('\n— assistant-stream 的 index 不是片序号 —');
+const svcSrc2 = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
+const svcCode2 = svcSrc2.split('\n')
+  .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+  .join('\n');
+check('不再拿 index 判跳号（会误杀正常正文）',
+      !svcCode2.includes('stream/gap') && !svcCode2.includes('liveNextIndex'));
+check('follow + assistantStream 还在', svcSrc2.includes('"session/follow"') &&
+      svcSrc2.includes('"assistantStream": true'));
+
 console.log('\n— 实时事件不能丢 —');
 // 主人报的：「后端都开始了，前端连个屁都不显示，退出会话刷新一次才有」。
 // 根因是 onEngineEvent 只在 send() 里挂、finishRound() 里摘 ——

@@ -439,12 +439,31 @@ final class AppStore: ObservableObject {
     /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
     private var applyingPermissionFromEngine = false
 
-    /// **主人手动选过、而引擎还没采纳的那一档。**
+    /// **主人手动选过的那一档。它压过引擎回读，直到引擎真的采纳。**
     ///
     /// 引擎只能写「默认档」，改不了已有会话的 `permissions.currentValue`。
     /// 不记这一份的话，`refreshPermissionMode()` 一读投影就把选择拨回去了 ——
-    /// 界面上就是「怎么选都不变」。等引擎真的回读成这个值，它自动清掉
-    var pickedModeValue: String?
+    /// 界面上就是「怎么选都不变」。
+    ///
+    /// **持久化到本地偏好**（`texts["permission.picked"]`）：以前它是内存变量，
+    /// App 一重启就没了，于是一进「探索未至之境」那页又显示引擎的默认档
+    /// （完全访问）—— 主人以为选择丢了。
+    ///
+    /// 为什么不按索引存：`AgentMode.all` 的顺序是引擎给的，引擎一改顺序
+    /// 索引就指错档。存 value 原文最稳
+    var pickedModeValue: String? {
+        get {
+            let v = texts["permission.picked"] ?? ""
+            return v.isEmpty ? nil : v
+        }
+        set {
+            if let newValue, !newValue.isEmpty {
+                texts["permission.picked"] = newValue
+            } else {
+                texts.removeValue(forKey: "permission.picked")
+            }
+        }
+    }
 
     /// 引擎声明的 preset 清单（`agentPresets/list`）。
     ///
@@ -782,12 +801,19 @@ final class AppStore: ObservableObject {
     func refreshPermissionMode() {
         let mode = EnginePermission.shared.mode
         let target: AgentMode
-        if let picked = pickedModeValue, picked != mode.value {
-            // 主人选的那个还没被引擎采纳：显示他选的，别拨回去
-            target = AgentMode.describe(picked, name: EnginePermission.shared
-                .presets.first(where: { $0.value == picked })?.name ?? picked)
+        // **主人选过的那个优先，一直有效。**
+        //
+        // 以前这里是「引擎对上就清掉覆盖」。问题：引擎永远不会对上 ——
+        // 它改不了已有会话的投影，新会话又还没建。于是每次回读都把
+        // 界面拨回完全访问（空会话页那格就是它）。
+        //
+        // 现在覆盖不清了：主人选了就是选了，存在本地偏好里，
+        // 引擎什么时候采纳都行。他要改主意再点一次就好
+        if let picked = pickedModeValue, !picked.isEmpty {
+            let name = EnginePermission.shared.presets
+                .first(where: { $0.value == picked })?.name ?? picked
+            target = AgentMode.describe(picked, name: name)
         } else {
-            pickedModeValue = nil      // 引擎对上了，覆盖撤掉
             target = mode
         }
         guard currentMode.name != target.name else { return }

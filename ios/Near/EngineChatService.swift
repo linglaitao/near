@@ -607,13 +607,16 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private var followCursor = -1
 
     /// 这一轮正在流式输出的活字（`assistantStream` 给的那种）。
-    /// 键是分片 `index` —— 引擎会并发推文字、思考、工具参数三条，
-    /// 各自按 index 分道攒，混在一起会串行
+    /// **`index` 是「内容块编号」，不是「片序号」。**
+    ///
+    /// 一条回复里可以有多段思考、多段正文，每段各是一个块，`index` 会
+    /// 0（思考）→ 1（正文）→ 0（下一段思考）这样来回。
+    /// 所以这里**绝不能**拿它判跳号 —— 上一版那么干，把正常正文当缺口扔了，
+    /// 诊断页刷了 100 条 `stream/gap {"expect":1,"got":2}`。
+    /// 它只用来区分「同时到了三条不同块的分片」。
     private var liveAttempt: String?
     private var liveText: [Int: String] = [:]
     private var liveReason: [Int: String] = [:]
-    /// 下一片该到的 `index`。跳号说明丢片，那片不要（等重连快照补）
-    private var liveNextIndex = 0
     private var observer: Task<Void, Never>?
 
     /// 转发事件流（`$events`）的 streamId。审批只在这条流上出现 ——
@@ -2330,7 +2333,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             liveAttempt = attempt
             liveText.removeAll()
             liveReason.removeAll()
-            liveNextIndex = 0
             let turn = EngineJSON.int(f["turn"]) ?? 0
             let step = EngineJSON.int(f["step"]) ?? 0
             // 让 reducer 知道新一轮开始了（它按 turn-step 记账）
@@ -2358,18 +2360,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             let index = EngineJSON.int(chunk["index"]) ?? 0
             let text = EngineEventReducer.chunkText(chunk)
 
-            // **跳号就丢掉这一片并等重连补齐。**
+            // **`index` 是「内容块编号」，不是「片序号」—— 别拿它判跳号。**
             //
-            // 协议要求 chunk 的 `index` 从 0 连续（`docs/webui/protocol.md`）。
-            // 跳号说明中间丢了片 —— 拼上去会得到残缺的句子，
-            // 而 `follow` 一断一重开就会带新快照，能自己补回来。
-            // 鱼袋这一条没做，接了会静默显示残缺正文
-            if index > liveNextIndex {
-                recordUnknown("stream/gap", raw: ["expect": liveNextIndex, "got": index],
-                              note: "assistant-stream 跳号，等快照补")
-                return
-            }
-            liveNextIndex = index + 1
+            // 实测（诊断页那屏）：一条回复里
+            //   reasoning-delta 533 片 · text-delta 90 片
+            //   而 index 是 0（思考块）→ 1（正文块）→ 0（下一个思考块）…
+            // 因为一条回复可以有多段思考、多段正文，每段各是一个「块」。
+            // 我上一版把它当片序号判连续，于是 expect 1 got 2 刷了 100 条
+            // 「stream/gap」，还把那一片正文扔了 —— 界面上就是缺字。
+            //
+            // 真正的丢片检测要靠 `revision`（协议要求一连接内严格 +1），
+            // 那个另算。这里不拦。
 
             switch chunk["type"] as? String {
             case "text-delta":
@@ -2432,7 +2433,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         liveAttempt = nil
         liveText.removeAll()
         liveReason.removeAll()
-        liveNextIndex = 0
     }
 
     private func interrupt() async {
@@ -2533,7 +2533,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 let stream = value["assistantStream"] as? [String: Any] ?? [:]
                 if let active = stream["activeAttempt"] as? [String: Any] {
                     liveAttempt = active["attemptId"] as? String
-                    liveNextIndex = EngineJSON.int(active["nextIndex"]) ?? 0
                     // 这一轮的文字从快照的 records 里已经有了，缓冲从空开始接
                     liveText.removeAll()
                     liveReason.removeAll()

@@ -71,9 +71,6 @@ struct ChatView: View {
     @State private var sharePNG: SharedPNG?
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
-    /// 手动收起的工具组。跟 `openToolGroups` 一起构成「手动优先」——
-    /// 两个集合都没有时才按「收起时机」自动判
-    @State private var closedToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
     ///
     /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
@@ -1422,32 +1419,28 @@ struct ChatView: View {
     }
 
     /// 多条时的折叠组
+    ///
+    /// **默认折叠成一行，点开才展开。** 照鱼袋的 `FoldRow`：
+    ///   一行 = 状态图标 + 「跑了 N 个命令」+ 右箭头（展开时转 90°）
+    ///   点开 = 逐条列明细
+    ///
+    /// 以前这里是「手动 > 自动」三态判断（`openToolGroups` / `closedToolGroups` /
+    /// `collapsedRounds`），越叠越乱、怎么都判不对。现在只留一个 `open`，
+    /// 默认 false，点一下翻转 —— 跟思考那一行同一个路子
     private func toolGroupStack(_ g: ToolGroup) -> some View {
-        // **展不展开：手动 > 自动。**
-        //
-        // `openToolGroups` 里存的是「被我手动点开过的」，`closedToolGroups`
-        // 是「手动收起的」。两个都没有时才按规则自动判：
-        //   · 这一轮已经被「收起时机」收掉 → 折
-        //   · 还在跑 → 折（跑的时候摊开会一直长，看着乱）
-        //   · 其余 → 展开（跑完了，让人一眼看见她干了什么）
-        let round = store.roundKey(for: g.id)
-        let autoCollapsed = store.collapsedRounds.contains(round)
-        let manualOpen = openToolGroups.contains(g.id)
-        let manualClosed = closedToolGroups.contains(g.id)
-        let open = manualOpen || (!manualClosed && !autoCollapsed && !g.isRunning)
+        let open = openToolGroups.contains(g.id)
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    // 两个集合互斥：点开的就记进 open、从 closed 里摘掉；
-                    // 收起的反过来。这样「手动」永远压过「自动」
-                    if open {
-                        openToolGroups.remove(g.id)
-                        closedToolGroups.insert(g.id)
-                    } else {
-                        closedToolGroups.remove(g.id)
-                        openToolGroups.insert(g.id)
+                    // 点一下就是翻转。不记第二套状态 —— 一个集合就够
+                    withAnimation(.snappy) {
+                        if open {
+                            openToolGroups.remove(g.id)
+                        } else {
+                            openToolGroups.insert(g.id)
+                        }
                     }
                 }
             } label: {
@@ -1468,9 +1461,11 @@ struct ChatView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                    // 照着鱼袋：右箭头，展开时转 90° 朝下。比上下箭头更轻
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(Palette.faint)
+                        .rotationEffect(.degrees(open ? 90 : 0))
 
                     Spacer(minLength: 0)
                 }
@@ -1971,17 +1966,29 @@ struct ChatView: View {
         }
     }
 
+    /// 一段用时 → 人话。**照鱼袋 `TimelineFormat.duration` 的写法**：
+    ///   45 秒 · 1分2秒 · 1小时0分0秒
+    ///
+    /// 以前这里只会写「N 秒」—— 跑到两三分钟就是「用时 180 秒」，
+    /// 读的人还得自己除。鱼袋那边直接用分秒、时分秒两档
+    static func durationText(_ seconds: Int) -> String {
+        let total = max(0, seconds)
+        if total < 60 { return "\(total) 秒" }
+        if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
+        return "\(total / 3600) 小时 \(total / 60 % 60) 分 \(total % 60) 秒"
+    }
+
     /// 状态文案。读的是 `stateKey` / `busy` / `elapsed` / `elapsedKnown` 四个**只读**字段 ——
     /// 具体状态怎么推出来的归引擎事件那条线管，这边只管摆在哪、长什么样。
     ///
-    /// `elapsedKnown == false` 时**不许**显示「用时 N 秒」：引擎不给时间戳的时候
+    /// `elapsedKnown == false` 时**不许**显示用时：引擎不给时间戳的时候
     /// 那个数字就是个不动的死值，看着跟卡住了没区别
     private static func statusLine(_ key: String,
                                    busy: Bool,
                                    elapsed: Int,
                                    elapsedKnown: Bool) -> String? {
         guard busy else { return nil }
-        let secs = (elapsedKnown && elapsed > 0) ? "，用时 \(elapsed) 秒" : ""
+        let secs = (elapsedKnown && elapsed > 0) ? "，用时 \(durationText(elapsed))" : ""
         switch key {
         // 引擎事件推出来的四个（现在是这套）
         case "running": return "正在跑\(secs)"
@@ -2626,14 +2633,20 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
             }
-            // **面板直接贴屏幕底。**
+            // **面板要避让底栏。**
             //
-            // 以前尾巴上留 `28 + Screen.bottom` 的空，而 `plusSheet` 又挂在
-            // `safeAreaInset(edge: .bottom)` 里 —— 那截 inset 已经被输入条
-            // 占掉了，再留这么多空，面板整块就被顶到屏幕中段，
-            // 看着「这么高干嘛」。现在只留底部安全区（home 指示条那一小条），
-            // 圆角自己把下缘收住
-            .padding(.bottom, Screen.bottom)
+            // 两个坑叠在一起：
+            //   ① 它挂在 `.safeAreaInset(edge: .bottom)` 里，那截 inset 已被
+            //      输入条占掉 —— 以前底下又留 `28 + Screen.bottom`，
+            //      整块被顶到屏幕中段（「这么高干嘛」）
+            //   ② 但也不能真贴屏幕底：**底栏是系统 TabView 画的，它画在
+            //      所有页面内容之上**，任何页面里的 overlay 都盖不住它。
+            //      所以面板下缘必须停在底栏上沿，否则那一行会被底栏吃掉
+            //      （主人：「加号点开会被底部的底栏挡住」）
+            //
+            // `Palette.dockH`（56）就是底栏那条的高度。加上底部安全区，
+            // 再给 8pt 缝，正好坐在它上面
+            .padding(.bottom, Palette.dockH + Screen.bottom + 8)
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
                 GlassSurface(radius: 34, thin: false, veil: 0, border: true,
