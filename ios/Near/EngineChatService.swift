@@ -1166,22 +1166,45 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         socket = task
         socketGen &+= 1
 
-        // **等它真的升上来。**
+        // **这里不睡等升级结果。**
         //
-        // 以前 `resume()` 完就返回，把 socket 当活的。而 upgrade 被拒
-        // （401 / 409）是异步失败的 —— `send` 那一下才抛，或者干脆静默。
-        // 于是 `socket?.state == .running` 这个判据永远是 true，坏 socket
-        // 一直留着，**后面每一轮都在用它**，谁也不会去重开。
-        // 这就是「连着三条 1011，刷新一下又好了」那种味道。
+        // 试过 `sleep` 200ms 再看 `task.state` —— 那是错的：`resume()` 一调
+        // 它就是 `.running`，握手还没完成时也是 `.running`，拿它判实际升级
+        // 成功与否查不出来，只会每轮白等 200ms。
         //
-        // 引擎那边的拒绝很快（同一个进程、本地回环），200ms 足够看出结果
-        try await Task.sleep(nanoseconds: 200_000_000)
-        if task.state != .running {
-            task.cancel(with: .goingAway, reason: nil)
-            if socket === task { socket = nil }
-            authCookie = ""
-            boundAuth = nil
-            throw EngineChatError.socketClosed
+        // 升级失败的真实信号是**第一条 send 抛错**（upgrade 被拒时 URLSession
+        // 会把 -1011 抛在发送上）。所以判据放在 `send` 那一层：
+        // 见 `sendFrame`，失败就把 socket 清掉，下一轮自然重开
+    }
+
+    /// 往当前 socket 发一帧。**失败就把 socket 作废**，别留坏连接给下一轮。
+    ///
+    /// 为什么要封一层：upgrade 被拒（401 / 409）是异步暴露的，第一条 `send`
+    /// 才抛。以前 send 抛了错直接往外扔，`socket` 变量还留着那个坏对象，
+    /// 而 `stream()` 的判据是 `socket?.state != .running` —— 坏 task 的 state
+    /// 仍是 `.running`，于是**后面每一轮都在复用它**，谁也不会重开。
+    /// 表现正是「连着三条 1011，刷新一下又好了」。
+    private func sendFrame(_ frame: [String: Any]) async throws {
+        guard let socket = socket else { throw EngineChatError.socketClosed }
+        let data = try JSONSerialization.data(withJSONObject: frame)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw EngineChatError.badResponse
+        }
+        do {
+            // 必须是 **text 帧**。引擎那侧收到 isBinary 直接
+            // close(1003, "text messages required")，它自己发的也是 text
+            try await socket.send(.string(text))
+        } catch {
+            // 这条 socket 死了。连 cookie 一起作废 —— 引擎侧那个 peer
+            // 跟着 socket 走，留着它也没用
+            self.socket?.cancel(with: .goingAway, reason: nil)
+            self.socket = nil
+            self.observeStreamId = nil
+            self.eventsStreamId = nil
+            self.eventsClientId = nil
+            self.authCookie = ""
+            self.boundAuth = nil
+            throw error
         }
     }
 
@@ -1218,7 +1241,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///   回话走一元 `POST /api/$events/result`（`REMOTE_EVENT_RESULT_ENDPOINT`）。
     /// 这条流要求 `interactions=answer` 的 peer —— 我们握手时带的就是它
     private func openEventStream() async throws {
-        guard let socket = socket else { throw EngineChatError.socketClosed }
         let streamId = "events-\(UUID().uuidString.prefix(8))"
         let frame: [String: Any] = [
             "type": "open",
@@ -1226,10 +1248,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             "endpoint": "$events",
             "payload": ["args": [String: Any]()]
         ]
-        let data = try JSONSerialization.data(withJSONObject: frame)
-        guard let text = String(data: data, encoding: .utf8) else { throw EngineChatError.badResponse }
         // 同 `observe`：发成功了才记，失败不能留下假的「已订阅」标记
-        try await socket.send(.string(text))
+        try await sendFrame(frame)
         eventsStreamId = streamId
         eventsClientId = nil
     }
@@ -1994,7 +2014,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     /// 订阅某个会话的事件流：帧里带 assistant/* —— 正文就在那儿
     private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
-        guard let socket = socket else { throw EngineChatError.socketClosed }
+        _ = t
         let streamId = "observe-\(UUID().uuidString.prefix(8))"
         let frame: [String: Any] = [
             "type": "open",
@@ -2002,16 +2022,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             "endpoint": "session/observeEvent",
             "payload": ["args": ["request": ["address": ["kind": "session", "sessionId": sessionId]]]]
         ]
-        let data = try JSONSerialization.data(withJSONObject: frame)
-        guard let text = String(data: data, encoding: .utf8) else { throw EngineChatError.badResponse }
         // 必须是 **text 帧**。引擎那侧（dsh-api-gateway/lib/index.js:432-437）
         // 收到 isBinary 直接 close(1003, "text messages required")，
         // 而它自己发出去的也是 text 帧（同文件 :551-564）
         //
         // **发成功了才记 streamId。** 先记后发的话，send 一失败就留下一个
         // 「已经订阅了」的假标记，`syncObserveStream` 从此再也不补 ——
-        // 界面看着连着、正文永远不来
-        try await socket.send(.string(text))
+        // 界面看着连着、正文永远不来。
+        // 走 `sendFrame`：它失败时会把这条 socket 和 cookie 一起作废
+        try await sendFrame(frame)
         observeStreamId = streamId
     }
 

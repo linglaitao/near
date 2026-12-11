@@ -61,10 +61,14 @@ console.log('\n— ③ 订阅结束要清标记，否则永远不补 —');
 const loop = seg('private func readLoop', 'private func handle(event');
 check('readLoop 收到 end 清 observeStreamId', loop.includes('observeStreamId = nil'));
 check('readLoop 收到 error 也清', /observeStreamId = nil[\s\S]{0,600}throw EngineChatError\.remote/.test(loop));
+// 发帧统一走 `sendFrame`（它在失败时会把 socket 和 cookie 一起作废），
+// 所以断言改成「先 sendFrame 成功、再记 streamId」—— 顺序反了就是假标记
 check('observe 先发后记 streamId（失败不留假标记）',
-      /try await socket\.send[\s\S]{0,80}observeStreamId = streamId/.test(svc));
+      /try await sendFrame\(frame\)\s*\n\s*observeStreamId = streamId/.test(svc));
 check('openEventStream 同样先发后记',
-      /try await socket\.send[\s\S]{0,80}eventsStreamId = streamId/.test(svc));
+      /try await sendFrame\(frame\)\s*\n\s*eventsStreamId = streamId/.test(svc));
+check('所有 socket.send 都收进 sendFrame 了',
+      (svc.match(/try await socket\.send\(/g) || []).length === 1);
 
 console.log('\n— ④ socket 不该跟轮次绑 —');
 const term = seg('continuation.onTermination', 'private func openSocket');
