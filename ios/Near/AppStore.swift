@@ -1824,25 +1824,19 @@ final class AppStore: ObservableObject {
     /// 一轮里的工具、思考要一起折
     @Published var collapsedRounds: Set<String> = []
 
-    /// **用户在哪些消息上手动点开过。**
+    /// **思考默认全部折叠。** 参照 `xyk-123/dsh-iphone` 的做法
+    /// （`ReasoningView` 里就一句 `@State private var expanded = false`）：
+    /// 默认折，点开才展开，没有任何自动判断。
     ///
-    /// 只有点过的才展开，其余**全部折叠** —— 不管是在流式输出、刚跑完、
-    /// 还是历史记录。
+    /// 我前几版在这儿加了「流式时展开 / 跑完再折 / 全局开关 / 阶段判断」，
+    /// 四套逻辑互相打架，越改越乱。现在只留一条：点开过的才展。
     @Published var userTouchedThinking: Set<UUID> = []
 
-    /// 一条思考该不该展开。**就一条规则：我点开过的那条展开，其余全折。**
-    ///
-    /// 主人连着几轮说的都是「思考过程全部折叠」—— 不是"流式时展开、跑完再折"
-    /// 那一套。所以自动判断整个去掉了：没有阶段、没有时机、没有全局开关。
-    /// 默认就是一条一条折成「思考 · 摘要」，想看哪条点哪条。
-    ///
-    /// 历史记录天然也是折的：`userTouchedThinking` 是空的，全命中 false，
-    /// 一挂载就折，没有"先展开再收起"
     func thinkingIsOpen(_ m: ChatMessage) -> Bool {
         userTouchedThinking.contains(m.id)
     }
 
-    /// 点一下某条思考：展开 ↔ 折叠。点了记下来，重新渲染也保持
+    /// 点一下某条思考：展开 ↔ 折叠
     func toggleThinking(_ id: UUID) {
         Haptics.tap()
         if userTouchedThinking.contains(id) {
