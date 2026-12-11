@@ -130,17 +130,19 @@ check('finishRound 不再摘回调',
 check('cancel 不再摘回调',
       !/func cancel\(\)[\s\S]{0,300}onEngineEvent = nil/.test(store));
 
-console.log('\n— 思考：默认全部折叠 —');
-// 主人连着几版说的都是「思考过程全部折叠」—— 不是"流式展开、跑完再折"。
-// 判据只剩一条：点开过的那条展开，其余全折
-check('判据只有"点开过"，没有自动判断',
-      /func thinkingIsOpen\(_ m: ChatMessage\) -> Bool \{\s*\n\s*userTouchedThinking\.contains\(m\.id\)/.test(store));
-check('自动判断整套已删干净（没有 isStreamingThought / 全局开关）',
-      !stripComments(store).includes('isStreamingThought') &&
-      !stripComments(store).includes('autoCollapseThought'));
-check('UI 读判据、不再自己存 openThinking',
-      chat.includes('store.thinkingIsOpen(m)') && !stripComments(chat).includes('openThinking'));
-check('点一下记进 userTouchedThinking', store.includes('userTouchedThinking.insert(id)'));
+console.log('\n— 思考：一行摘要 + sheet 看全文（照 fish-pocket）—');
+check('消息流里只画一行摘要（Button 包住）',
+      /private func thinkingBlock\(_ m: ChatMessage\) -> some View \{[\s\S]{0,400}return Button \{/.test(chat));
+check('点开是弹 sheet，不就地摊开',
+      chat.includes('inspectThinking = ThinkingSheetText(') &&
+      chat.includes('.sheet(item: $inspectThinking)'));
+check('有 ThinkingSheetText 这个 item 类型', chat.includes('struct ThinkingSheetText: Identifiable'));
+check('有思考全文的 sheet 本体', chat.includes('private func thinkingSheet('));
+check('摘要走 ReasoningSummary 那套（流式取最新段首行）',
+      chat.includes('cleanThinkingSummary') && chat.includes('lastThinkingLine'));
+check('长按能复制', /thinkingBlock[\s\S]{0,2500}UIPasteboard\.general\.string = m\.thinking/.test(chat));
+check('还在流的时候不给引用', /thinkingBlock[\s\S]{0,3000}if !running \{/.test(chat));
+check('UI 不再自己存 openThinking', !stripComments(chat).includes('openThinking'));
 
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',

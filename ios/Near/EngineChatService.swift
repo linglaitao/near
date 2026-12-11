@@ -599,6 +599,21 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 单看 `observeStreamId == nil` 判不出来 —— 它会一直挂着旧值
     private var observeGen = -1
     private var observeStreamId: String?
+
+    /// `session/follow` 读到哪儿了（排他游标）。
+    ///
+    /// 快照帧和增量帧都带它。重连后快照会把已经收过的再给一遍，
+    /// 靠它跳过；不跳的话同一条消息会上两次屏
+    private var followCursor = -1
+
+    /// 这一轮正在流式输出的活字（`assistantStream` 给的那种）。
+    /// 键是分片 `index` —— 引擎会并发推文字、思考、工具参数三条，
+    /// 各自按 index 分道攒，混在一起会串行
+    private var liveAttempt: String?
+    private var liveText: [Int: String] = [:]
+    private var liveReason: [Int: String] = [:]
+    /// 下一片该到的 `index`。跳号说明丢片，那片不要（等重连快照补）
+    private var liveNextIndex = 0
     private var observer: Task<Void, Never>?
 
     /// 转发事件流（`$events`）的 streamId。审批只在这条流上出现 ——
@@ -2244,11 +2259,37 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
         _ = t
         let streamId = "observe-\(UUID().uuidString.prefix(8))"
+        // **换成 `session/follow`，这是鱼袋的做法，也是「感觉有延迟」的解药。**
+        //
+        // 以前用的是 `session/observeEvent`，请求体只有 address ——
+        // 一条**纯被动的 surface 事件流**，参数里没有 `assistantStream`。
+        // 而引擎的 `assistantStream` 描述原文是：
+        //   「Include process-local assistant presentation frames for the Web client.」
+        // 也就是**正文分片要带这个开关才会推**。不带它，App 拿到的只是
+        // 会话状态类事件，正文要么等一大段攒好、要么干脆没有 ——
+        // 表现就是「消息和后端有延迟」「第二条起空白」。
+        //
+        // 鱼袋（`SessionModel.start()`）用的是：
+        //   session/follow {
+        //     request: {
+        //       address: {kind:"session", sessionId},
+        //       assistantStream: true,
+        //       maxMessages: 500,
+        //       turnWindow: {minMessages: 50, minTurns: 2}
+        //     }
+        //   }
+        // 它是**快照 + 增量**的长流：一上来先把这条会话目前的窗口整片给出来
+        // （所以断线重连、切回前台都能自己补齐），之后推增量，断了重开即可。
         let frame: [String: Any] = [
             "type": "open",
             "streamId": streamId,
-            "endpoint": "session/observeEvent",
-            "payload": ["args": ["request": ["address": ["kind": "session", "sessionId": sessionId]]]]
+            "endpoint": "session/follow",
+            "payload": ["args": ["request": [
+                "address": ["kind": "session", "sessionId": sessionId],
+                "assistantStream": true,
+                "maxMessages": 500,
+                "turnWindow": ["minMessages": 50, "minTurns": 2]
+            ]]]
         ]
         // 必须是 **text 帧**。引擎那侧（dsh-api-gateway/lib/index.js:432-437）
         // 收到 isBinary 直接 close(1003, "text messages required")，
@@ -2260,6 +2301,139 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 走 `sendFrame`：它失败时会把这条 socket 和 cookie 一起作废
         try await sendFrame(frame)
         observeStreamId = streamId
+    }
+
+    /// 一条 `assistant-stream` 的 frame（`session/follow` + `assistantStream: true` 才给）。
+    ///
+    /// 这是**每几十毫秒一片**的活字。以前 near 只等 `assistant/attempt`，
+    /// 那要引擎把它攒成一段才推 —— 界面上就是"有延迟"。
+    ///
+    /// 三种 type（鱼袋 `SessionModel.applyStream` 实证）：
+    ///   start  { attemptId, turn, step }                  一轮输出开始
+    ///   chunk  { attemptId, chunk:{index, type, text, …} }  一片活字
+    ///   end    { attemptId }                              这一轮输出收尾
+    ///
+    /// `chunk.type`：
+    ///   text-delta       正文
+    ///   reasoning-delta  思考
+    ///   tool-call-delta  工具参数（`id` / `name` / `argumentsDelta`）
+    ///
+    /// **按 index 分道攒**：引擎并发推这几条，混着拼会把思考和正文串一起。
+    /// 攒完转成跟 `assistant/attempt` 一样的形状递给 reducer ——
+    /// 界面上两条路共用同一个解析器，不会出现"实时的和历史的排版不一样"
+    private func handleAssistantStream(_ f: [String: Any],
+                                       into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation) {
+        let type = f["type"] as? String ?? ""
+        let attempt = f["attemptId"] as? String ?? ""
+
+        switch type {
+        case "start":
+            liveAttempt = attempt
+            liveText.removeAll()
+            liveReason.removeAll()
+            liveNextIndex = 0
+            let turn = EngineJSON.int(f["turn"]) ?? 0
+            let step = EngineJSON.int(f["step"]) ?? 0
+            // 让 reducer 知道新一轮开始了（它按 turn-step 记账）
+            let startEvent: [String: Any] = [
+                "event": ["type": "step/start", "time": Date().timeIntervalSince1970 * 1000,
+                          "data": ["turn": turn, "step": step]]
+            ]
+            if let wire = EngineSessionEvent(record: startEvent) { emitEngineEvent(wire) }
+
+        case "chunk":
+            // **`start` 没收到时不能一律丢。**
+            //
+            // 会漏：`follow` 是长流，中途重连时新的 `start` 可能已经过去了，
+            // 第一帧拿到的就是 `chunk`。这时候 `liveAttempt` 是 nil，
+            // 死判 `attempt != liveAttempt` 会把整轮活字全扔掉 ——
+            // 界面又是"没延迟但什么都没有"。
+            // 所以只有「手上已经有一轮、而且这条不是它」才丢
+            if let live = liveAttempt, !attempt.isEmpty, attempt != live { return }
+            if liveAttempt == nil, !attempt.isEmpty {
+                liveAttempt = attempt
+                liveText.removeAll()
+                liveReason.removeAll()
+            }
+            guard let chunk = f["chunk"] as? [String: Any] else { return }
+            let index = EngineJSON.int(chunk["index"]) ?? 0
+            let text = EngineEventReducer.chunkText(chunk)
+
+            // **跳号就丢掉这一片并等重连补齐。**
+            //
+            // 协议要求 chunk 的 `index` 从 0 连续（`docs/webui/protocol.md`）。
+            // 跳号说明中间丢了片 —— 拼上去会得到残缺的句子，
+            // 而 `follow` 一断一重开就会带新快照，能自己补回来。
+            // 鱼袋这一条没做，接了会静默显示残缺正文
+            if index > liveNextIndex {
+                recordUnknown("stream/gap", raw: ["expect": liveNextIndex, "got": index],
+                              note: "assistant-stream 跳号，等快照补")
+                return
+            }
+            liveNextIndex = index + 1
+
+            switch chunk["type"] as? String {
+            case "text-delta":
+                guard !text.isEmpty else { return }
+                liveText[index] = (liveText[index] ?? "") + text
+                continuation.yield(.content(text))
+                bumpChunkCount("text-delta")
+            case "reasoning-delta":
+                guard !text.isEmpty else { return }
+                liveReason[index] = (liveReason[index] ?? "") + text
+                continuation.yield(.thinking(text))
+                bumpChunkCount("reasoning-delta")
+            case "tool-call-delta":
+                let id = chunk["id"] as? String ?? ""
+                if !id.isEmpty {
+                    startTool(callId: id,
+                              name: chunk["name"] as? String ?? "",
+                              arguments: chunk["argumentsDelta"] as? String ?? "")
+                }
+            default:
+                bumpChunkCount("stream:\(chunk["type"] as? String ?? "?")")
+            }
+
+            // **把攒的这一片也递给 reducer。**
+            //
+            // 形状照 `assistant/attempt`：stream 里一条 reasoning-chunks +
+            // 一条 text-chunks。**给全量不是增量** —— reducer 的 `merge`
+            // 用前缀关系判累积，给全量它才认得「这是同一份的更完整版本」；
+            // 给增量会把上一次的也拼进去，边跑边长成两倍
+            let turn = EngineJSON.int(f["turn"]) ?? 0
+            let step = EngineJSON.int(f["step"]) ?? 0
+            var stream: [[String: Any]] = []
+            let reasonAll = liveReason.sorted(by: { $0.key < $1.key })
+                .map(\.value).joined()
+            let textAll = liveText.sorted(by: { $0.key < $1.key })
+                .map(\.value).joined()
+            if !reasonAll.isEmpty { stream.append(["type": "reasoning-chunks", "texts": [reasonAll]]) }
+            if !textAll.isEmpty { stream.append(["type": "text-chunks", "texts": [textAll]]) }
+            guard !stream.isEmpty else { return }
+            let synth: [String: Any] = [
+                "event": ["type": "assistant/attempt",
+                          "time": Date().timeIntervalSince1970 * 1000,
+                          "data": ["turn": turn, "step": step, "stream": stream]]
+            ]
+            if let wire = EngineSessionEvent(record: synth) { emitEngineEvent(wire) }
+
+        case "end":
+            if attempt.isEmpty || attempt == liveAttempt {
+                flushChunkCounts()
+                resetLive()
+            }
+
+        default:
+            break
+        }
+    }
+
+    /// 清掉活字缓冲
+    private func resetLive() {
+        liveAttempt = nil
+        liveText.removeAll()
+        liveReason.removeAll()
+        liveNextIndex = 0
     }
 
     private func interrupt() async {
@@ -2328,8 +2502,36 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 // 流已就位
                 setConnection(.connected)
                 continue
+            case "snapshot":
+                // **`session/follow` 的第一帧：整片快照。**
+                //
+                // 形状（鱼袋 `SessionModel.apply` 的 `case "snapshot"` 实证）：
+                //   { type:"snapshot", records:[{type:"event", event:{…}}],
+                //     cursor: Int, hasMore: Bool,
+                //     projections: { values: {…} } }
+                //
+                // 为什么要有它：`follow` 是**快照 + 增量**的长流，一上来先把
+                // 这条会话当前的窗口整片给出来。断线重连、切回前台、
+                // 换设备接管，都靠它一次性对齐 —— 不会漏掉中间那一段。
+                // 旧代码只认增量事件，所以一断就永远缺一块。
+                if let records = value["records"] as? [[String: Any]] {
+                    for record in records {
+                        if let wire = EngineSessionEvent(record: record) {
+                            emitEngineEvent(wire)
+                        }
+                    }
+                }
+                if let c = value["cursor"] as? Int { followCursor = c }
+                setConnection(.connected)
+                continue
             case "event":
                 if let event = value["event"] as? [String: Any] {
+                    // **按 seq 去重。** `follow` 的增量帧带 seq，重连后快照
+                    // 会把已经收过的再给一遍 —— 只处理比游标新的
+                    if let seq = event["seq"] as? Int {
+                        if seq <= followCursor { continue }
+                        followCursor = seq
+                    }
                     // 先把**原始事件**递给 reducer：界面上的气泡和运行态只有它一处产出。
                     // `value` 的形状是 {"type":"event","event":{…}}，和历史里
                     // `records[i]` 一模一样，所以两条路走同一个归一化入口
@@ -2340,9 +2542,24 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 } else {
                     recordUnknown("observe/event", raw: value, note: "event 里没有 event 对象")
                 }
+            case "assistant-stream":
+                // **`assistantStream: true` 带来的实时正文帧。**
+                //
+                // 形状（鱼袋 `SessionModel.applyStream` 实证）：
+                //   { type:"assistant-stream",
+                //     frame: { type:"start"|"chunk"|"end", attemptId, turn, step,
+                //              chunk: { index, type:"text-delta"|"reasoning-delta"|
+                //                       "tool-call-delta", text, id, name, argumentsDelta } } }
+                //
+                // 这是**每几十毫秒一片**的活字，比 `assistant/attempt` 那种
+                // 一整段来得快得多 —— 界面上"有延迟"就是缺了这条：
+                // 以前只等 `assistant/attempt`，那要攒到引擎落盘才给。
+                if let f = value["frame"] as? [String: Any] {
+                    handleAssistantStream(f, into: continuation)
+                }
             default:
                 recordUnknown("observe/item:\(value["type"] as? String ?? "?")",
-                              raw: value, note: "observeEvent 上没见过的 item")
+                              raw: value, note: "follow 上没见过的 item")
                 continue
             }
         }

@@ -65,6 +65,8 @@ struct ChatView: View {
     /// （截图上就是「这条没有正文可选」，可气泡明明有字）。
     /// 把内容本身当成 item 传，赋值和呈现是同一件事，没有先后
     @State private var selectingText: SelectingText?
+    /// 点了思考那一行之后要摊开的全文
+    @State private var inspectThinking: ThinkingSheetText?
     /// 点了「分享为图片」之后要交给系统分享面板的那张图
     @State private var sharePNG: SharedPNG?
     /// 哪些工具组被点开了。默认全折叠成一行标题
@@ -244,6 +246,12 @@ struct ChatView: View {
         }
         .sheet(item: $sharePNG) { s in
             ActivityView(items: [UIImage(data: s.data) ?? UIImage()])
+        }
+        // 思考全文：一行摘要点开，摊在这张 sheet 里（照 fish-pocket）
+        .sheet(item: $inspectThinking) { t in
+            thinkingSheet(t)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .onChange(of: showModePanel) { v in
             store.sheetOpen = v || showPlus || showWorkspacePicker
@@ -1110,6 +1118,54 @@ struct ChatView: View {
         }
     }
 
+    /// 思考全文那张 sheet（照 fish-pocket 的 `ReasoningSheet`）。
+    ///
+    /// 结构照搬它的：导航栏标题「思考」、左上角复制、右上角关掉、正文能选。
+    /// 区别只在排版引擎：它用 `MarkdownView`，这边用 `RichText`（项目里现成的）
+    @ViewBuilder
+    private func thinkingSheet(_ t: ThinkingSheetText) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if t.text.isEmpty {
+                        Text("这一条没有思考内容")
+                            .font(.system(.footnote))
+                            .foregroundStyle(Palette.dimFaint)
+                            .padding(.top, 24)
+                    } else {
+                        // 走项目现成的 RichText：跟正文一个解析器，markdown 不会露星号
+                        RichText(text: t.text, role: .her,
+                                 font: .system(.callout),
+                                 color: Palette.inkSoft)
+                            .lineSpacing(5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Palette.wash)
+            .navigationTitle(t.live ? "思考中" : "思考")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        UIPasteboard.general.string = t.text
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            toastText = "复制了"
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .accessibilityLabel("复制")
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { inspectThinking = nil }
+                }
+            }
+        }
+    }
+
     /// 长按预览用的那一份。
     ///
     /// 只画正文和图片数，不画思考块、不画工具行 —— 预览是「你按的是哪条」，
@@ -1219,101 +1275,84 @@ struct ChatView: View {
     ///   · 还在想 → 上一个**写完的段落**的首行，不是最新那半句。
     ///     最新那半句还在往外吐字，一截一截跳，看着像抽筋
     ///
-    /// 点开是**在消息流里往下摊开**，不弹面板 —— dsh 也是这么展开的。
-    /// 长内容封顶 220 自己滚，不封的话一条长思考能把整页顶开
+    /// 点开是**弹一张 sheet 看全文**，不在消息流里就地摊开。
     ///
-    /// **展开与否完全由 `store.thinkingIsOpen` 决定，这里不再自己存一份。**
+    /// 这是照 `imsai-sh/fish-pocket` 的做法搬的
+    /// （`ConversationView.swift` 的 `ReasoningView` / `ReasoningSheet`）：
     ///
-    /// 以前这儿用 `openThinking` 这个本地集合：一进来是空的（= 全折），
-    /// 而"正在流式思考"要展开只能靠别处推。两套状态各记各的，于是
-    /// 「思考时该展开」「跑完该收」「用户点过要听用户的」「历史不许闪」
-    /// 四条谁都管不住谁 —— 主人看到的「思考一直展开」「全折叠也乱」
-    /// 就是两套账打架。
+    ///   · 消息流里永远只有一行：灯泡 + 摘要 + 用时，跟工具行同一个样子
+    ///   · 点它 → `actions.present(.reasoning(...))` → 一张 sheet 摊全文
+    ///   · 长按能复制；还在流的时候不给「引用」（没定下来）
     ///
-    /// 现在判据只有一处（`AppStore.thinkingIsOpen(_:)`），UI 纯被动。
-    /// 历史消息天然命中"折"，从挂载那一刻就是折的，没有先展开再收起
+    /// 为什么不在流里就地摊：思考一段几百上千字，一轮里她可能想七八次，
+    /// 全摊开之后满屏灰字，正经回答被埋了 —— 主人说的「太长太乱」。
+    /// 摊在 sheet 里还有个好处：正文一直跟着长，sheet 自己能滚。
     private func thinkingBlock(_ m: ChatMessage) -> some View {
         let running = store.busy && (store.items.last?.id == m.id)
-        let open = store.thinkingIsOpen(m)
         let summary = Self.cleanThinkingSummary(
             running ? Self.lastThinkingLine(m.thinking)
                     : Self.firstThinkingLine(m.thinking)
         )
 
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                // 点一下 = 表态，这条从此不自动折叠（`userTouchedThinking`）
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    store.toggleThinking(m.id)
+        return Button {
+            Haptics.tap()
+            inspectThinking = ThinkingSheetText(text: m.thinking, live: running)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "lightbulb")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.dimFaint)
+                    .frame(width: 20)
+                Text(summary.isEmpty ? "思考" : summary)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimSoft)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if running {
+                    ProgressView()
+                        .scaleEffect(0.45)
+                        .frame(width: 11, height: 11)
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    if running {
-                        ProgressView()
-                            .scaleEffect(0.45)
-                            .frame(width: 11, height: 11)
-                    } else {
-                        Image(systemName: "lightbulb")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Palette.dimFaint)
-                    }
-
-                    // 固定标题。它不随内容变 —— 变的是右边那句摘要
-                    Text("思考")
-                        .font(.system(.caption2))
-                        .foregroundStyle(Palette.dimSoft)
-
-                    // 那个 2pt 小点。摘要空着的时候连它一起不画，
-                    // 不然就是「思考 · 」挂在半空
-                    if !summary.isEmpty {
-                        Circle()
-                            .fill(Palette.faint)
-                            .frame(width: 2, height: 2)
-                            .padding(.horizontal, 2)
-
-                        Text(summary)
-                            .font(.system(.caption2))
-                            .foregroundStyle(Palette.dimFaint)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Palette.faint)
-
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // 视觉只有 12pt 高，命中区补到 44。HIG 的最小可点面积，
-                // 一根细字条不补的话手指根本点不准
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Palette.faint)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(summary.isEmpty ? "思考" : "思考：\(summary)")
-            .accessibilityHint(open ? "双击收起" : "双击展开全文")
-
-            if open {
-                thinkingBody(m)
-                    .padding(.top, 6)
-                    // 收进去一截：思考是旁注，不该跟正文一样宽地铺满
-                    .padding(.leading, 4)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            // 视觉只有 12pt 高，命中区补到 44 —— 一根细字条手指点不准
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(summary.isEmpty ? "思考" : "思考：\(summary)")
+        .accessibilityHint("双击查看全文")
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string = m.thinking
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+            }
+            // 还在流的不给「引用」：那段话没定下来
+            if !running {
+                Button {
+                    let head = String(m.thinking.prefix(40))
+                        .replacingOccurrences(of: "\n", with: " ")
+                    store.input = "「\(head)」\n"
+                    inputFocused = true
+                } label: {
+                    Label("引用", systemImage: "quote.opening")
+                }
             }
         }
     }
 
-    /// 摊开后的思考正文。
+    /// 摊开后的思考正文。**现在只在 sheet 里用**（`thinkingSheet`）
     ///
     /// 三件事：
     ///   ① 走 `RichText`，跟正文一个解析器 —— 以前是裸 `Text`，
     ///      满屏 `**星号**` 和 `|-|-|`，看着像没排版
     ///   ② 字号小一号、颜色淡一档：读起来是旁注
-    ///   ③ **不限高，跟着会话一起滚** —— dsh 展开后就是这么放的
-    ///      （它的折叠态才固定 24px，展开后是自然高度）。
-    ///      原来那版封顶 200 + 自己滚，还有个要量的高度，
-    ///      在消息流里容易量不出来的塌成一团
+    ///   ③ **不限高，跟着 sheet 一起滚**
     @ViewBuilder
     private func thinkingBody(_ m: ChatMessage) -> some View {
         HStack(alignment: .top, spacing: 9) {
@@ -3256,6 +3295,16 @@ struct ActivityView: UIViewControllerRepresentable {
 struct SelectingText: Identifiable {
     let id = UUID()
     let text: String
+}
+
+/// 一条思考的全文，摊在 sheet 里看（照 fish-pocket 的 `ReasoningSheet`）。
+///
+/// `live` = 还在流。流着的时候标题写「思考中」，收尾了写「思考」；
+/// 流着的时候不给「引用」（那段话没定下来）
+struct ThinkingSheetText: Identifiable {
+    let id = UUID()
+    let text: String
+    let live: Bool
 }
 
 struct SelectionText: View {
