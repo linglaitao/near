@@ -771,6 +771,15 @@ final class AppStore: ObservableObject {
     ///
     /// `ChatView` 里 `store.currentMode = mode` 会走到这儿（didSet），
     /// 由它把命令发回引擎 —— 这就是"点了要发生"的那一半
+    ///
+    /// **发完之后要给一句实话。** 引擎只能改「默认档」（`settings/update`
+    /// 的 `permission.defaultPreset`），改不了已有会话的 `permissions.currentValue`
+    /// —— 会话里那个值是它自己日志里 `permission/preset` 事件留下的，
+    /// `session` 命名空间七个方法里没有 append。
+    ///
+    /// 所以这个函数做完之后，`refreshPermissionMode()` 会把 `currentMode`
+    /// 拨回这一屏的真实档位。主人看到的就是「我点了只读、胶囊还是完全访问」
+    /// —— 胶囊没错，但不说一句就像坏了。这里把原因明说出来
     @MainActor
     private func pushPermissionPreset(_ mode: AgentMode) {
         guard !mode.value.isEmpty else { return }
@@ -780,6 +789,12 @@ final class AppStore: ObservableObject {
             self.refreshPermissionMode()
             if let error = EnginePermission.shared.lastWriteError {
                 self.approvalNotice = error
+                return
+            }
+            // 会话已经有自己的档位：这次只改了默认档，这一屏不动
+            let live = EnginePermission.shared.currentValue
+            if !live.isEmpty, live != mode.value {
+                self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
             }
         }
     }

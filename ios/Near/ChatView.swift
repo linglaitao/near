@@ -2540,14 +2540,20 @@ struct ChatView: View {
                     if expandModes {
                         // **这里列的是权限档，三档：只读 / 工作区内容修改 / 完整权限。**
                         //
-                        // 主人明确过：加号里那行「模式」就是这三档。
                         // 值来自引擎 `permissionPresets/catalog`（`AgentMode.all`
                         // 是 `EnginePermission` 每次读到 catalog 时写的快照），
-                        // 名字一句都不许自己编 —— `shortName` 只给胶囊用，
-                        // 这里用 `name`（引擎给的原文）
+                        // 名字用引擎原文。
                         //
-                        // 注意：**不能在 ViewBuilder 里写 `let x = …` 再接 if/else**
-                        // —— 那是普通语句，ViewBuilder 只收视图表达式
+                        // **必须说清楚：选它改的是引擎的「默认档」，不是这一屏。**
+                        // 引擎没有任何接口能改已有会话的权限档 ——
+                        // `permissionPresets` 只暴露了 `catalog` 一个方法，
+                        // `session/control` 是只读流，`session` 那七个方法里没有 append。
+                        // 会话里那个 `permissions.currentValue` 是它自己日志里
+                        // `permission/preset` 事件留下的，外面改不了。
+                        //
+                        // 不说清楚就是现在这样：主人点了「只读」，胶囊还写着
+                        // 「完全访问」—— 因为胶囊显示的是这一屏的真实状态，
+                        // 它没错，是这颗开关管不到这一屏
                         if AgentMode.all.isEmpty {
                             plusOption(name: "档位未读到",
                                        sub: "引擎没给 permissionPresets/catalog",
@@ -2562,7 +2568,7 @@ struct ChatView: View {
                                     }
                                 } label: {
                                     plusOption(name: m.name,
-                                               sub: m.desc ?? "",
+                                               sub: Self.modeSubtitle(m, current: store.currentMode),
                                                on: store.currentMode.value == m.value)
                                 }
                                 .buttonStyle(RowPressStyle())
@@ -2584,6 +2590,20 @@ struct ChatView: View {
             .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 权限档那一行的副标题。
+    ///
+    /// **引擎改不了已有会话的权限档** —— 这一点必须写在界面上，不然
+    /// 主人点了「只读」、胶囊还写着「完全访问」，看着就是 bug。
+    /// 实际情况：那颗开关写的是引擎的**默认档**，新会话才继承
+    private static func modeSubtitle(_ m: AgentMode, current: AgentMode) -> String {
+        let base = m.desc ?? ""
+        if m.value == current.value {
+            return base.isEmpty ? "这一屏现在就是这档" : "\(base) · 这一屏现在就是这档"
+        }
+        return base.isEmpty ? "改的是默认档，新建会话才生效"
+                           : "\(base) · 改的是默认档，新建会话才生效"
     }
 
     private func sheetTile(icon: String, name: String,
