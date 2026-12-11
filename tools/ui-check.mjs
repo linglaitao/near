@@ -62,12 +62,23 @@ function stripComments(s) {
     .join('\n');
 }
 
-check('ChatView 的 inline selector 不再用 AgentMode.all',
+// 主人明确过：**加号面板里那行「模式」= 权限档三档**
+// （只读 / 工作区内容修改 / 完整权限），不是 agent preset。
+// 那套 agent preset 只留在「新会话对话框」那边。
+check('加号面板的模式列权限档（AgentMode.all）',
       (() => {
         const i = chat.indexOf('if expandModes {');
         const body = stripComments(chat.slice(i, i + 2000));
-        return !body.includes('ForEach(AgentMode.all');
+        return body.includes('ForEach(AgentMode.all');
       })());
+check('加号面板的模式不再列 agentPresets',
+      (() => {
+        const i = chat.indexOf('if expandModes {');
+        const body = stripComments(chat.slice(i, i + 2000));
+        return !body.includes('ForEach(store.agentPresets');
+      })());
+check('模式胶囊和面板同源（都走 currentMode）',
+      chat.includes('Text(store.currentMode.shortName)'));
 check('ChatView 的模式面板不再用 AgentMode.all',
       (() => {
         const i = chat.indexOf('ForEach(store.agentPresets) { preset in');
@@ -84,7 +95,27 @@ check('引擎起来时拉 preset 清单', store.includes('EnginePresets.shared.r
 console.log('\n— 读不到时老实说 —');
 check('preset 清单空时显示「未读到」而非假选项',
       chat.includes('预设未读到') && sessions.includes('引擎没给预设清单'));
-check('broken 的 preset 点不动', chat.includes('disabled(!p.isUsable)'));
+check('权限档读不到时也说一句',
+      chat.includes('档位未读到') && chat.includes('permissionPresets/catalog'));
+
+// ---------- ④ 工作步骤三组（照 dsh） ----------
+console.log('\n— 工作步骤三组 —');
+const settingsData = readFileSync('ios/Near/SettingsData.swift', 'utf8');
+check('有三档枚举（transcript / collapse / folded）',
+      store.includes('enum TranscriptLevel') &&
+      store.includes('enum CollapseTiming') &&
+      store.includes('enum FoldedReplies'));
+check('四档文案照 dsh：简洁/标准/详细/完全展开',
+      store.includes('"简洁"') && store.includes('"标准"') &&
+      store.includes('"详细"') && store.includes('"完全展开"'));
+check('收起时机两档照 dsh', store.includes('"回答结束后"') && store.includes('"下次有新消息时"'));
+check('保留哪些两档照 dsh', store.includes('"全部回复"') && store.includes('"仅最终回答"'));
+check('设置页有这三组', settingsData.includes('static let transcriptPage'));
+check('设置首页能进工作步骤页', settingsData.includes('go: "transcript"'));
+check('三条都进路由表', settingsData.includes('"transcript": transcriptPage'));
+check('简洁档不画工具行、完全展开档全摊',
+      chat.includes('level == .compact') && chat.includes('level == .verbose'));
+check('收起时机接进收尾', store.includes('autoCollapseIfNeeded()'));
 
 console.log('\n— 实时事件不能丢 —');
 // 主人报的：「后端都开始了，前端连个屁都不显示，退出会话刷新一次才有」。

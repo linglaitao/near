@@ -1440,6 +1440,10 @@ final class AppStore: ObservableObject {
         }
 
         isEmptySession = false
+        // 发新消息这一刻，按「收起时机」把上一轮的工作步骤折起来。
+        // 要在 append 之前调 —— `currentRoundKey` 取的是最后一条「我说的」，
+        // 先把这句塞进去就变成折新一轮了
+        collapseOnNewInputIfNeeded()
         // 图片在本地留一份，界面才画得出来。base64 就是原始字节
         let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures)
@@ -1559,6 +1563,10 @@ final class AppStore: ObservableObject {
     private func finishRound() async {
         // 引擎没给结局（断线 / 流异常退出）时别一直转圈
         if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
+
+        // 按「工作步骤收起时机」把这一轮的工作步骤折起来。
+        // 收的是**这一轮**：键取最后一条「我说的」消息 —— 一轮里它不变
+        autoCollapseIfNeeded()
 
         persistSession()
 
@@ -1768,5 +1776,123 @@ final class AppStore: ObservableObject {
             get: { [weak self] in self?.picks[key] ?? fallback },
             set: { [weak self] v in self?.picks[key] = v }
         )
+    }
+
+    // MARK: - 工作步骤展示（照 dsh 的三组）
+
+    /// 展示详细程度。取值和 dsh 一样四档：
+    ///   compact 简洁 · standard 标准 · detailed 详细 · verbose 完全展开
+    /// 默认 `standard`（dsh 那边不选也是这个量级）
+    var transcriptLevel: TranscriptLevel {
+        TranscriptLevel(rawValue: picks["transcript.level"] ?? -1) ?? .standard
+    }
+
+    /// 收起时机。`completion` 回答结束后 / `nextInput` 下次有新消息时
+    var collapseTiming: CollapseTiming {
+        CollapseTiming(rawValue: picks["transcript.collapse"] ?? -1) ?? .completion
+    }
+
+    /// 收起后保留哪些回复。`all` 全部回复 / `final` 仅最终回答
+    var foldedReplies: FoldedReplies {
+        FoldedReplies(rawValue: picks["transcript.folded"] ?? -1) ?? .all
+    }
+
+    /// 一轮跑完时按「收起时机」决定要不要把工作步骤折起来
+    func autoCollapseIfNeeded() {
+        guard collapseTiming == .completion else { return }
+        let key = currentRoundKey
+        guard !key.isEmpty, !collapsedRounds.contains(key) else { return }
+        collapsedRounds.insert(key)
+    }
+
+    /// 有新消息进来时按「收起时机」折上一次（只折，不推别的）
+    func collapseOnNewInputIfNeeded() {
+        guard collapseTiming == .nextInput else { return }
+        // 发新消息这一刻，手上这一轮（上一轮）就该收起来了
+        let key = currentRoundKey
+        guard !key.isEmpty, !collapsedRounds.contains(key) else { return }
+        collapsedRounds.insert(key)
+    }
+
+    /// 哪些轮的工作步骤被收起了。键是「轮次」，不是单条消息 ——
+    /// 一轮里的工具、思考要一起折
+    @Published var collapsedRounds: Set<String> = []
+
+    /// 这一轮叫什么。用最后一条消息的 id 顶 ——
+    /// 一轮里最后那条会换（流式追加），所以不能拿它当稳定键
+    var currentRoundKey: String {
+        // 取最后一条**我自己发的**消息：它一轮里不会变
+        for item in items.reversed() {
+            if case .msg(let m) = item, m.role == .me { return m.id.uuidString }
+        }
+        return ""
+    }
+
+    /// 某个条目属于哪一轮。往回找最近一条「我说的」消息 ——
+    /// 它和工具组在同一轮里，所以拿它的 id 当这一轮的键
+    func roundKey(for itemID: UUID) -> String {
+        guard let at = items.firstIndex(where: { $0.id == itemID }) else { return "" }
+        for item in items[0...at].reversed() {
+            if case .msg(let m) = item, m.role == .me { return m.id.uuidString }
+        }
+        return ""
+    }
+}
+
+// MARK: - 工作步骤的三组取值（名字和顺序照 dsh）
+
+/// 展示详细程度（`settings.transcript.*`）
+enum TranscriptLevel: Int, CaseIterable, Identifiable {
+    case compact = 0
+    case standard = 1
+    case detailed = 2
+    case verbose = 3
+
+    var id: Int { rawValue }
+
+    /// 引擎/文案照 dsh 的 `settings.transcript.*`
+    var title: String {
+        switch self {
+        case .compact: return "简洁"
+        case .standard: return "标准"
+        case .detailed: return "详细"
+        case .verbose: return "完全展开"
+        }
+    }
+
+    /// 界面上该显示多少：工具行、参数、结果三层各自开不开
+    var showsToolLines: Bool { self != .compact }
+    var showsArguments: Bool { self == .detailed || self == .verbose }
+    var showsResult: Bool { self == .verbose }
+    var showsThinking: Bool { self != .compact }
+}
+
+/// 收起时机（`settings.collapse.*`）
+enum CollapseTiming: Int, CaseIterable, Identifiable {
+    case completion = 0
+    case nextInput = 1
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .completion: return "回答结束后"
+        case .nextInput: return "下次有新消息时"
+        }
+    }
+}
+
+/// 收起后保留哪些回复（`settings.foldedReplies.*`）
+enum FoldedReplies: Int, CaseIterable, Identifiable {
+    case all = 0
+    case final = 1
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部回复"
+        case .final: return "仅最终回答"
+        }
     }
 }

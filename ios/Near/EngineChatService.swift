@@ -593,6 +593,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 新 socket 开好了；不看代数就关，关掉的是**下一轮正在用的那条**。
     /// 表现正是「第一条好好的，发第二条直接断」
     private var socketGen = 0
+    /// 正文订阅是在哪一代 socket 上挂的。
+    ///
+    /// 跟 `socketGen` 不一致 = 那条流已经随旧 socket 死了，标记要作废重挂。
+    /// 单看 `observeStreamId == nil` 判不出来 —— 它会一直挂着旧值
+    private var observeGen = -1
     private var observeStreamId: String?
     private var observer: Task<Void, Never>?
 
@@ -1078,17 +1083,39 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         try await openSocket(t)
                     }
                     genBox.gen = socketGen
-                    // 正文订阅：**确认它在，已经在就别再开一条**
+                    // **正文订阅跟着 socket 代数走。**
                     //
-                    // `observeEvent` 是纯被动无限流，Host 侧没有任何「按 sessionId
-                    // 自动恢复订阅」的机制。socket 死过一次之后，不重新 open 就
-                    // 永远收不到正文 —— 这就是「界面还在、消息不来了」
+                    // `observeEvent` 是一条**纯被动无限流**：Host 侧没有任何
+                    // 「按 socket 重连自动恢复订阅」的机制（`HistoryController
+                    // .observeEvent` 只有三行，靠 signal 中止才结束）。
+                    // socket 一关，Host 就把上面所有逻辑流一起 stop 掉。
                     //
-                    // 但反过来也不能无脑重开：不同 streamId 的订阅是**并存的**
-                    // （`stream-server.ts` 的 `streams` 只是个 Map），
-                    // 每轮都开一条会越堆越多，同一个事件被收 N 遍、消息重复上屏
-                    if observeStreamId == nil {
+                    // 而 `observeStreamId` 是「上一轮那个值」。以前只在
+                    // `stopIdlePump` / `closeSocket` 里清，可 `stopIdlePump`
+                    // 开头是 `guard idlePump != nil else { return }` ——
+                    // 没建过空闲泵就整段跳过，标记照旧挂着。
+                    //
+                    // 于是第二轮开始：`socket?.state != .running` 成立 → 开新 socket，
+                    // 而 `if observeStreamId == nil` **不成立**（还挂着旧 id）→
+                    // 新 socket 上一条订阅都没开 → 正文永远不来。
+                    // 第一条正常、第二条起空白，就是它。
+                    //
+                    // 现在用代数判：标记不是这条 socket 上挂的就作废重挂
+                    if observeStreamId == nil || observeGen != socketGen {
+                        observeStreamId = nil
+                        eventsStreamId = nil
+                        eventsClientId = nil
                         try await observe(t, sessionId: sid)
+                        observeGen = socketGen
+                    }
+                    // 审批走这条。它开不起来不该把整轮对话带走 ——
+                    // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
+                    do {
+                        if eventsStreamId == nil {
+                            try await openEventStream()
+                        }
+                    } catch {
+                        recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
                     }
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
                     // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
@@ -1277,6 +1304,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        observeGen = -1
         // **cookie 跟着 socket 一起作废。**
         // 引擎侧那个 peer 是绑在 socket 上的（`admitConnection` 的 release
         // 挂在 socket close 上），socket 一关它就没了。留着这张 cookie 只会
@@ -2131,8 +2159,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         idlePump = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        // **observeStreamId 也要清。**
+        //
+        // 这里以前只清了两条 `$events` 的标记，正文那条漏了。后果很具体：
+        // socket 关掉之后 `stream()` 会 `openSocket` 建新的，而
+        // `if observeStreamId == nil` 不成立（还挂着第一轮那个 id）——
+        // **于是新 socket 上一条订阅都没开**，正文永远不来。
+        // 第一轮正常、第二轮起空白，就是这个形状。
+        observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        observeGen = -1
         // 同 `closeSocket`：peer 跟着 socket 走，cookie 一起作废
         authCookie = ""
         boundAuth = nil

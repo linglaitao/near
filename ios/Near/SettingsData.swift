@@ -111,6 +111,7 @@ enum SettingsData {
                 SettingRow(label: "状态条", kind: .toggle(key: "statusBar", on: true), value: "开")
             ]),
             SettingGroup(title: "通用", rows: [
+                SettingRow(label: "工作步骤", kind: .sub(go: "transcript"), value: ""),
                 SettingRow(label: "通知", kind: .sub(go: "notify"), value: "已开启"),
                 SettingRow(label: "朗读", kind: .sub(go: "tts"), value: "开 · 中文女声"),
                 SettingRow(label: "语音输入", kind: .sub(go: "stt"), value: "自动"),
@@ -126,6 +127,43 @@ enum SettingsData {
     // 里面的值全来自引擎：agent-default-model / llm-deepseek。
     // 原来这儿写死了「4 个模型」「64,000」「4,096」「思考深度=高」，四个全是编的
     static let modelPage = SettingPage(title: "模型", groups: [])
+
+    /// **工作步骤展示。** 三组，标题和选项文案照 dsh 的 `settings.transcript.*`
+    /// / `settings.collapse.*` / `settings.foldedReplies.*` 原样搬（见
+    /// `dsh-client-ui-chat/lib/client.js` 里那份中文语言包）：
+    ///
+    ///   工作步骤展示      选择希望看到多少工具调用细节
+    ///                    简洁 / 标准 / 详细 / 完全展开
+    ///   工作步骤收起时机  选择何时自动收起工作步骤
+    ///                    回答结束后 / 下次有新消息时
+    ///   收起后显示的回复  工作步骤收起后，保留哪些助手回复
+    ///                    全部回复 / 仅最终回答
+    ///
+    /// 这三样都是**本地偏好**（换个手机还该在），所以走 `AppStore.picks`，
+    /// 不进引擎 —— 引擎那边没有对应设置项
+    static let transcriptPage = SettingPage(title: "工作步骤", groups: [
+        SettingGroup(title: "工作步骤展示", rows: [
+            SettingRow(label: "详细程度",
+                       kind: .segment(key: "transcript.level",
+                                      options: TranscriptLevel.allCases.map(\.title),
+                                      pick: TranscriptLevel.standard.rawValue),
+                       desc: "选择希望看到多少工具调用细节")
+        ]),
+        SettingGroup(title: "工作步骤收起时机", rows: [
+            SettingRow(label: "收起时机",
+                       kind: .segment(key: "transcript.collapse",
+                                      options: CollapseTiming.allCases.map(\.title),
+                                      pick: CollapseTiming.completion.rawValue),
+                       desc: "选择何时自动收起工作步骤")
+        ]),
+        SettingGroup(title: "收起后显示的回复", rows: [
+            SettingRow(label: "保留哪些",
+                       kind: .segment(key: "transcript.folded",
+                                      options: FoldedReplies.allCases.map(\.title),
+                                      pick: FoldedReplies.all.rawValue),
+                       desc: "工作步骤收起后，保留哪些助手回复")
+        ])
+    ])
 
     static let channelsPage = SettingPage(title: "渠道", groups: [
         SettingGroup(rows: [
@@ -466,6 +504,7 @@ enum SettingsData {
         "live2dAdd": live2dAddPage,
         "parts": partsPage,
         "theme": themePage,
+        "transcript": transcriptPage,
         "color": colorPage,
         "notify": notifyPage,
         "tts": ttsPage,

@@ -72,6 +72,9 @@ struct ChatView: View {
     @State private var openThinking: Set<UUID> = []
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
+    /// 手动收起的工具组。跟 `openToolGroups` 一起构成「手动优先」——
+    /// 两个集合都没有时才按「收起时机」自动判
+    @State private var closedToolGroups: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
     ///
     /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
@@ -1337,7 +1340,31 @@ struct ChatView: View {
     /// 消息流长起来之后是一笔白花的开销（skill 也要求尽量不用）
     @ViewBuilder
     private func toolGroupView(_ g: ToolGroup) -> some View {
-        if g.lines.count == 1, let only = g.lines.first {
+        // **按「工作步骤展示」的等级决定摆多少。**
+        //
+        // 四档照 dsh 的 `settings.transcript.*`：
+        //   简洁     参数、结果全不要，只留一行「跑了 N 个命令」
+        //   标准     工具名 + 参数摘要（现在这个样）
+        //   详细     再多给一截结果
+        //   完全展开 参数和结果全摊，不折
+        let level = store.transcriptLevel
+        if level == .compact {
+            // 简洁：一行，不折也不点开
+            Text(Self.groupTitle(g))
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
+        } else if level == .verbose {
+            // 完全展开：全部铺开，没有折叠标题
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(g.lines) { line in
+                    toolDetailRow(line)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if g.lines.count == 1, let only = g.lines.first {
             toolDetailRow(only)
                 .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1348,13 +1375,32 @@ struct ChatView: View {
 
     /// 多条时的折叠组
     private func toolGroupStack(_ g: ToolGroup) -> some View {
-        let open = openToolGroups.contains(g.id)
+        // **展不展开：手动 > 自动。**
+        //
+        // `openToolGroups` 里存的是「被我手动点开过的」，`closedToolGroups`
+        // 是「手动收起的」。两个都没有时才按规则自动判：
+        //   · 这一轮已经被「收起时机」收掉 → 折
+        //   · 还在跑 → 折（跑的时候摊开会一直长，看着乱）
+        //   · 其余 → 展开（跑完了，让人一眼看见她干了什么）
+        let round = store.roundKey(for: g.id)
+        let autoCollapsed = store.collapsedRounds.contains(round)
+        let manualOpen = openToolGroups.contains(g.id)
+        let manualClosed = closedToolGroups.contains(g.id)
+        let open = manualOpen || (!manualClosed && !autoCollapsed && !g.isRunning)
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    if open { openToolGroups.remove(g.id) } else { openToolGroups.insert(g.id) }
+                    // 两个集合互斥：点开的就记进 open、从 closed 里摘掉；
+                    // 收起的反过来。这样「手动」永远压过「自动」
+                    if open {
+                        openToolGroups.remove(g.id)
+                        closedToolGroups.insert(g.id)
+                    } else {
+                        closedToolGroups.remove(g.id)
+                        openToolGroups.insert(g.id)
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -1638,15 +1684,12 @@ struct ChatView: View {
                      text: store.currentWorkspace.isEmpty ? "默认工作区" : store.currentWorkspace) {
                     showWorkspacePicker = true
                 }
-                // **这颗胶囊显示的是「模式」（agent preset），不是权限档。**
+                // **胶囊和加号面板里那一行，必须是同一个来源。**
                 //
-                // 以前这里绑的是 `store.currentMode.shortName` —— 那是权限档
-                // （read-only / workspace-write / danger-full-access），而点开这颗
-                // 胶囊列出来的是 `store.agentPresets`（引擎声明的 agent preset）。
-                // 两处根本不是同一个东西，于是「不管选哪个，胶囊上永远写着完全访问」：
-                // 权限档只有三档、且这条会话的投影一直停在 danger-full-access。
-                // 现在胶囊跟面板同一个来源
-                pill(icon: "square.grid.2x2", text: store.agentPresetName) {
+                // 主人确认过：这里说的「模式」= 引擎的权限档
+                // （`permissionPresets/catalog`）：只读 / 工作区内容修改 / 完整权限，
+                // 就这三档。不是 agent preset（那是 YAML 声明的一整套插件组合）
+                pill(icon: "square.grid.2x2", text: store.currentMode.shortName) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }
@@ -2047,10 +2090,25 @@ struct ChatView: View {
     private var inputBar: some View {
         HStack(alignment: .center, spacing: 10) {
             Button {
-                store.sheetOpen = true
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
-                    showPlus = true
+                // **这个是开关，不是「只开」。**
+                //
+                // 以前这里无条件 `showPlus = true`，而图标是跟着 state 变的
+                // （开了就显示 xmark）—— 于是点那个 ✕ 等于又把它设成 true，
+                // 面板永远关不掉。这就是「点加号不能收起」。
+                // 顺手把展开的子面板一起收：下次点开是干净的
+                Haptics.select()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    if showPlus {
+                        showPlus = false
+                        expandModels = false
+                        expandModes = false
+                    } else {
+                        // 开面板先收键盘：不然面板被键盘顶着，一半在屏幕外
+                        inputFocused = false
+                        showPlus = true
+                    }
                 }
+                store.sheetOpen = showPlus
             } label: {
                 ZStack {
                     // 以前这层玻璃挂了 allowsHitTesting(false)，触摸永远到不了玻璃上，
@@ -2464,7 +2522,7 @@ struct ChatView: View {
                                 .font(.system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
-                            Text(store.agentPresetName)
+                            Text(store.currentMode.shortName)
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                                 .lineLimit(1)
@@ -2480,36 +2538,34 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModes {
-                        // **引擎声明几套 preset 就摆几套。**
+                        // **这里列的是权限档，三档：只读 / 工作区内容修改 / 完整权限。**
                         //
-                        // 以前这里是 `ForEach(AgentMode.all)` —— 那是权限档
-                        // （read-only / workspace-write / danger-full-access），
-                        // 只有三档，还不是主人说的「模式」。引擎真正的「模式」
-                        // 叫 agent preset（`agentPresets/list`），是 YAML 声明
-                        // 的一整套插件组合，名字和说明都是引擎给的
+                        // 主人明确过：加号里那行「模式」就是这三档。
+                        // 值来自引擎 `permissionPresets/catalog`（`AgentMode.all`
+                        // 是 `EnginePermission` 每次读到 catalog 时写的快照），
+                        // 名字一句都不许自己编 —— `shortName` 只给胶囊用，
+                        // 这里用 `name`（引擎给的原文）
                         //
                         // 注意：**不能在 ViewBuilder 里写 `let x = …` 再接 if/else**
-                        // —— 那是普通语句，ViewBuilder 只收视图表达式。
-                        // 用计算属性把清单拿进来
-                        if store.agentPresets.isEmpty {
-                            plusOption(name: "预设未读到",
-                                       sub: store.agentPresetError ?? "引擎没给清单",
+                        // —— 那是普通语句，ViewBuilder 只收视图表达式
+                        if AgentMode.all.isEmpty {
+                            plusOption(name: "档位未读到",
+                                       sub: "引擎没给 permissionPresets/catalog",
                                        on: false)
                         } else {
-                            ForEach(store.agentPresets) { p in
+                            ForEach(AgentMode.all) { m in
                                 Button {
                                     Haptics.select()
-                                    store.chooseAgentPreset(p.id)
+                                    store.currentMode = m
                                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                                         expandModes = false
                                     }
                                 } label: {
-                                    plusOption(name: p.name,
-                                               sub: p.broken ?? (p.desc ?? ""),
-                                               on: store.agentPresetName == p.name)
+                                    plusOption(name: m.name,
+                                               sub: m.desc ?? "",
+                                               on: store.currentMode.value == m.value)
                                 }
                                 .buttonStyle(RowPressStyle())
-                                .disabled(!p.isUsable)
                             }
                         }
                     }
