@@ -1101,35 +1101,30 @@ final class AppStore: ObservableObject {
         if keyChanged { stateKey = key }
         if stateText != text { stateText = text }
 
-        // **秒表的写法分两档。**
+        // **用时一律照引擎给的时间来，不做本地秒表。**
         //
-        //   · 在跑：数字由本地秒表管（见 `tickElapsed`）。引擎只在**发事件**
-        //     的时候带时间戳，工具跑十分钟中间可能一条事件都不来 —— 那时候
-        //     数字就冻在最后一个数上，看着像卡死（主人原话：「底下的用时不动，
-        //     只有刷新了才变」）。引擎值只当基准，不直接写 `elapsed`，
-        //     否则两边一起写、数字来回抽
-        //   · 不在跑：引擎值才是最终结论（`turn/end` 给的就是这一轮用了多久），
-        //     直接落；没给就归零
+        // 主人原话：「别一直数秒按时间来」。
         //
-        // 等待人类回答（`waitingApproval` / `waitingQuestion`）也算"没完"：
-        // 那会儿秒表继续走，停掉的话数字停在半路，看着像这一轮已经收了
-        let ticking: Bool
+        // 我前两轮加过本地秒表（`tickElapsed` / `tickBase`），两个毛病：
+        //   ① `tickBase` 上一轮的值没清，新一条消息直接从 160 秒开始数
+        //   ② 引擎只在**发事件**时带时间戳，本地自己每秒补 —— 那两个数
+        //      各走各的，数字会来回抽
+        //
+        // 现在只做一件事：引擎说多少就多少。引擎这一批没给
+        // （纯 usage 之类）就保持上一次的值，**不清零也不自己走**
+        let stillGoing: Bool
         switch state {
-        case .running, .waitingApproval, .waitingQuestion: ticking = true
-        case .idle, .failed: ticking = false
+        case .running, .waitingApproval, .waitingQuestion: stillGoing = true
+        case .idle, .failed: stillGoing = false
         }
-        if ticking {
-            tickElapsed(engineSeconds: elapsedMs.map { Int($0 / 1000) })
-        } else {
-            stopElapsed()
-            if let ms = elapsedMs {
-                elapsedKnown = true
-                let seconds = Int(ms / 1000)
-                if elapsed != seconds { elapsed = seconds }
-            } else {
-                elapsedKnown = false
-                if elapsed != 0 { elapsed = 0 }
-            }
+        if let ms = elapsedMs {
+            elapsedKnown = true
+            let seconds = Int(ms / 1000)
+            if elapsed != seconds { elapsed = seconds }
+        } else if !stillGoing {
+            // 只有"这一轮已经不在跑"的时候才归零 —— 在跑的时候清零会让数字往回跳
+            elapsedKnown = false
+            if elapsed != 0 { elapsed = 0 }
         }
 
         // 角色那侧跟运行态走（表情是本地偏好，但"现在在跑"这件事是引擎说的）。
@@ -1168,67 +1163,18 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - 秒表（只补引擎不发事件那段空档）
+    // MARK: - 秒表
 
-    /// 本地计时器。`.running` 期间每秒把 `elapsed` 往前推一格
-    private var tickTask: Task<Void, Never>?
-    /// 这一轮本地秒表的起点（`Date`）。nil = 没在走
-    private var tickStart: Date?
-    /// 起点那一刻引擎已经给了多少秒。本地秒表在它上面累加，
-    /// 这样「引擎说 3 秒」+「本地再走 2 秒」= 5 秒，不会从 0 重新数
-    private var tickBase: Int = 0
-
-    /// 秒表推进。**只在 `.running` 时被调**（见 `applyRunState`）。
+    /// **本地秒表已经整个删掉了。**
     ///
-    /// - Parameter engineSeconds: 引擎这一批给的秒数；没给传 nil
-    private func tickElapsed(engineSeconds: Int?) {
-        // 引擎这次报的值比本地走得还快（中间漏过事件）：把基准追上去。
-        // 不能每批都重置起点 —— 引擎一秒推几十条分片，每条都
-        // `tickBase = …; tickStart = now` 的话，两个数一起长，差值永远是 0，
-        // 秒表反而一步都不走
-        if let engineSeconds {
-            let local = tickStart.map { tickBase + Int(Date().timeIntervalSince($0)) } ?? 0
-            if engineSeconds > local {
-                tickBase = engineSeconds
-                tickStart = Date()
-            }
-        }
-
-        // **没有起点就必须起一个。**
-        //
-        // 这一条是上一版埋的坑：`turn/start` 那一下 `elapsedMs` 是 **0**，
-        // 走上面的分支时 `0 > 0` 不成立，`tickStart` 没被设；
-        // 而下面原来是 `else if tickStart == nil` —— 上面命中了就永远进不去。
-        // 结果 tick 任务第一跳就 `guard let start` 失败、直接退出，
-        // `elapsed` 永远是 0，界面上「正在跑」后面那个用时就不显示了。
-        // 所以这一句**独立判**，跟上面那个比较没关系
-        if tickStart == nil {
-            tickBase = max(tickBase, engineSeconds ?? 0)
-            tickStart = Date()
-            elapsedKnown = true
-        }
-
-        guard tickTask == nil else { return }
-        tickTask = Task { @MainActor [weak self] in
-            // 半秒一跳：这个数字只显示整秒，半秒够及时，也不至于每秒唤醒两次
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let self, !Task.isCancelled else { return }
-                guard let start = self.tickStart else { return }
-                let secs = self.tickBase + Int(Date().timeIntervalSince(start))
-                self.elapsedKnown = true
-                if self.elapsed != secs { self.elapsed = secs }
-            }
-        }
-    }
-
-    /// 停表。离开 `.running` 时调
-    private func stopElapsed() {
-        tickTask?.cancel()
-        tickTask = nil
-        tickStart = nil
-        tickBase = 0
-    }
+    /// 主人原话：「别一直数秒按时间来」。
+    ///
+    /// 原来那套（`tickTask` / `tickStart` / `tickBase`）有两个毛病：
+    ///   ① `tickBase` 上一轮的值没清 —— 新发一条消息直接从 160 秒开始数
+    ///   ② 它跟引擎的时间戳各走各的，数字来回抽
+    ///
+    /// 现在 `elapsed` 只有一处写入口：`applyRunState` 里照引擎给的
+    /// `delta.elapsedMs` 落。引擎不给（纯 usage 那几条）就保持上一次的值
 
     // MARK: - 通用设置存盘
 
@@ -1437,11 +1383,17 @@ final class AppStore: ObservableObject {
         // `session/page` 看到。这里判一下：busy 但引擎其实没在跑，就是卡住了
         if busy, !runState.isRunning, !runState.blocksInput {
             busy = false
-            stopElapsed()
         }
         guard !text.isEmpty || !pendingImages.isEmpty, !busy else { return }
         input = ""
         debugNotice = nil
+        // **每发一条，用时清零。**
+        //
+        // 这就是「发条消息直接从 160 秒开始数」的原因：上一轮的用时
+        // 没清，被当成了这一轮的起点。现在发消息那一刻就归零，
+        // 之后只跟引擎给的值走
+        elapsed = 0
+        elapsedKnown = false
 
         // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，只喂给角色（本地演出），
         // **不进对话、不改运行态、不发给引擎**（见 `handleDebugCommand`）
@@ -1481,16 +1433,9 @@ final class AppStore: ObservableObject {
         }
 
         busy = true
-        // **这一轮从按发送那一刻就开始算。**
-        //
-        // 以前秒表全靠引擎的 `turn/start` 起：那条事件没来（或者来了但
-        // reducer 没认出来），表就不动，界面上「正在跑」后面没有秒数。
-        // 主人报的「只有第一条消息显示在跑 N 秒」正是这个 —— 第一次
-        // `turn/start` 事件赶上了，后面几轮都在半死状态里丢掉了。
-        //
-        // 按发送就起表，跟引擎事件脱钩：它至少会走，不会一片空白。
-        // 引擎给真值时 `applyRunState` 会把基准校准回去
-        tickElapsed(engineSeconds: 0)
+        // 按发送那一刻先摆出「在跑」—— 引擎的 `turn/start` 可能晚到几十毫秒，
+        // 不先摆着的话点发送到第一次有反应之间会空一拍。
+        // **不在这里起本地秒表**：用时只跟引擎给的值走（见 `applyRunState`）
         applyRunState(.running(turnId: -1), elapsedMs: nil)
         let images = pendingImages
         pendingImages = []

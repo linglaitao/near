@@ -123,8 +123,15 @@ check('sessionId 落定后由 onSessionReady 起兜底',
       svc.includes('var onSessionReady') &&
       storeSrc.includes('svc.onSessionReady = {'));
 check('busy 卡死时会自动松开', storeSrc.includes('if busy, !runState.isRunning, !runState.blocksInput'));
-check('秒表没起点时必须起一个（elapsed 恒 0 的坑）',
-      /tickElapsed[\s\S]{0,1800}if tickStart == nil \{/.test(storeSrc));
+// 主人原话「别一直数秒按时间来」：本地秒表已经整个删了，
+// elapsed 只跟引擎给的 delta.elapsedMs 走。
+// 判的时候剥掉注释 —— 解释「为什么删」的注释里本来就要提这些名字
+const storeCode = storeSrc.split('\n')
+  .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+  .join('\n');
+check('不再有本地秒表', !storeCode.includes('tickElapsed') && !storeCode.includes('tickBase'));
+check('每发一条消息用时清零', /func send\(\)[\s\S]{0,1200}elapsed = 0/.test(storeCode));
+check('引擎给了值才写 elapsed', /applyRunState[\s\S]{0,2600}if let ms = elapsedMs/.test(storeCode));
 check('游标跟着 reducer 走', storeSrc.includes('seqCursor.store(reducer.maxSeq)'));
 // 只数真实调用，注释里出现的不算（以前这条被注释混过去过）
 const pollStops = (storeSrc.match(/^\s*EngineChatService\.shared\.stopPollBackup\(\)/gm) || []).length;

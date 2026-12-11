@@ -2406,8 +2406,7 @@ struct ChatView: View {
                     store.sheetOpen = false
                 }
 
-            VStack(spacing: 14) {
-                Capsule()
+            VStack(spacing: 14) {                Capsule()
                     .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
@@ -2574,9 +2573,15 @@ struct ChatView: View {
                 }
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
-
-                Spacer().frame(height: 28 + Screen.bottom)
             }
+            // **面板直接贴屏幕底。**
+            //
+            // 以前尾巴上留 `28 + Screen.bottom` 的空，而 `plusSheet` 又挂在
+            // `safeAreaInset(edge: .bottom)` 里 —— 那截 inset 已经被输入条
+            // 占掉了，再留这么多空，面板整块就被顶到屏幕中段，
+            // 看着「这么高干嘛」。现在只留底部安全区（home 指示条那一小条），
+            // 圆角自己把下缘收住
+            .padding(.bottom, Screen.bottom)
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
                 GlassSurface(radius: 34, thin: false, veil: 0, border: true,
@@ -2586,6 +2591,8 @@ struct ChatView: View {
             .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // **这一层要压掉输入条占掉的那截 inset**，否则「贴底」只贴到输入条上沿
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     /// 权限档那一行的副标题。
