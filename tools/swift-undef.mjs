@@ -73,3 +73,74 @@ if (!problems.length) {
   }
 }
 console.log('扫了 ' + files.length + ' 个文件，定义 ' + defined.size + ' 个 func');
+
+// ---------- ② 命名空间静态成员：`Palette.xxx` / `Metrics.xxx` / `Icon.xxx` ----------
+//
+// 真实栽过的：写 `.padding(.bottom, Palette.dockH + …)`，而 `dockH` 住在
+// `Metrics` 里、`Palette` 根本没有这个成员 —— 编译报
+//   type 'Palette' has no member 'dockH'
+// 上面那条只扫 `Self.x(`，扫不到这类。
+//
+// **只查这三个命名空间**（项目里所有「一堆静态常量」都在这三处）。
+// 不泛化到所有类型：`AppTab.look` / `TranscriptLevel.allCases` 这种
+// 「成员在 extension 或系统协议里」的情况太多，泛化之后误报淹掉真问题。
+const NAMESPACES = ['Palette', 'Metrics', 'Icon'];
+
+/** 从某个 enum 块里收集 static let/var/func 和 case */
+function collectMembers(file, name) {
+  const src = readFileSync(join(dir, file), 'utf8');
+  const out = new Set();
+  let inside = false;
+  for (const line of src.split('\n')) {
+    const t = line.trim();
+    if (!inside) {
+      if (new RegExp('^(?:public |internal |private |fileprivate )?(?:enum|struct)\\s+' + name + '\\b').test(t)) {
+        inside = true;
+      }
+      continue;
+    }
+    if (t.startsWith('}')) break;      // 顶格闭合，这个类型结束
+    for (const m of line.matchAll(/\bstatic\s+(?:let|var|func)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) out.add(m[1]);
+    for (const m of line.matchAll(/^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)/g)) out.add(m[1]);
+  }
+  return out;
+}
+
+const nsMembers = new Map();
+for (const ns of NAMESPACES) {
+  const merged = new Set();
+  for (const f of files) for (const m of collectMembers(f, ns)) merged.add(m);
+  nsMembers.set(ns, merged);
+}
+
+const nsProblems = [];
+for (const f of files) {
+  const src = readFileSync(join(dir, f), 'utf8');
+  src.split('\n').forEach((line, i) => {
+    // 注释整行跳过（说明里会提到成员名）
+    if (/^\s*(\/\/|\/\*|\*)/.test(line)) return;
+    const code = line.replace(/\/\/.*$/, '');
+    for (const ns of NAMESPACES) {
+      const re = new RegExp('\\b' + ns + '\\.([A-Za-z_][A-Za-z0-9_]*)', 'g');
+      let m;
+      while ((m = re.exec(code))) {
+        const member = m[1];
+        const members = nsMembers.get(ns);
+        if (members.has(member)) continue;
+        // 这三个命名空间里没声明、但确实存在的（比如 Color 的语义色转发）
+        nsProblems.push({ file: f, line: i + 1, ns, member, text: line.trim() });
+      }
+    }
+  });
+}
+
+if (!nsProblems.length) {
+  console.log('✓ 没扫到「命名空间成员不存在」的');
+} else {
+  console.log('\n可疑 ' + nsProblems.length + ' 处（类型里查不到这个成员）：');
+  for (const p of nsProblems) {
+    console.log('  ' + p.file + ':' + p.line + '  ' + p.ns + '.' + p.member);
+    console.log('      ' + p.text.slice(0, 120));
+  }
+  process.exitCode = 1;
+}

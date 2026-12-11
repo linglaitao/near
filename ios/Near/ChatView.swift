@@ -2644,9 +2644,9 @@ struct ChatView: View {
             //      所以面板下缘必须停在底栏上沿，否则那一行会被底栏吃掉
             //      （主人：「加号点开会被底部的底栏挡住」）
             //
-            // `Palette.dockH`（56）就是底栏那条的高度。加上底部安全区，
+            // `Metrics.dockH`（56）就是底栏那条的高度。加上底部安全区，
             // 再给 8pt 缝，正好坐在它上面
-            .padding(.bottom, Palette.dockH + Screen.bottom + 8)
+            .padding(.bottom, Metrics.dockH + Screen.bottom + 8)
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
                 GlassSurface(radius: 34, thin: false, veil: 0, border: true,
