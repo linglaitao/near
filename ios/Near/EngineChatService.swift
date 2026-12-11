@@ -2303,8 +2303,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = streamId
     }
 
-    /// 一条 `assistant-stream` 的 frame（`session/follow` + `assistantStream: true` 才给）。
-    ///
+    /// 一条 `assistant-stream` 的 frame（`session/follow` + `assistantStream: true` 才给）。    ///
     /// 这是**每几十毫秒一片**的活字。以前 near 只等 `assistant/attempt`，
     /// 那要引擎把它攒成一段才推 —— 界面上就是"有延迟"。
     ///
@@ -2522,6 +2521,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     }
                 }
                 if let c = value["cursor"] as? Int { followCursor = c }
+                // **快照里还带着「现在有没有正在进行的一轮」。**
+                //
+                // 形状：`assistantStream: {revision, activeAttempt?}`，
+                // activeAttempt = {attemptId, startedAfterSeq, turn, step, nextIndex, …}
+                //
+                // 重连时靠它知道半路断开的那一轮还在跑：
+                //   · 没有 activeAttempt → 引擎那边没有在写的字，`live` 清掉
+                //   · 有 → 记下 attemptId/index，接着攒（不然重连后
+                //     新来的 chunk 因为 attemptId 对不上全被丢掉，界面停在半截）
+                let stream = value["assistantStream"] as? [String: Any] ?? [:]
+                if let active = stream["activeAttempt"] as? [String: Any] {
+                    liveAttempt = active["attemptId"] as? String
+                    liveNextIndex = EngineJSON.int(active["nextIndex"]) ?? 0
+                    // 这一轮的文字从快照的 records 里已经有了，缓冲从空开始接
+                    liveText.removeAll()
+                    liveReason.removeAll()
+                } else {
+                    resetLive()
+                }
                 setConnection(.connected)
                 continue
             case "event":
