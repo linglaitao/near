@@ -1,64 +1,145 @@
 import Foundation
 import AppIntents
+import AVFoundation
 
-/// 快捷指令 / Siri / 聚焦。系统层里这一项以前完全没做。
+// MARK: - 让她成为 Siri 的嘴
+//
+// 主人原话：「要是能把 siri 替换成自己的 ai 就好了，咱们是不是可以做个快捷方式」
+//
+// **Siri 本身换不掉**，但能让她变成 Siri 的「脑子和嘴」：
+//   说「嘿 Siri，问在呢一句」→ 系统把话交给 near →
+//   本机引擎跑完 → 把她的原话交回 Siri 念出来
+//
+// 三条系统通道各管一段：
+//   · `AppIntent`            —— 动作能被快捷指令 / Siri / 聚焦 发现
+//   · `AppShortcutsProvider` —— 装完第一次启动就自动挂进「快捷指令」，不用手拖
+//   · `AssistantIntent`      —— 让 Apple 智能直接选中这条（见文末，还没接）
+//
+// iOS 26 起 `openAppWhenRun` 已废弃，改用 `supportedModes`。
+
+// MARK: - 问一句，她回一句
+
+/// **主力意图：说一句话，等她的回复，让 Siri 念出来。**
 ///
-/// 只做两件最顺手的：开个新会话、把一段话发给她。
-/// `AppShortcutsProvider` 会在 App 第一次启动后自动把这些挂进「快捷指令」App，
-/// 不用用户自己拖。
-struct NewSessionIntent: AppIntent {
-    static var title: LocalizedStringResource = "开个新会话"
-    static var description = IntentDescription("把 near 切到一个干净的会话")
-
-    /// App 不在前台就打开它 —— 新会话总得有人看着
-    static var openAppWhenRun: Bool = true
-
-    func perform() async throws -> some IntentResult {
-        await MainActor.run {
-            AppBus.shared.pendingNewSession = true
-        }
-        return .result()
-    }
-}
-
+/// 为什么要 `ProvidesDialog`：不给的话 Siri 只说「完成」，你还得点开 App 看。
+/// 给了就是她真的在 Siri 界面上回话。
 struct AskNearIntent: AppIntent {
     static var title: LocalizedStringResource = "问在呢一句"
-    static var description = IntentDescription("把一句话发给在呢，然后打开 App 看回复")
+    static var description = IntentDescription("把一句话发给她，等她回完再交回结果")
 
     @Parameter(title: "内容", requestValueDialog: "想问什么？")
     var text: String
 
-    static var openAppWhenRun: Bool = true
+    /// **必须在前台跑。** 不是不想后台：她的引擎是 dlopen 进 App 进程里的，
+    /// App 一挂起引擎就停 —— 后台跑等于发不出去。
+    ///
+    /// 用 `.foreground(.immediate)`（**动作跑之前先把 App 拉到前台**），
+    /// 不是 `.dynamic` —— 那个是"后台跑、可选转前台"，引擎在后台上就先凉了。
+    ///
+    /// `IntentModes` 是 **iOS 26+** 才有，项目部署目标是 16.0 ——
+    /// 不判断直接写会编挂（cannot find type 'IntentModes' in scope）。
+    /// 老系统退回废弃但能用的 `openAppWhenRun`
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    static var openAppWhenRun: Bool { true }
+
     static var parameterSummary: some ParameterSummary {
         Summary("问在呢 \(\.$text)")
     }
 
-    func perform() async throws -> some IntentResult {
+    func perform() async throws -> some IntentResult & ProvidesDialog {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return .result() }
-        await MainActor.run {
-            AppBus.shared.pendingAsk = t
+        guard !t.isEmpty else { return .result(dialog: "你说什么？") }
+
+        let reply = await AskBridge.shared.ask(t, timeout: 180)
+        guard let reply, !reply.isEmpty else {
+            return .result(dialog: "她没回，进 App 看看")
         }
+        // `IntentDialog` 按 `ExpressibleByStringLiteral` 收字符串 ——
+        // 直接 `IntentDialog(line)` 走的是 `init(_:)`，比 `stringLiteral:` 稳
+        let line = Self.oneLine(reply)
+        return .result(dialog: IntentDialog(line))
+    }
+
+    /// Siri 念不了长篇：折成一行、截到 240 字（系统那边还会再截一次）
+    static func oneLine(_ s: String, limit: Int = 240) -> String {
+        let flat = s.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
+    }
+}
+
+// MARK: - 开个新会话
+
+struct NewSessionIntent: AppIntent {
+    static var title: LocalizedStringResource = "开个新会话"
+    static var description = IntentDescription("把 near 切到一个干净的会话")
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var openAppWhenRun: Bool { true }
+
+    func perform() async throws -> some IntentResult {
+        AppBus.shared.pendingNewSession = true
         return .result()
     }
 }
+
+// MARK: - 直接进引擎界面
 
 struct OpenEngineIntent: AppIntent {
     static var title: LocalizedStringResource = "打开引擎界面"
     static var description = IntentDescription("直接进引擎自己那套界面")
-    static var openAppWhenRun: Bool = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var openAppWhenRun: Bool { true }
 
     func perform() async throws -> some IntentResult {
-        await MainActor.run { AppBus.shared.pendingOpenEngine = true }
+        AppBus.shared.pendingOpenEngine = true
         return .result()
     }
 }
+
+// MARK: - 不需要引擎的那种：手电筒
+
+/// 这类意图的意义：**它不碰引擎**，Siri 调起来秒回。
+/// 引擎没起来、App 都没起，它也能干 —— 这就是「替换 Siri」里最容易见效的那一档
+struct ToggleTorchIntent: AppIntent {
+    static var title: LocalizedStringResource = "开关手电筒"
+    static var description = IntentDescription("不用打开 App，直接开或关手电")
+    /// 不涉及引擎，不用把 App 拉到前台
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+    static var openAppWhenRun: Bool { false }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let device = AVCaptureDevice.default(for: .video)
+        guard let device, device.hasTorch else {
+            return .result(dialog: "这台设备没有手电")
+        }
+        let want = device.torchMode != .on
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = want ? .on : .off
+            device.unlockForConfiguration()
+            return .result(dialog: want ? "开着了" : "关了")
+        } catch {
+            return .result(dialog: "没拧动，进 App 试试")
+        }
+    }
+}
+
+// MARK: - 挂进系统
 
 struct NearShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: AskNearIntent(),
-            phrases: ["问\(.applicationName)一句", "跟\(.applicationName)说话"],
+            phrases: [
+                "问\(.applicationName)一句",
+                "跟\(.applicationName)说话",
+                "问问\(.applicationName)"
+            ],
             shortTitle: "问一句",
             systemImageName: "bubble.left"
         )
@@ -74,12 +155,104 @@ struct NearShortcuts: AppShortcutsProvider {
             shortTitle: "引擎界面",
             systemImageName: "bolt.horizontal.circle"
         )
+        AppShortcut(
+            intent: ToggleTorchIntent(),
+            phrases: ["用\(.applicationName)开手电", "用\(.applicationName)关手电"],
+            shortTitle: "手电筒",
+            systemImageName: "flashlight.on.fill"
+        )
     }
 }
 
-/// 意图和 SwiftUI 之间的一次性信箱。意图跑完，界面自己来取。
-/// 走单例而不是通知，是因为意图可能在 App 没起来的时候被调起，
-/// 那时候 NotificationCenter 的观察者还不存在
+// MARK: - 问一句的往返桥
+
+/// 意图和界面之间要有一次**往返**：意图把话递进去、等界面把她的回复递回来。
+///
+/// 用 continuation 而不是轮询：轮询要么慢，要么白烧 CPU。
+///
+/// **三条必须守住的**：
+///   ① 只能有一个等待者（`resume` 调用两次会崩）
+///   ② 超时必须能自己走 —— Siri 那边等不了太久
+///   ③ 超时不抛错，返回 nil —— 抛错的话 Siri 会念一串英文错误码，
+///      比什么都没说更糟
+final class AskBridge: @unchecked Sendable {
+
+    static let shared = AskBridge()
+
+    private let lock = NSLock()
+    /// 现在等着的那个 continuation
+    private var waiting: CheckedContinuation<String?, Never>?
+    /// App 刚起来、界面还没挂上时，意图递过来的那句话先存这儿
+    private var queuedQuestion: String?
+    /// 超时任务的标识：老超时任务的回调不能掐掉新来的等待
+    private var ticket = 0
+
+    private init() {}
+
+    /// 意图这边：把话递出去，等回复（超时返 nil）
+    func ask(_ text: String, timeout: TimeInterval) async -> String? {
+        lock.lock()
+        queueLocked(text)
+        ticket &+= 1
+        let mine = ticket
+        lock.unlock()
+
+        return await withCheckedContinuation { cont in
+            lock.lock()
+            // continuation 已经有人占了（不该发生，防御）
+            if let old = waiting {
+                waiting = cont
+                lock.unlock()
+                old.resume(returning: nil)
+                return
+            }
+            waiting = cont
+            lock.unlock()
+
+            // 超时兜底：到点还没人 `deliver`，就自己以 nil 收场
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(max(1, timeout) * 1_000_000_000))
+                guard let self else { return }
+                self.lock.lock()
+                guard self.ticket == mine, let c = self.waiting else {
+                    self.lock.unlock()
+                    return
+                }
+                self.waiting = nil
+                self.lock.unlock()
+                c.resume(returning: nil)
+            }
+        }
+    }
+
+    /// 界面这边：她的这一轮说完了，交最后一句出去
+    func deliver(_ text: String) {
+        lock.lock()
+        let c = waiting
+        waiting = nil
+        lock.unlock()
+        c?.resume(returning: text)
+    }
+
+    /// 界面挂载时取一次：App 刚起来时意图递过来的那句话
+    func takeQuestion() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let q = queuedQuestion
+        queuedQuestion = nil
+        return q
+    }
+
+    /// 还没被界面取走的话，留在这儿
+    private func queueLocked(_ text: String) {
+        if queuedQuestion == nil { queuedQuestion = text }
+    }
+}
+
+// MARK: - 意图和 SwiftUI 之间的一次性信箱
+//
+// 走单例而不是通知：意图可能在 App 没起来的时候被调起，
+// 那时候 NotificationCenter 的观察者还不存在
 final class AppBus {
     static let shared = AppBus()
     private init() {}

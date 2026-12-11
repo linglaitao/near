@@ -42,6 +42,15 @@ struct RootView: View {
                 BackgroundKeeper.shared.enterBackground()
             default:
                 BackgroundKeeper.shared.enterForeground()
+                // **回到前台先看一眼信箱。**
+                //
+                // 从 Siri / 快捷指令进来时 App 可能是"已经活着、被拉到前台"，
+                // 而不是冷启动 —— 那样 `.task` 早就跑完了，不会再调一次 `drainBus`。
+                // 不在这儿补一手，那句话就一直躺在信箱里
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    drainBus()
+                }
             }
         }
         .onAppear {
@@ -87,7 +96,13 @@ struct RootView: View {
     private func drainBus() {
         let bus = AppBus.shared.drain()
         if bus.newSession { store.startNewSession(); tab = .chat }
-        if let ask = bus.ask, !ask.isEmpty {
+        // **意图递过来的话有两个入口，都得看。**
+        //
+        // `AppBus.pendingAsk` 是深链 / 老路径；`AskBridge.takeQuestion()`
+        // 是 Siri 意图那条（它还要在同一处等回复）。以前只读前者，
+        // 从 Siri 说的那句话到这儿就丢了
+        let fromIntent = AskBridge.shared.takeQuestion()
+        if let ask = fromIntent ?? bus.ask, !ask.isEmpty {
             store.input = ask
             store.send()
             tab = .chat

@@ -1570,6 +1570,15 @@ final class AppStore: ObservableObject {
                     self?.pump(.emotion("neutral"))
                 }
             }
+
+            // **这一轮说完了，交给 Siri 念。**
+            //
+            // `AskNearIntent` 那边在 `AskBridge.ask` 里等着，没人 `deliver`
+            // 它就只能等到超时、回一句「她没回」。这里把最后一句交出去 ——
+            // 没有等待者的时候 `deliver` 是空操作，不影响正常聊天
+            if let last = lastAssistantText(), !last.isEmpty {
+                AskBridge.shared.deliver(last)
+            }
         }
     }
 

@@ -117,7 +117,23 @@ check('简洁档不画工具行、完全展开档全摊',
       chat.includes('level == .compact') && chat.includes('level == .verbose'));
 check('收起时机接进收尾', store.includes('autoCollapseIfNeeded()'));
 
-console.log('\n— 工具卡片：默认折一行，点开才展 —');
+console.log('\n— Siri 入口（照 App Intents 官方约束）—');
+const intents = readFileSync('ios/Near/Intents.swift', 'utf8');
+check('问一句带 ProvidesDialog（Siri 才念得出来）',
+      /AskNearIntent[\s\S]{0,1200}ProvidesDialog/.test(intents));
+check('supportedModes 全部带 @available(iOS 26.0, *)（部署目标 16.0）',
+      (intents.match(/static var supportedModes/g) || []).length ===
+      (intents.match(/@available\(iOS 26\.0, \*\)\s*\n\s*static var supportedModes/g) || []).length);
+check('问一句用 .foreground(.immediate) 而不是 .dynamic（引擎在前台才活）',
+      /supportedModes: IntentModes \{ \.foreground\(\.immediate\) \}/.test(intents));
+check('老系统留 openAppWhenRun 兜底',
+      (intents.match(/static var openAppWhenRun/g) || []).length >= 3);
+check('有往返桥 AskBridge', intents.includes('final class AskBridge'));
+check('超时返 nil 不抛错（抛错 Siri 会念错误码）',
+      /func ask\(_ text: String, timeout: TimeInterval\) async -> String\?/.test(intents));
+check('收尾会把回复交回去', store.includes('AskBridge.shared.deliver(last)'));
+check('回前台也看一眼信箱（不是只有冷启动）',
+      readFileSync('ios/Near/RootView.swift', 'utf8').includes('AskBridge.shared.takeQuestion()'));
 check('工具组默认折叠（只判 openToolGroups）',
       /toolGroupStack[\s\S]{0,900}let open = openToolGroups\.contains/.test(chat));
 check('不再有 closedToolGroups 第二套状态',
