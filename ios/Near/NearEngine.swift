@@ -58,6 +58,9 @@ final class NearEngine: ObservableObject {
     private var installer: RuntimeInstaller?
     private var archive: RuntimeArchive?
     private var pollTimer: Timer?
+    /// 轮询了几轮。到 120（≈60 秒）还没 running 就在界面上说一句，
+    /// 别让「正在启动」无限转下去
+    private var pollCount = 0
     private var requestedStop = false
 
     private let fm = FileManager.default
@@ -285,6 +288,36 @@ final class NearEngine: ObservableObject {
                     self.native = try NativeEngine()
                 }
 
+                // **先问宿主现在是什么状态。**
+                //
+                // 宿主（`DshNodeHost`）里引擎是**进程级单例**：它还活着的时候再调
+                // `dsh_host_start`，会直接回 `ERR_IOS_HOST_START` +
+                // 「The engine is still running」（那个字符串就编在框架里，
+                // 见 `runtime/ios/host/*`）。以前不看这一步，于是
+                //
+                //   引擎活着（App 杀进程但框架没死 / 上次 stop 没落地）
+                //   → 又 start 一次 → 拿到这句错
+                //   → `fail()` 把 phase 置 .error
+                //   → 界面「起不来」，而引擎其实一直在跑
+                //
+                // 读一次 `dsh_host_state`：已经 running 就直接把它当成功接过来
+                if let native = self.native {
+                    let st = native.currentState()
+                    if (st["phase"] as? String) == "running",
+                       let u = st["baseUrl"] as? String, !u.isEmpty,
+                       let t = st["token"] as? String, !t.isEmpty {
+                        NSLog("near-engine: 宿主里已经跑着，直接接手 \(u)")
+                        self.onMain {
+                            self.baseUrl = u
+                            self.token = t
+                            self.lastError = nil
+                        }
+                        self.beginPolling()
+                        DispatchQueue.main.async { completion(.success(())) }
+                        return
+                    }
+                }
+
                 var env: [String: String] = [:]
                 // HOME / TMPDIR / DSH_HOME / DSH_AGENTS_HOME 都不能自己传。
                 // host_core.cpp 的 ProtectedEnv() 把它们列成保护项，传进来直接抛
@@ -312,11 +345,33 @@ final class NearEngine: ObservableObject {
 
                 self.beginPolling()
                 DispatchQueue.main.async { completion(.success(())) }
+            } catch let failure as EngineFailure where Self.isAlreadyRunning(failure) {
+                // **引擎还活着不算失败。** 宿主抱怨「已经有引擎在跑」的时候，
+                // 正确反应是「接上它」，不是把界面打成 error。
+                // 先把 state 读一遍拿 baseUrl / token；拿不到就一直轮询等它给
+                NSLog("near-engine: 宿主说引擎还在跑（\(failure.code)），改为接手")
+                self.requestedStop = false
+                self.onMain { self.lastError = nil }
+                self.setPhase(.starting)
+                self.beginPolling()
+                DispatchQueue.main.async { completion(.success(())) }
             } catch {
                 self.fail(error)
                 DispatchQueue.main.async { completion(.failure(error)) }
             }
         }
+    }
+
+    /// 这条错是不是「宿主里已经有引擎在跑」。
+    ///
+    /// 宿主拿 `ERR_IOS_HOST_START` + `The engine is still running` 报这件事
+    /// （字符串编在 DshNodeHost.framework 里）。两种都认，别只看 code ——
+    /// 万一以后 code 改了，那句话还在
+    private static func isAlreadyRunning(_ failure: EngineFailure) -> Bool {
+        if failure.code == "ERR_IOS_HOST_START" && failure.message.contains("still running") {
+            return true
+        }
+        return failure.message.contains("engine is still running")
     }
 
     func stop() {
@@ -374,12 +429,31 @@ final class NearEngine: ObservableObject {
             let t = (tk?.isEmpty == false) ? tk : nil
             let e = (err?.isEmpty == false) ? err : nil
 
+            // 计数只在主线程改。这里不能「改完立刻读」—— `onMain` 在主线程上
+            // 是同步的，在 queue 上是排队的，读回来可能是旧值。
+            // 所以计数只用来判超时，判定放主线程里做
+            self.onMain {
+                self.pollCount += 1
+                let rounds = self.pollCount
+                // **别无限等。**
+                //
+                // 宿主那边卡在 starting（或者它给的是空 phase）时，这个 timer
+                // 每 0.5 秒读一次 JSON、派发主线程，永远不停 —— 界面就一直
+                // 转「正在启动」，也算一种「起不来」。
+                // 60 秒（120 轮）还没 running 就老实说一句，只说一次
+                if rounds == 120, self.phase == .starting {
+                    NSLog("near-engine: 轮询 60 秒还没 running（phase=\(raw)）")
+                    self.lastError = "引擎 60 秒还没就绪（宿主报的状态是 \(raw)）"
+                }
+            }
+
             switch raw {
             case "running":
                 self.onMain {
                     self.baseUrl = u
                     self.token = t
                     if let e = e { self.lastError = e }
+                    self.pollCount = 0
                 }
                 self.setPhase(.running)
                 self.stopPolling()
@@ -388,6 +462,7 @@ final class NearEngine: ObservableObject {
                     self.lastError = e ?? "引擎退出了"
                     self.baseUrl = nil
                     self.token = nil
+                    self.pollCount = 0
                 }
                 self.setPhase(.error)
                 self.stopPolling()

@@ -317,7 +317,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     var onEngineEvent: ((EngineSessionEvent) -> Void)?
 
     private func emitEngineEvent(_ event: EngineSessionEvent) {
-        guard let sink = onEngineEvent else { return }
+        guard let sink = onEngineEvent else {
+            // **没人接就记一笔。** 这正是「后端跑着、前端什么都没有」的形状：
+            // 帧到了、但 `onEngineEvent` 是 nil，直接 return 等于把话吞了。
+            // 诊断页把这个数显出来，一眼就能判断问题在不在这一层
+            onMain { [weak self] in self?.droppedNoSink += 1 }
+            return
+        }
+        onMain { [weak self] in self?.eventsDelivered += 1 }
         if Thread.isMainThread {
             sink(event)
         } else {
@@ -606,6 +613,42 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     var isAvailable: Bool { target != nil }
+
+    /// **给诊断页看的一行实时链路自述。**
+    ///
+    /// 主人连着三次报「后端跑着、前端什么都没有」，我改了三次都在猜。
+    /// 这个字段存在的唯一目的：让他截一张图就能定位卡在哪一步，
+    /// 不用我再来回猜。
+    ///
+    /// 顺序就是数据流：socket 有没有 → 两条订阅在不在 → 收帧计数 → 交给界面的条数
+    var linkReport: String {
+        let ws: String
+        if let s = socket {
+            switch s.state {
+            case .running: ws = "在"
+            case .suspended: ws = "挂起"
+            case .canceling: ws = "在关"
+            case .completed: ws = "已完"
+            @unknown default: ws = "未知"
+            }
+        } else {
+            ws = "没有"
+        }
+        let obs = observeStreamId == nil ? "无" : "有"
+        let ev = eventsStreamId == nil ? "无" : "有"
+        let frames = "读 \(framesRead) 帧"
+        let events = "事件 \(eventsDelivered) 条"
+        let drops = droppedNoSink > 0 ? " · 丢 \(droppedNoSink) 条（无人接）" : ""
+        return "socket \(ws) · 正文订阅 \(obs) · 审批流 \(ev) · \(frames) · \(events)\(drops)"
+    }
+
+    /// 读循环从 socket 上真正收到过多少帧（不分类型）。
+    /// 只在读循环那条任务上写，诊断页读字符串快照，不跨线程写 UI
+    private(set) var framesRead = 0
+    /// 递给 `onEngineEvent` 的会话事件条数
+    private(set) var eventsDelivered = 0
+    /// **因为没人接而被丢掉的条数。** 非零就是「后端跑了、前端没东西」的直接证据
+    private(set) var droppedNoSink = 0
 
     // MARK: - 握手
 
@@ -1901,6 +1944,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 guard let socket = self.socket else { return }
                 do {
                     let message = try await socket.receive()
+                    self.framesRead += 1
                     let data: Data
                     switch message {
                     case .string(let s): data = Data(s.utf8)
@@ -2045,6 +2089,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         guard let socket = socket else { throw EngineChatError.socketClosed }
         while !Task.isCancelled {
             let message = try await socket.receive()
+            self.framesRead += 1
             // 引擎发的是 text 帧；.data 也收着，属于防御
             let data: Data
             switch message {

@@ -5,6 +5,11 @@ import SwiftUI
 struct EnginePage: View {
 
     @ObservedObject private var engine = NearEngine.shared
+    /// 链路自述那几个计数不是 `@Published`（写它们的是读循环，跨线程），
+    /// 所以这里靠 `connection` 这个已发布的字段带着重绘 ——
+    /// 再挂一个 1 秒的本地节拍，保证页面开着的时候数字会自己刷新
+    @ObservedObject private var chat = EngineChatService.shared
+    @State private var tick = 0
     @ObservedObject var store: AppStore
     var push: (String) -> Void
     var toast: (String) -> Void
@@ -24,6 +29,7 @@ struct EnginePage: View {
             }
             detailCard
             connectionCard
+            linkCard
             chunkCountCard
             selfCheckCard
             unknownEventCard
@@ -32,6 +38,15 @@ struct EnginePage: View {
         .padding(.top, 14)
         .fullScreenCover(isPresented: $showEngineUI) {
             EngineWebPage(engine: engine, close: { showEngineUI = false })
+        }
+        // 链路计数不是 @Published，靠这个一秒的节拍带着刷新。
+        // 页面开着才跑，离开就停（`.task` 自己会随视图消失取消）
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                tick &+= 1
+            }
         }
     }
 
@@ -468,6 +483,43 @@ struct EnginePage: View {
             return "引擎一个 reasoning-delta 都没发（正文 \(t) 片）。思考不显示是引擎侧的事，不是前端把它丢了。"
         }
         return "引擎发了 \(r) 片 reasoning-delta。要是界面上还是看不到，那就是 reducer 那边没接住。"
+    }
+
+    /// **实时链路自述。**
+    ///
+    /// 主人连着三次报「后端跑着、前端什么都没有，退出会话刷新才有」。
+    /// 前两轮我都在猜（握手、回调），改完没变化。这张卡把数据流
+    /// 每一步都摆出来，让问题自己露头：
+    ///
+    ///   socket 有/没有 → 两条订阅在不在 → 收了多少帧 → 递给界面多少条 → 丢了多少
+    ///
+    /// 判读很直接：
+    ///   · `收 0 帧` → 帧根本没到 App，问题在 socket 那层
+    ///   · `收 N 帧` 但 `事件 0 条` → 帧到了但没被认成会话事件（格式对不上）
+    ///   · `丢 N 条` → 到了、但没人接（`onEngineEvent` 是 nil）
+    private var linkCard: some View {
+        let svc = EngineChatService.shared
+        // 读一下 tick，让这个卡片跟着每秒的节拍重算（SwiftUI 只看被读过的东西）
+        _ = tick
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("实时链路")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.dim)
+                Spacer()
+                Text(svc.linkReport)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.ink)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
+        )
     }
 
     /// 启动自检的结果。
