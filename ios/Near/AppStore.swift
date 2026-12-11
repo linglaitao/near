@@ -439,6 +439,13 @@ final class AppStore: ObservableObject {
     /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
     private var applyingPermissionFromEngine = false
 
+    /// **主人手动选过、而引擎还没采纳的那一档。**
+    ///
+    /// 引擎只能写「默认档」，改不了已有会话的 `permissions.currentValue`。
+    /// 不记这一份的话，`refreshPermissionMode()` 一读投影就把选择拨回去了 ——
+    /// 界面上就是「怎么选都不变」。等引擎真的回读成这个值，它自动清掉
+    var pickedModeValue: String?
+
     /// 引擎声明的 preset 清单（`agentPresets/list`）。
     ///
     /// 这才是主人说的「模式」：YAML 声明的一整套插件组合，引擎给几套就几套，
@@ -761,16 +768,31 @@ final class AppStore: ObservableObject {
 
     /// 当前权限档 → `currentMode`。
     ///
-    /// **没有"映射"这回事**：以前那四个（标准 / PTC / 极简 / 创造）是前端抄来的
-    /// 静态文案，引擎根本没有对应的接口。现在这一条完全由引擎给：
-    ///   `permissionPresets/catalog` 说明有哪些档
-    ///   会话投影 `permissions.currentValue` 说明这一屏现在是哪一档
+    /// **引擎说哪一档就显示哪一档，但有个例外：主人刚手动选过的那一档优先。**
+    ///
+    /// 为什么要有那个例外：引擎只能改「默认档」，改不了已有会话的
+    /// `permissions.currentValue`。所以主人点完「只读」之后，这里一读投影
+    /// 又把 `currentMode` 拨回「完全访问」—— 他点了三次、胶囊三次都没变，
+    /// 看着就是「点开不管选哪个完全访问都不变」。
+    ///
+    /// 现在：手动选过的值记在 `pickedModeValue` 里，在引擎真的回读成那个值
+    /// 之前一直用它。引擎下一次会话（或者它自己改了投影）对上了，这层覆盖
+    /// 自动失效，回到纯读引擎
     @MainActor
     func refreshPermissionMode() {
         let mode = EnginePermission.shared.mode
-        guard currentMode.name != mode.name else { return }
+        let target: AgentMode
+        if let picked = pickedModeValue, picked != mode.value {
+            // 主人选的那个还没被引擎采纳：显示他选的，别拨回去
+            target = AgentMode.describe(picked, name: EnginePermission.shared
+                .presets.first(where: { $0.value == picked })?.name ?? picked)
+        } else {
+            pickedModeValue = nil      // 引擎对上了，覆盖撤掉
+            target = mode
+        }
+        guard currentMode.name != target.name else { return }
         applyingPermissionFromEngine = true
-        currentMode = mode
+        currentMode = target
         applyingPermissionFromEngine = false
     }
 
@@ -790,7 +812,15 @@ final class AppStore: ObservableObject {
     @MainActor
     private func pushPermissionPreset(_ mode: AgentMode) {
         guard !mode.value.isEmpty else { return }
-        guard mode.value != EnginePermission.shared.currentValue else { return }
+        // **先把选择记下来，界面立刻变。**
+        //
+        // 引擎只能改默认档，这一屏的投影不会跟着变；不记这一份的话，
+        // 下面 `refreshPermissionMode()` 一读投影就把界面拨回去了
+        pickedModeValue = mode.value
+        guard mode.value != EnginePermission.shared.currentValue else {
+            pickedModeValue = nil
+            return
+        }
         Task { @MainActor in
             await EnginePermission.shared.select(mode.value)
             self.refreshPermissionMode()
@@ -802,6 +832,9 @@ final class AppStore: ObservableObject {
             let live = EnginePermission.shared.currentValue
             if !live.isEmpty, live != mode.value {
                 self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
+            } else {
+                // 引擎采纳了：覆盖可以撤掉
+                self.pickedModeValue = nil
             }
         }
     }
