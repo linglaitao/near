@@ -71,6 +71,9 @@ struct ChatView: View {
     @State private var sharePNG: SharedPNG?
     /// 哪些工具组被点开了。默认全折叠成一行标题
     @State private var openToolGroups: Set<UUID> = []
+    /// 哪些「轮」被点开过。轮内所有步骤共享一个展开状态 ——
+    /// 不记的话每来一片正文整块都会重折回去
+    @State private var openTurns: Set<UUID> = []
     /// 点开某一条工具：弹一张独立面板看全文。
     ///
     /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
@@ -710,19 +713,159 @@ struct ChatView: View {
     private enum ChatRow: Identifiable {
         case msg(ChatMessage)
         case tools(ToolGroup)
+        /// **一整轮的「工作」收成一行**（照 fish-pocket 的 `AssistantTurnView`）。
+        ///
+        /// 一轮 = 一条用户消息之后、下一条用户消息之前的所有东西：
+        /// 当时的思考、工具调用、中间的正文。跑着的时候这一行显示
+        /// 「正在跑 · 当前那个工具」，跑完折成「已完成，用时 N 秒 ›」，
+        /// 点开才摊出里面所有步骤。
+        ///
+        /// 以前是「每条消息挂一条思考 + 一串工具组」，一轮里她想七八次、
+        /// 调十几个工具，屏幕上就是一长条灰字，正文被埋了 ——
+        /// 主人说的「太长太乱」。
+        case turn(WorkTurn)
 
         var id: UUID {
             switch self {
             case .msg(let m): return m.id
             case .tools(let g): return g.id
+            case .turn(let t): return t.id
             }
         }
     }
 
-    /// `store.items` 是扁平的事件流（`.msg` / `.tool` 交替），这里把
-    /// **连续**的 `.tool` 折成一组。消息一出现就断开 —— 所以「这一轮的工具」
-    /// 天然被夹在两条消息之间，正好就是一轮
+    /// 一轮的工作内容（思考 + 工具 + 中间正文），折成一行展示
+    private struct WorkTurn: Identifiable {
+        /// 取这一轮**第一条**的 id：轮内追加不影响身份，展开状态不会被重启
+        let id: UUID
+        /// 这一轮里她的最终回答（最后一条非空的 her 消息）
+        let answer: ChatMessage?
+        /// 中间那些东西，按原顺序：思考和工具都在这儿
+        let steps: [WorkStep]
+        /// 这一轮是不是还在跑
+        let running: Bool
+        /// 从开始到最后一条事件，引擎口径的秒数
+        let seconds: Int
+    }
+
+    /// 一轮里的一步：要么是思考，要么是一条工具调用
+    private enum WorkStep: Identifiable {
+        case thought(UUID, String)
+        case tool(ToolLine)
+
+        var id: UUID {
+            switch self {
+            case .thought(let id, _): return id
+            case .tool(let t): return t.id
+            }
+        }
+    }
+
+    /// `store.items` 是扁平的事件流（`.msg` / `.tool` 交替），这里按**轮**切开。
+    ///
+    /// 一轮的边界是「用户消息」：一条 `.me` 之后、下一条 `.me` 之前，
+    /// 都算同一轮的工作内容。这一轮里：
+    ///   · 所有 `.tool` → `WorkStep.tool`
+    ///   · 所有她的思考 → `WorkStep.thought`
+    ///   · **最后一条**她的正文 → 这一轮的答案，单独画成气泡
+    ///   · 中间那些她的正文（调完工具又说的过渡话）→ 也算步骤，收进那一行里
+    ///
+    /// 为什么要这么切：以前是「每条消息挂一条思考 + 一串工具组」，
+    /// 一轮里她想七八次、调十几个工具就是一大条灰字，答案被埋在里面。
     private var rows: [ChatRow] {
+        var out: [ChatRow] = []
+
+        // 按用户消息把 items 切段。第一段（还没发过话）不过是一堆 local 提示，原样画
+        var segments: [[ChatItem]] = []
+        var cur: [ChatItem] = []
+        for item in store.items {
+            if case .msg(let m) = item, m.role == .me {
+                if !cur.isEmpty { segments.append(cur) }
+                cur = []
+            }
+            cur.append(item)
+        }
+        if !cur.isEmpty { segments.append(cur) }
+
+        for seg in segments {
+            // 段里没有用户消息（开头的提示 / 纯工具）→ 原样画，不套轮
+            let hasMe = seg.contains { item in
+                if case .msg(let m) = item { return m.role == .me }
+                return false
+            }
+            guard hasMe else {
+                out.append(contentsOf: Self.plainRows(seg))
+                continue
+            }
+
+            // 这一轮里她的所有 `.msg`，最后一条非空的当答案
+            let hers: [ChatMessage] = seg.compactMap { item in
+                guard case .msg(let m) = item, m.role == .her else { return nil }
+                return m
+            }
+            let answer = hers.last { !$0.text.isEmpty || !$0.images.isEmpty }
+            // 有没有「工作」：思考或工具。没有的话这就是一句干聊，不套轮壳
+            let hasWork = seg.contains { item in
+                switch item {
+                case .tool: return true
+                case .msg(let m): return m.role == .her && !m.thinking.isEmpty
+                }
+            }
+
+            // 先把「我那句」画出来
+            if let me = seg.first(where: { item in
+                if case .msg(let m) = item { return m.role == .me }
+                return false
+            }), case .msg(let mm) = me {
+                out.append(.msg(mm))
+            }
+
+            guard hasWork else {
+                // 只有一句她的话：直接画，不折
+                if let answer { out.append(.msg(answer)) }
+                continue
+            }
+
+            // 攒这一轮的步骤
+            var steps: [WorkStep] = []
+            var bucket: [ToolLine] = []
+            func flushTools() {
+                for t in bucket { steps.append(.tool(t)) }
+                bucket = []
+            }
+            for item in seg {
+                switch item {
+                case .tool(let t):
+                    bucket.append(t)
+                case .msg(let m):
+                    guard m.role == .her else { continue }
+                    if !m.thinking.isEmpty {
+                        flushTools()
+                        steps.append(.thought(m.id, m.thinking))
+                    }
+                    // 不是最后那条 → 中间的过渡正文，算一步
+                    if let answer, m.id != answer.id, !m.text.isEmpty {
+                        flushTools()
+                        steps.append(.thought(m.id, m.text))
+                    }
+                }
+            }
+            flushTools()
+
+            let firstID = steps.first?.id ?? seg.first?.id ?? UUID()
+            // 这一轮在跑：它是最后一轮、而且引擎说还在跑
+            let isLast = seg.last?.id == store.items.last?.id
+            out.append(.turn(WorkTurn(id: firstID,
+                                      answer: answer,
+                                      steps: steps,
+                                      running: store.busy && isLast,
+                                      seconds: store.elapsed)))
+        }
+        return out
+    }
+
+    /// 不套轮的那些条目：连续工具收组，消息单独一行
+    private static func plainRows(_ seg: [ChatItem]) -> [ChatRow] {
         var out: [ChatRow] = []
         var bucket: [ToolLine] = []
         func flush() {
@@ -730,7 +873,7 @@ struct ChatView: View {
             out.append(.tools(ToolGroup(id: first.id, lines: bucket)))
             bucket = []
         }
-        for item in store.items {
+        for item in seg {
             switch item {
             case .msg(let m):
                 flush()
@@ -801,6 +944,8 @@ struct ChatView: View {
                                     bubble(m)
                                 case .tools(let g):
                                     toolGroupView(g)
+                                case .turn(let t):
+                                    turnView(t)
                                 }
                             }
                             .padding(.top, gap(at: idx, in: renderRows))
@@ -1104,14 +1249,11 @@ struct ChatView: View {
         // 气泡宽度上限：单条消息不占满整屏宽
         .frame(maxWidth: .infinity)
         }
-        // **思考放正文下面**，紧挨着工具调用那一块。
+        // **思考块不挂在这儿了。**
         //
-        // 以前它在气泡上方 —— 一进来先看见「想过 N 字」，像念稿前先放背景音乐。
-        // 挪到下面之后读的顺序才对：她说了什么 → 她怎么想的 → 她跑了什么。
-        // 工具组就在这条气泡后面（`rows` 里 .tools 那一行），所以视觉上是挨着的
-        if !m.thinking.isEmpty {
-            thinkingBlock(m)
-        }
+        // 现在它归「轮」管（`turnView` 里 `WorkStep.thought`）——
+        // 一轮收一行，点开才看到里面所有思考和工具。
+        // 挂在这儿就是一份显示两遍
         }
     }
 
@@ -1284,16 +1426,125 @@ struct ChatView: View {
     /// 为什么不在流里就地摊：思考一段几百上千字，一轮里她可能想七八次，
     /// 全摊开之后满屏灰字，正经回答被埋了 —— 主人说的「太长太乱」。
     /// 摊在 sheet 里还有个好处：正文一直跟着长，sheet 自己能滚。
-    private func thinkingBlock(_ m: ChatMessage) -> some View {
-        let running = store.busy && (store.items.last?.id == m.id)
-        let summary = Self.cleanThinkingSummary(
-            running ? Self.lastThinkingLine(m.thinking)
-                    : Self.firstThinkingLine(m.thinking)
-        )
+    // MARK: - 一整轮（照 fish-pocket 的 AssistantTurnView）
 
+    /// **一轮收一行，点开才看到里面所有步骤。**
+    ///
+    /// 布局照鱼袋：
+    ///   跑着 —— 转圈 + 「正在跑命令 · nmap -sV …」或思考摘要 + 右箭头
+    ///   跑完 —— 「已调用工具并执行了命令 · 已完成，用时 41 秒」+ 右箭头
+    ///   点开 —— 逐条摊出：思考块（自己再点开看全文）、工具卡
+    ///
+    /// 答案单独画在下面，永远看得见 —— 折起来的只有过程。
+    ///
+    /// 跟鱼袋的差别只有一处：它能按「收起时机」设置自动折/自动开，
+    /// 这边先固定「跑着开、跑完折」，主人点过就听他的（`openTurns`）
+    @ViewBuilder
+    private func turnView(_ t: WorkTurn) -> some View {
+        let open = openTurns.contains(t.id) || t.running
+
+        VStack(alignment: .leading, spacing: 6) {
+            // 那一行
+            Button {
+                Haptics.tap()
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if openTurns.contains(t.id) {
+                        openTurns.remove(t.id)
+                    } else {
+                        openTurns.insert(t.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if t.running {
+                        ProgressView()
+                            .scaleEffect(0.45)
+                            .frame(width: 11, height: 11)
+                    }
+                    Text(Self.turnSummary(t))
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(t.running ? Palette.dimSoft : Palette.dimFaint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Palette.faint)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                // HIG 最小可点面积
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "收起步骤" : "展开步骤")
+
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(t.steps) { step in
+                        workStepView(step)
+                    }
+                }
+                .padding(.leading, 4)
+                .transition(.opacity)
+            }
+
+            // 答案永远在，不折
+            if let answer = t.answer {
+                bubble(answer)
+            }
+        }
+    }
+
+    /// 那一行写什么。照鱼袋 `summaryLine`：
+    ///   跑着 —— 「正在跑 · <当前那个工具>」；没有工具就说「深度求索中」
+    ///   完了 —— 「已调用工具并执行了命令 · 已完成，用时 41 秒」
+    private static func turnSummary(_ t: WorkTurn) -> String {
+        let calls = t.steps.filter { if case .tool = $0 { return true }; return false }.count
+        if t.running {
+            // 正在跑：有工具就说工具，没有就是在想
+            if let last = t.steps.last, case .tool(let line) = last, line.style == .running {
+                return "正在跑 · " + Self.oneLine(line.text, limit: 30)
+            }
+            if let last = t.steps.last, case .thought(_, let text) = last {
+                let s = Self.cleanThinkingSummary(Self.lastThinkingLine(text))
+                if !s.isEmpty { return Self.oneLine(s, limit: 40) }
+            }
+            return "深度求索中"
+        }
+        // 跑完了
+        let head: String
+        if calls > 0 { head = "已调用工具并执行了 \(calls) 步" }
+        else if !t.steps.isEmpty { head = "想过 \(t.steps.count) 段" }
+        else { return "已完成" }
+        let tail = t.seconds >= 1 ? "已完成，用时 \(durationText(t.seconds))" : "已完成"
+        return head + " · " + tail
+    }
+
+    private static func oneLine(_ s: String, limit: Int) -> String {
+        let flat = s.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
+    }
+
+    /// 一步：思考或工具。`switch` 不能写在 `ForEach` 的 ViewBuilder 里，
+    /// 得封成一个函数
+    @ViewBuilder
+    private func workStepView(_ step: WorkStep) -> some View {
+        switch step {
+        case .thought(_, let text):
+            thoughtStep(text)
+        case .tool(let line):
+            toolDetailRow(line)
+        }
+    }
+
+    /// 摊开的一步思考：一行摘要，点开弹 sheet 看全文
+    private func thoughtStep(_ text: String) -> some View {
+        let summary = Self.cleanThinkingSummary(Self.firstThinkingLine(text))
         return Button {
             Haptics.tap()
-            inspectThinking = ThinkingSheetText(text: m.thinking, live: running)
+            inspectThinking = ThinkingSheetText(text: text, live: false)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "lightbulb")
@@ -1306,67 +1557,14 @@ struct ChatView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                if running {
-                    ProgressView()
-                        .scaleEffect(0.45)
-                        .frame(width: 11, height: 11)
-                }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(Palette.faint)
             }
-            // 视觉只有 12pt 高，命中区补到 44 —— 一根细字条手指点不准
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(summary.isEmpty ? "思考" : "思考：\(summary)")
-        .accessibilityHint("双击查看全文")
-        .contextMenu {
-            Button {
-                UIPasteboard.general.string = m.thinking
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-                Label("复制", systemImage: "doc.on.doc")
-            }
-            // 还在流的不给「引用」：那段话没定下来
-            if !running {
-                Button {
-                    let head = String(m.thinking.prefix(40))
-                        .replacingOccurrences(of: "\n", with: " ")
-                    store.input = "「\(head)」\n"
-                    inputFocused = true
-                } label: {
-                    Label("引用", systemImage: "quote.opening")
-                }
-            }
-        }
-    }
-
-    /// 摊开后的思考正文。**现在只在 sheet 里用**（`thinkingSheet`）
-    ///
-    /// 三件事：
-    ///   ① 走 `RichText`，跟正文一个解析器 —— 以前是裸 `Text`，
-    ///      满屏 `**星号**` 和 `|-|-|`，看着像没排版
-    ///   ② 字号小一号、颜色淡一档：读起来是旁注
-    ///   ③ **不限高，跟着 sheet 一起滚**
-    @ViewBuilder
-    private func thinkingBody(_ m: ChatMessage) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            // 左边一根细线，标明这是旁注不是回答
-            Capsule()
-                .fill(Palette.borderCool)
-                .frame(width: 2)
-
-            RichText(text: m.thinking,
-                     role: .her,
-                     font: .system(.caption),
-                     color: Palette.dim)
-                .lineSpacing(3.6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - 工具调用（默认折叠；只有一条就不折）

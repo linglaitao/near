@@ -170,19 +170,18 @@ check('finishRound 不再摘回调',
 check('cancel 不再摘回调',
       !/func cancel\(\)[\s\S]{0,300}onEngineEvent = nil/.test(store));
 
-console.log('\n— 思考：一行摘要 + sheet 看全文（照 fish-pocket）—');
-check('消息流里只画一行摘要（Button 包住）',
-      /private func thinkingBlock\(_ m: ChatMessage\) -> some View \{[\s\S]{0,400}return Button \{/.test(chat));
-check('点开是弹 sheet，不就地摊开',
-      chat.includes('inspectThinking = ThinkingSheetText(') &&
-      chat.includes('.sheet(item: $inspectThinking)'));
-check('有 ThinkingSheetText 这个 item 类型', chat.includes('struct ThinkingSheetText: Identifiable'));
-check('有思考全文的 sheet 本体', chat.includes('private func thinkingSheet('));
-check('摘要走 ReasoningSummary 那套（流式取最新段首行）',
-      chat.includes('cleanThinkingSummary') && chat.includes('lastThinkingLine'));
-check('长按能复制', /thinkingBlock[\s\S]{0,2500}UIPasteboard\.general\.string = m\.thinking/.test(chat));
-check('还在流的时候不给引用', /thinkingBlock[\s\S]{0,3000}if !running \{/.test(chat));
-check('UI 不再自己存 openThinking', !stripComments(chat).includes('openThinking'));
+console.log('\n— 一整轮收一行（照 fish-pocket）—');
+check('有 WorkTurn / WorkStep 结构', chat.includes('private struct WorkTurn') && chat.includes('private enum WorkStep'));
+check('rows 按用户消息切轮', chat.includes('hasMe') && chat.includes('.turn(WorkTurn('));
+check('turnView 有一行摘要 + 右箭头',
+      /func turnView[\s\S]{0,2200}chevron\.right[\s\S]{0,200}rotationEffect\(\.degrees\(open \? 90 : 0\)\)/.test(chat));
+check('跑着显示当前工具或深度求索中', chat.includes('"深度求索中"') && chat.includes('"正在跑 · "'));
+check('跑完写「已完成，用时」', chat.includes('"已完成，用时 \\(durationText(t.seconds))"'));
+check('答案永远不折（在 turnView 里单独画）',
+      /func turnView[\s\S]{0,3200}if let answer = t\.answer \{\s*\n\s*bubble\(answer\)/.test(chat));
+check('点开能摊出思考+工具（workStepView）', chat.includes('private func workStepView('));
+check('思考步骤点开弹 sheet', /func thoughtStep[\s\S]{0,900}inspectThinking = ThinkingSheetText/.test(chat));
+check('旧的 thinkingBlock 已经删掉（不再一份两遍）', !stripComments(chat).includes('thinkingBlock('));
 
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',

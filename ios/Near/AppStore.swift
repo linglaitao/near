@@ -843,10 +843,6 @@ final class AppStore: ObservableObject {
         // 引擎只能改默认档，这一屏的投影不会跟着变；不记这一份的话，
         // 下面 `refreshPermissionMode()` 一读投影就把界面拨回去了
         pickedModeValue = mode.value
-        guard mode.value != EnginePermission.shared.currentValue else {
-            pickedModeValue = nil
-            return
-        }
         Task { @MainActor in
             await EnginePermission.shared.select(mode.value)
             self.refreshPermissionMode()
@@ -854,13 +850,24 @@ final class AppStore: ObservableObject {
                 self.approvalNotice = error
                 return
             }
-            // 会话已经有自己的档位：这次只改了默认档，这一屏不动
+            // **这里不许清 `pickedModeValue`。**
+            //
+            // 上一版有个 bug：写完之后判「引擎是否采纳」，代码是
+            //   if !live.isEmpty, live != mode.value { 说一句 } else { pickedModeValue = nil }
+            // 而空会话（`live` 是空串）会落进 else —— 也就是**刚选完就把它
+            // 清掉了**，下一帧刷新又拨回引擎默认的「完全访问」。
+            // 主人在「探索未至之境」那页看到的就是这个。
+            //
+            // 现在：只有「引擎真的回读成同一个值」才撤覆盖 —— 那说明立场一致，
+            // 留着也没意义。其余情况一律留着，直到主人改主意
             let live = EnginePermission.shared.currentValue
-            if !live.isEmpty, live != mode.value {
-                self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
-            } else {
-                // 引擎采纳了：覆盖可以撤掉
-                self.pickedModeValue = nil
+            if !live.isEmpty {
+                if live == mode.value {
+                    self.pickedModeValue = nil      // 引擎采纳了，覆盖撤掉
+                } else {
+                    // 这一屏那条会话有自己的档位，改不动：说一句实话
+                    self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
+                }
             }
         }
     }
