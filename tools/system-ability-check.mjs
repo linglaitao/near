@@ -1,0 +1,185 @@
+// 能力表自检。
+//
+// 为什么要这一条：`NearAbility` 那一层的设计是「表里没有的能力，模型根本
+// 看不见」—— 也就是说**漏登记不会报错，只会静默消失**。加一个能力、忘了
+// 往 `NearAbilityRegistry.builtins` 里拼，编译能过、跑起来也没事，就是
+// 模型永远不知道这个工具存在。这比崩溃难查一百倍。
+//
+// 这条自检盯四件事：
+//   1. 每个 `NearAbility(name: "...")` 的 name 全局唯一（重复注册时
+//      `find` 只返回第一个，后加的那个静默失效）
+//   2. 每个声明的 name 都被 builtins 真正拼进去（不是写了个 `static let`
+//      就完事）
+//   3. 每条能力都在 `run` 里读过自己声明的必填参数（声明了 required 却不
+//      读，模型填了也没用）
+//   4. 涉及系统权限的，Info.plist 里有对应的 UsageDescription（缺了会
+//      直接被系统 kill，不是"拒绝"）
+//
+// 用法：node tools/system-ability-check.mjs
+import { readFileSync, readdirSync } from 'node:fs';
+
+const DIR = 'ios/Near';
+const files = readdirSync(DIR).filter((f) => f.endsWith('.swift'));
+const src = Object.fromEntries(files.map((f) => [f, readFileSync(DIR + '/' + f, 'utf8')]));
+const all = files.map((f) => src[f]).join('\n');
+
+let ok = true;
+function check(name, cond, detail) {
+  console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond || !detail ? '' : '\n     ' + detail));
+  if (!cond) ok = false;
+}
+
+// ---------- ① name 唯一 ----------
+// 抓 `name: "xxx",` 这种声明。只会命中 NearAbility 的构造（别处没有这个键）
+const declared = [...all.matchAll(/NearAbility\(\s*\n\s*name:\s*"([a-z0-9_]+)"/g)].map((m) => m[1]);
+const dupes = declared.filter((n, i) => declared.indexOf(n) !== i);
+check('能力名全局唯一', dupes.length === 0, '重复：' + [...new Set(dupes)].join(', '));
+check('至少扫到 20 条能力（现在这个规模）', declared.length >= 20, '只扫到 ' + declared.length + ' 条');
+
+// ---------- ② 每个声明都真的拼进 builtins ----------
+// builtins 的写法是 `[a, b, c] + NearSystemAbilities.all + [d, e]`。
+// 直接找每个声明的变量名是否出现在 builtins 段落或某个 `all` 清单里。
+//
+// 现在有两个 `all` 清单：`NearSystemAbilities.all`（时间/设备/内容/反馈）
+// 和 `NearMusicAbilities.all`（音乐那四条）。**不能靠 extension 挂** ——
+// extension 不许放 `static let`，那条下面单独查。
+const builtinsBlock = (() => {
+  const i = all.indexOf('static var builtins');
+  return i < 0 ? '' : all.slice(i, i + 900);
+})();
+const allBlocks = ['enum NearSystemAbilities', 'enum NearMusicAbilities']
+  .map((marker) => {
+    const i = all.indexOf(marker);
+    const j = i < 0 ? -1 : all.indexOf('static var all', i);
+    return j < 0 ? '' : all.slice(j, j + 900);
+  })
+  .join('\n');
+// 每条声明所在的 static let 名字
+const letNames = [...all.matchAll(/static let ([A-Za-z0-9_]+) = NearAbility\(/g)].map((m) => m[1]);
+const registered = new Set();
+for (const n of letNames) {
+  // 出现在 builtins 的字面量里，或者出现在某个 all 清单里
+  if (new RegExp('\\b' + n + '\\b').test(builtinsBlock)) { registered.add(n); continue; }
+  if (new RegExp('\\b' + n + '\\b').test(allBlocks)) registered.add(n);
+}
+const unregistered = letNames.filter((n) => !registered.has(n));
+check('每条 static let 都拼进了注册表',
+      unregistered.length === 0,
+      '没拼进去：' + unregistered.join(', ') + '（模型看不见它们）');
+
+// ---------- ③ required 参数真被读了 ----------
+// 每条能力切一段出来：从 `static let X = NearAbility(` 到下一个 `static let` / 块尾
+const chunks = [];
+for (let i = 0; i < letNames.length; i++) {
+  const start = all.indexOf('static let ' + letNames[i] + ' = NearAbility(');
+  const nextIdx = i + 1 < letNames.length
+    ? all.indexOf('static let ' + letNames[i + 1] + ' = NearAbility(')
+    : all.length;
+  chunks.push([letNames[i], all.slice(start, nextIdx > start ? nextIdx : all.length)]);
+}
+const badParams = [];
+for (const [varName, body] of chunks) {
+  // 从 params 里捡 required: true 的那些键
+  const req = [...body.matchAll(/NearParam\("([a-z0-9_]+)"[^)]*required:\s*true\)/g)].map((m) => m[1]);
+  for (const k of req) {
+    // 读参数的三种写法：a.int("k") / a.str("k") / a.flag("k") / a.strings("k") / a.num("k")
+    const read = new RegExp('a\\.(str|num|int|flag|strings)\\("' + k + '"\\)').test(body);
+    if (!read) badParams.push(varName + ' 的 ' + k);
+  }
+}
+check('声明的必填参数都在实现里读了',
+      badParams.length === 0,
+      '声明了却没读：' + badParams.join(', ') + '（模型填了也不生效）');
+
+// ---------- ④ 权限描述齐不齐 ----------
+const plist = readFileSync('ios/Near/Info.plist', 'utf8');
+const need = [
+  ['EventKit', 'EKEventStore', ['NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription']],
+  ['EventKit 提醒', 'predicateForIncompleteReminders',
+   ['NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription']],
+  ['CoreLocation', 'requestWhenInUseAuthorization', ['NSLocationWhenInUseUsageDescription']],
+  ['Photos', 'PHPhotoLibrary.requestAuthorization', ['NSPhotoLibraryUsageDescription']],
+  ['MediaPlayer 音乐资料库', 'MPMediaLibrary.requestAuthorization', ['NSAppleMusicUsageDescription']]
+];
+for (const [label, marker, keys] of need) {
+  if (!all.includes(marker)) continue;
+  const miss = keys.filter((k) => !plist.includes('<key>' + k + '</key>'));
+  check('Info.plist 有 ' + label + ' 的权限说明', miss.length === 0, '缺：' + miss.join(', '));
+}
+
+// ---------- ⑤ 不许无条件回报成功 ----------
+// 「授权失败也 done(..., false)」是这一层最坑的错：模型以为做成了，接着错下去。
+// 每个权限闸门后面必须跟着 done(..., true)
+const gates = [...all.matchAll(/guard await Near(?:EventStore|MusicLibrary)\.(ensure\w+)\(\) else \{\s*\n/g)];
+const gateBad = gates.filter((g) => {
+  const tail = all.slice(g.index, g.index + 300);
+  return !/done\([^)]*,\s*true\)/.test(tail);
+});
+check('权限闸门失败时不回报成功', gateBad.length === 0, gateBad.length + ' 处闸门后面没 done(..., true)');
+
+// ---------- ⑥ extension 里不许有存储属性 ----------
+// 这次栽过一次：`extension NearSystemAbilities { static let xxx = ... }`
+// 编译期报 `extensions must not contain stored properties`。
+// 云端排队二十分钟才发现，所以补一条静态检查
+const extBlocks = [...all.matchAll(/extension\s+([A-Za-z0-9_]+)\s*\{/g)];
+const extBad = [];
+for (const m of extBlocks) {
+  // 从 extension 开头往后找到第一个顶层 `}`（按花括号配平扫）
+  let depth = 0, end = all.length;
+  for (let i = m.index + m[0].length - 1; i < all.length; i++) {
+    if (all[i] === '{') depth++;
+    else if (all[i] === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  const body = all.slice(m.index, end);
+  // `static let` / `let` / `var`（带 = 或 : 的存储属性）出现在花括号深度 1 就是违规。
+  // 计算属性 `var x: T { ... }` 是合法的，所以要求它后面不是 `{`
+  const hit = [...body.matchAll(/^\s{4}(?:static\s+)?(?:let|var)\s+([A-Za-z0-9_]+)/gm)]
+    .filter((h) => {
+      const after = body.slice(h.index + h[0].length, h.index + h[0].length + 80);
+      // 以 `{` 开头的是计算属性带 getter，合法
+      return !/^\s*:\s*[^=\n]+\{/.test(after.trimStart()) && !after.trimStart().startsWith('{');
+    });
+  for (const h of hit) extBad.push('extension ' + m[1] + ' 里的 ' + h[1]);
+}
+check('extension 里没有存储属性', extBad.length === 0, extBad.join(', '));
+
+// ---------- ⑦ Int(Double) 不许裸调 ----------
+// `Int(someDouble)` 在非有限值/超范围时是**运行时 trap**，不是返回 nil。
+// 参数来自模型，随手一个 1e30 就能把 App 打崩。所有 Double→Int 都得先夹范围
+const rawIntCasts = [...all.matchAll(/Int\(\s*(?!\d)[a-zA-Z_][A-Za-z0-9_.]*\s*\)/g)]
+  .map((m) => m[0])
+  // `Int(Date().timeIntervalSince1970)` 这种是安全的（时间戳永远有限），
+  // 但同一行必须有 random 或已夹过范围，靠人工注释说不清 —— 这里只拦
+  // 「把可能来自模型的参数直接转」的写法，靠变量名认
+  .filter((s) => /Int\(\s*(a\.|args|params|raw\[)/.test(s));
+check('参数没有被裸 Int(Double) 转', rawIntCasts.length === 0,
+      '裸转：' + rawIntCasts.join(', '));
+
+// ---------- ⑧ 主线程上不许有同步的重活 ----------
+// 这一层栽过三次同一类：`Task { @MainActor in }` 里调同步 API
+// （`events(matching:)` / `q.items` / `data.write`），数据一多就卡 UI。
+//
+// 块边界必须按**花括号配平**扫，不能靠缩进猜 —— 缩进正则会在嵌套
+// `Task.detached { ... }` 的收尾处提前断开，把已经包好的代码误判成裸调
+const mainBlocks = [];
+for (const m of all.matchAll(/Task\s*\{\s*@MainActor in/g)) {
+  let i = m.index + m[0].length - 1;   // 指向 `{`
+  let depth = 0, end = all.length;
+  for (; i < all.length; i++) {
+    if (all[i] === '{') depth++;
+    else if (all[i] === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  mainBlocks.push(all.slice(m.index, end));
+}
+const heavy = [];
+for (const body of mainBlocks) {
+  const guarded = /Task\.detached/.test(body);
+  if (/\.events\(matching:/.test(body) && !guarded) heavy.push('events(matching:)');
+  if (/MPMediaQuery\.songs\(\)/.test(body) && !guarded) heavy.push('MPMediaQuery.songs()');
+  if (/MPMediaQuery[\s\S]{0,400}?\.items\b/.test(body) && !guarded) heavy.push('MPMediaQuery.items');
+  if (/data\.write\(to:/.test(body) && !guarded) heavy.push('data.write(to:)');
+}
+check('主线程上没跑同步重活', heavy.length === 0, heavy.join(', '));
+
+console.log('\n' + (ok ? '全部通过' : '有失败项'));
+process.exit(ok ? 0 : 1);

@@ -68,13 +68,20 @@ struct NearArgs {
 
     func num(_ k: String) -> Double? {
         guard let v = raw[k], !(v is Bool) else { return nil }
-        if let d = v as? Double { return d }
-        if let n = v as? NSNumber { return n.doubleValue }
-        if let s = v as? String { return Double(s) }
+        if let d = v as? Double { return d.isFinite ? d : nil }
+        if let n = v as? NSNumber { return n.doubleValue.isFinite ? n.doubleValue : nil }
+        if let s = v as? String { return Double(s).flatMap { $0.isFinite ? $0 : nil } }
         return nil
     }
 
-    func int(_ k: String) -> Int? { num(k).map { Int($0) } }
+    /// **`Int(Double)` 会 trap。** 模型随手写个 1e30 或者 NaN，`Int(_:)`
+    /// 直接是运行时崩溃 —— 不是返回 nil。凡是来自模型的数量/序号都得过这一层：
+    /// 非有限值、超出 Int 表示范围的，一律当没给
+    func int(_ k: String) -> Int? {
+        guard let d = num(k) else { return nil }
+        guard d >= -9.0e18, d <= 9.0e18 else { return nil }
+        return Int(d)
+    }
 
     func flag(_ k: String) -> Bool? {
         if let b = raw[k] as? Bool { return b }
@@ -175,13 +182,19 @@ enum NearAbilityRegistry {
         all.first { $0.name == name }
     }
 
-    /// 写在 Swift 里的那些
+    /// 写在 Swift 里的那些。
+    ///
+    /// 分三块排队：**角色**（她自己的表现）→ **App**（这个 App 自己的状态）
+    /// → **系统**（日历、剪贴板、定位这些系统开放能力）。系统那块在
+    /// `NearSystemTools.swift` 里单独声明，这儿只做拼接 —— 一条能力不许
+    /// 在两个文件里各写一半
     static var builtins: [NearAbility] {
         [
             characterExpress, characterMotion, characterEmotion,
             characterState, characterStatus,
             appContext,
-            mapFocus, mapSnapshot,
+            mapFocus, mapSnapshot
+        ] + NearSystemAbilities.all + [
             phoneInfo, phoneTap, phoneLaunch, phoneScreenshot
         ]
     }
@@ -405,11 +418,25 @@ enum NearAbilityRegistry {
                 let data = try await ICTRLClient.screenshot(ICTRLClient.defaultHost)
                 let dir = URL(fileURLWithPath: NearEngine.shared.workspacePath)
                     .appendingPathComponent("screenshots", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let name = "shot-\(Int(Date().timeIntervalSince1970)).jpg"
+                // 秒级时间戳 + 随机尾巴：同一秒截两张会撞名，后一张覆盖前一张，
+                // 模型拿到同一个路径还以为看了两屏
+                let salt = String(format: "%04x", Int.random(in: 0..<0x10000))
+                let name = "shot-\(Int(Date().timeIntervalSince1970))-\(salt).jpg"
                 let url = dir.appendingPathComponent(name)
-                try data.write(to: url)
-                done("截好了：\(url.path)（\(data.count) 字节）", false)
+                // 写文件丢后台：一屏 JPEG 几 MB，主线程写就是一次卡顿
+                let written: Result<Int, Error> = await Task.detached(priority: .utility) {
+                    do {
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        try data.write(to: url)
+                        return .success(data.count)
+                    } catch {
+                        return .failure(error)
+                    }
+                }.value
+                switch written {
+                case .success(let n): done("截好了：\(url.path)（\(n) 字节）", false)
+                case .failure(let e): done("写文件失败：\(e.localizedDescription)", true)
+                }
             } catch {
                 done(error.localizedDescription, true)
             }

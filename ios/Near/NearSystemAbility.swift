@@ -1,0 +1,336 @@
+import Foundation
+import UIKit
+import EventKit
+import AVFoundation
+import CoreLocation
+import Photos
+import Network
+
+// MARK: - 系统开放能力的实现
+//
+// 这一批全是**不用越狱、不用私有 API** 的系统能力：日历、提醒事项、
+// 剪贴板、朗读、定位、电量网络、相册、本地通知。
+//
+// 三条必须守住的规矩：
+//
+//   1. **授权拿不到就如实说。** 「无条件回报成功」最坑模型：它以为做成了，
+//      接着往下做一串错事。这里每个分支都把「没权限」和「权限有但没结果」
+//      分开讲。
+//   2. **一个权限只问一次。** 系统一辈子只弹一次授权框，问过就不再弹，
+//      代码里也不能反复 request —— 除了浪费一次异步跳转，什么也拿不到。
+//   3. **不许阻塞主线程。** `run` 是在主线程上调的，读相册、查日历、
+//      等定位都可能几百毫秒，一律丢进 Task，回调再回主线程。
+
+// MARK: - 日历 / 提醒事项共用的仓库
+
+/// `EKEventStore` 建一次就够：它内部持有数据库连接，每次调用都新建一个
+/// 是实打实的开销，而且多个实例同时请求授权会互相打架
+enum NearEventStore {
+
+    static let shared = EKEventStore()
+
+    /// 日历权限。
+    ///
+    /// iOS 17 把 `requestAccess(to:)` 拆成了 `requestFullAccessToEvents` 和
+    /// `requestWriteOnlyAccessToEvents`，老接口在 17 上标记弃用 ——
+    /// 部署目标是 16.0，两个分支都得留。
+    ///
+    /// `needRead: false` 是给**只写**场景（calendar_add）用的：用户可能只给了
+    /// "仅添加事件"这一档，那一档足以 save，但读不了。原来只有一种闸门，
+    /// 结果 writeOnly 用户加日程也被拒 —— 权限给了却报没权限，最难解释
+    static func ensureEventAccess(needRead: Bool = true) async -> Bool {
+        // 用 if 链而不是 switch：`.fullAccess` / `.writeOnly` 这两个 case 带
+        // iOS 17 可用性标注，列进 switch 会让 iOS 16 部署目标编不过
+        let s = EKEventStore.authorizationStatus(for: .event)
+        if #available(iOS 17.0, *) {
+            if s == .fullAccess { return true }
+            // 只给了写入权限：读日历一定失败；但"加一条"是能做的
+            if s == .writeOnly { return !needRead }
+        } else {
+            if s == .authorized { return true }
+        }
+        if s == .denied || s == .restricted { return false }
+        guard s == .notDetermined else { return false }
+        if #available(iOS 17.0, *) {
+            if needRead { return (try? await shared.requestFullAccessToEvents()) ?? false }
+            return (try? await shared.requestWriteOnlyAccessToEvents()) ?? false
+        } else {
+            return (try? await shared.requestAccess(to: .event)) ?? false
+        }
+    }
+
+    /// 提醒事项权限。跟日历是两套独立授权，别以为拿到日历就拿到提醒
+    static func ensureReminderAccess() async -> Bool {
+        let s = EKEventStore.authorizationStatus(for: .reminder)
+        if #available(iOS 17.0, *) {
+            // 提醒事项在 17 上**没有** writeOnly 这一档，只有 fullAccess。
+            // 别照着日历那份抄，抄上去是个不存在的 case
+            if s == .fullAccess { return true }
+        } else {
+            if s == .authorized { return true }
+        }
+        if s == .denied || s == .restricted { return false }
+        guard s == .notDetermined else { return false }
+        if #available(iOS 17.0, *) {
+            return (try? await shared.requestFullAccessToReminders()) ?? false
+        } else {
+            return (try? await shared.requestAccess(to: .reminder)) ?? false
+        }
+    }
+
+    /// 统一的 ISO 时间格式。**带时区**，不然看不出是哪个钟点
+    static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.timeZone = TimeZone.current
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func text(_ d: Date?) -> String {
+        guard let d else { return "" }
+        return iso.string(from: d)
+    }
+
+    /// 和模型说话的日期解析：认 ISO8601，也认 `yyyy-MM-dd HH:mm`。
+    /// 都认不出来就是 nil —— 让调用处如实报「时间没读懂」，
+    /// 别默默按「现在」算（那会存错一条日程，比拒绝更糟）
+    static func parse(_ s: String) -> Date? {
+        if let d = iso.date(from: s) { return d }
+        let df = DateFormatter()
+        df.timeZone = TimeZone.current
+        df.locale = Locale(identifier: "en_US_POSIX")
+        for f in ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "yyyy/MM/dd HH:mm"] {
+            df.dateFormat = f
+            if let d = df.date(from: s) { return d }
+        }
+        return nil
+    }
+}
+
+// MARK: - 定位探针
+
+/// 一次性的定位读取。
+///
+/// 这个类是这一批里最容易写错的一个，两条坑都踩过：
+///
+///   **坑一：`requestLocation()` 在未授权时会立刻失败。** 原来在
+///   `.notDetermined` 分支里「先弹授权框、紧接着就 requestLocation」——
+///   那一刻系统还是未授权，`requestLocation` 直接回 `kCLErrorDenied`，
+///   走 `didFailWithError` 把 continuation 收掉了。用户接着点「允许」，
+///   `didChangeAuthorization` 想补发位置请求，可 `continuation` 已经空了。
+///   现象：**第一次调用永远失败，第二次才正常**。现在拆成两段：
+///   等授权时只弹框、不请求位置；用户点完允许才发第一次定位请求。
+///
+///   **坑二：双 resume 会 trap。** `continuation` 只能 resume 一次，
+///   超时 Task 和 delegate 回调是两条线程，原来的 `settled` 检查不是原子的。
+///   现在所有可变状态走同一把锁，`finish` 在锁内判定 + 取 continuation，
+///   锁外才 resume —— 谁先到谁收尾，另一个静默返回。
+final class NearLocationProbe: NSObject, CLLocationManagerDelegate {
+
+    static let shared = NearLocationProbe()
+
+    private let manager = CLLocationManager()
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<CLLocation, Error>?
+    /// 没有进行中的请求时是 true。用 `settled` 而不是 `continuation == nil`
+    /// 判，是因为 resume 之后才把 continuation 置 nil 之间有一个窗口
+    private var settled = true
+    /// 正在等用户点授权框。这段时间里的 denied 是正常回声，不是这次请求的失败
+    private var waitingForAuth = false
+    private var deadline: Task<Void, Never>?
+
+    override private init() {
+        super.init()
+        manager.delegate = self
+        // 精度 hundredMeters 够用：这里只要「人在哪儿」这一级，
+        // best 会多耗几秒和多几格电
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    private struct ProbeError: LocalizedError {
+        let msg: String
+        var errorDescription: String? { msg }
+    }
+
+    /// 拿一次当前位置。
+    ///
+    /// 等授权时超时 45 秒（留够用户看清弹框、点一下的时间），
+    /// 已经授权时 10 秒（室内/没信号时 `didUpdateLocations` 可能一直不来）
+    func current() async throws -> CLLocation {
+        guard CLLocationManager.locationServicesEnabled() else {
+            throw ProbeError(msg: "这台设备的定位服务是关着的（设置 → 隐私与安全性 → 定位服务）")
+        }
+        let status = await MainActor.run { manager.authorizationStatus }
+        if status == .denied || status == .restricted {
+            throw ProbeError(msg: "near 没有定位权限，去设置 → 隐私与安全性 → 定位服务里给一下")
+        }
+        let needsAuth = (status == .notDetermined)
+
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<CLLocation, Error>) in
+            lock.lock()
+            guard settled else {
+                lock.unlock()
+                c.resume(throwing: ProbeError(msg: "上一条定位还没回来，等一下再试"))
+                return
+            }
+            continuation = c
+            settled = false
+            waitingForAuth = needsAuth
+            lock.unlock()
+
+            Task { @MainActor in
+                if needsAuth {
+                    // **只弹框，不请求位置。** 见类注释「坑一」
+                    self.manager.requestWhenInUseAuthorization()
+                } else {
+                    self.manager.requestLocation()
+                }
+            }
+            armDeadline(needsAuth ? 45 : 10)
+        }
+    }
+
+    /// 换一根超时引信。老的先掐掉，否则等授权那段超时后还会再打一发。
+    ///
+    /// **Task 在锁外创建。** `NSLock` 不是递归锁，Task 体里要调 `finish` 拿同一把
+    /// 锁 —— 虽然 Swift 不保证立刻执行，但把创建放在锁内是白留一个死锁的可能
+    private func armDeadline(_ seconds: TimeInterval) {
+        lock.lock()
+        deadline?.cancel()
+        lock.unlock()
+        let t = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.finish(.failure(ProbeError(
+                msg: "\(Int(seconds)) 秒内没拿到定位（室内或信号差时常见）")))
+        }
+        lock.lock()
+        deadline = t
+        lock.unlock()
+    }
+
+    /// 收尾。**唯一** resume 的入口，且只有第一次调用生效
+    private func finish(_ r: Result<CLLocation, Error>) {
+        lock.lock()
+        guard !settled, let c = continuation else { lock.unlock(); return }
+        settled = true
+        continuation = nil
+        waitingForAuth = false
+        deadline?.cancel()
+        deadline = nil
+        lock.unlock()
+        switch r {
+        case .success(let loc): c.resume(returning: loc)
+        case .failure(let e):   c.resume(throwing: e)
+        }
+    }
+
+    func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
+        guard let l = locs.last else { return }
+        finish(.success(l))
+    }
+
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
+        let code = (error as NSError).code
+        lock.lock()
+        let waiting = waitingForAuth
+        lock.unlock()
+
+        // 等用户点授权框时来的 denied 是正常回声 —— 收尾了用户点完允许就没人
+        // 接那发请求了
+        if waiting, code == CLError.denied.rawValue { return }
+
+        // **`kCLErrorLocationUnknown` 是中间态，不是失败。** 那份「怕它不来」
+        // 的判断是错的：这种情况下系统会把请求捂一会儿，然后自己再试；
+        // 真正的失败会以别的 code 或一直不来（由 deadline 兜底）的形式出现。
+        // 在这儿 finish(.failure) 等于把一个本来能成功的定位提前毙掉，
+        // 后面 didUpdateLocations 到了也只剩沉默
+        if code == CLError.locationUnknown.rawValue { return }
+
+        finish(.failure(error))
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        let st = m.authorizationStatus
+        let ok = (st == .authorizedWhenInUse || st == .authorizedAlways)
+
+        lock.lock()
+        let inFlight = !settled
+        let waiting = waitingForAuth
+        if ok && waiting { waitingForAuth = false }
+        lock.unlock()
+
+        guard inFlight else { return }
+        guard ok else {
+            if st == .denied || st == .restricted {
+                finish(.failure(ProbeError(msg: "定位权限没给，读不了位置")))
+            }
+            return
+        }
+        // 用户刚点了允许：这时候才发第一次位置请求，并把超时换成短的那档
+        if waiting { armDeadline(10) }
+        Task { @MainActor in m.requestLocation() }
+    }
+}
+
+// MARK: - 网络状态
+
+/// 网络类型读一次。
+///
+/// `NWPathMonitor.currentPath` 在第一次更新之前是 unsatisfied，所以 start
+/// 之后要等一次回调。做成常驻单例，代价可以忽略，换来「读的时候立刻有值」
+enum NearNetwork {
+
+    private static let monitor = NWPathMonitor()
+    private static let lock = NSLock()
+    private static var started = false
+    private static var last = "还没测出来"
+
+    static func label() -> String {
+        lock.lock()
+        if !started {
+            started = true
+            monitor.pathUpdateHandler = { p in
+                lock.lock()
+                last = describe(p)
+                lock.unlock()
+            }
+            monitor.start(queue: DispatchQueue(label: "near.net.path"))
+        }
+        let v = last
+        lock.unlock()
+        return v
+    }
+
+    private static func describe(_ p: NWPath) -> String {
+        if p.status != .satisfied { return "离线" }
+        if p.usesInterfaceType(.wifi) { return "WiFi" }
+        if p.usesInterfaceType(.cellular) { return "蜂窝" }
+        if p.usesInterfaceType(.wiredEthernet) { return "有线" }
+        return "其他"
+    }
+}
+
+// MARK: - 朗读
+
+/// 读一段话出来。
+///
+/// `AVSpeechSynthesizer` 得被持有到读完 —— 局部变量一释放声音就断，
+/// 所以挂单例。新的覆盖旧的：模型连说三句不该排队念
+final class NearSpeaker {
+
+    static let shared = NearSpeaker()
+
+    private let synth = AVSpeechSynthesizer()
+    private init() {}
+
+    func say(_ text: String) {
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.rate = AVSpeechUtteranceDefaultSpeechRate
+        synth.speak(u)
+    }
+
+    var isSpeaking: Bool { synth.isSpeaking }
+}

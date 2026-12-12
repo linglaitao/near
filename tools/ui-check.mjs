@@ -233,8 +233,15 @@ check('平时不显示下面那行（不 busy 就空串）',
       /var faceStatus: String \{[\s\S]{0,200}guard store\.busy else \{ return "" \}/.test(chat));
 check('两档：思考中 / 工作中',
       chat.includes('"工作中"') && chat.includes('"思考中"'));
-check('底部状态条不再写「正在跑」也不再跳秒',
-      /case "running", "thinking", "writing", "incoming", "success", "idle", "fail":\s*\n\s*return nil/.test(chat));
+// 这条原来盯的是 `statusLine` 里那串「running/thinking/writing... → nil」。
+// 后来那个函数整个删了，改成调用处一行内联 —— 断言也跟着挪到调用处，
+// 否则删掉死代码反而让自检红（**改代码就要改断言**，不然下次真删对了也过不去）。
+//
+// 判定必须是「真的有一行 `Text(\"正在跑…\")`」，不能只搜字面量：
+// 说明这行为的注释里就写着「正在跑，用时 12 秒」，光搜字会误报
+check('底部状态条只剩「等你回一句」，正在跑/用时交给圆脸那行',
+      chat.includes('let line: String? = (store.busy && store.stateKey == "waiting")') &&
+      !/Text\("正在跑/.test(chat));
 
 console.log('\n— 加号面板（主人：思考开关是什么鬼 / 模型不能调）—');
 // 那个「思考」开关绑的是本地 UserDefaults 的 think 键，引擎不认识 —— 点了什么都不发生

@@ -2052,28 +2052,6 @@ final class AppStore: ObservableObject {
     /// 一轮里的工具、思考要一起折
     @Published var collapsedRounds: Set<String> = []
 
-    /// **思考默认全部折叠。** 参照 `xyk-123/dsh-iphone` 的做法
-    /// （`ReasoningView` 里就一句 `@State private var expanded = false`）：
-    /// 默认折，点开才展开，没有任何自动判断。
-    ///
-    /// 我前几版在这儿加了「流式时展开 / 跑完再折 / 全局开关 / 阶段判断」，
-    /// 四套逻辑互相打架，越改越乱。现在只留一条：点开过的才展。
-    @Published var userTouchedThinking: Set<UUID> = []
-
-    func thinkingIsOpen(_ m: ChatMessage) -> Bool {
-        userTouchedThinking.contains(m.id)
-    }
-
-    /// 点一下某条思考：展开 ↔ 折叠
-    func toggleThinking(_ id: UUID) {
-        Haptics.tap()
-        if userTouchedThinking.contains(id) {
-            userTouchedThinking.remove(id)
-        } else {
-            userTouchedThinking.insert(id)
-        }
-    }
-
     /// 这一轮叫什么。用最后一条消息的 id 顶 ——
     /// 一轮里最后那条会换（流式追加），所以不能拿它当稳定键
     var currentRoundKey: String {

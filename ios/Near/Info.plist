@@ -65,6 +65,18 @@
 	<string>Take a photo to send to Near</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pick a photo to send to Near</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Let Near read and add calendar events when you ask</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Let Near read and add calendar events when you ask</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Let Near read and add reminders when you ask</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Let Near read and add reminders when you ask</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Let Near know where it is when you ask</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Let Near search and play songs from your music library when you ask</string>
 	<key>DSKey</key>
 	<string>__DS_KEY__</string>
 	<key>NearBuildCommit</key>

@@ -15,6 +15,18 @@ struct NearApp: App {
         // 本地通知的权限先问下来。系统一辈子只弹一次，所以要早问
         Notifier.shared.requestAuthorization()
 
+        // **定位探针和朗读器都要在主线程先碰一下。**
+        //
+        // `CLLocationManager` 的 delegate 回调投递到**创建它的那个线程的 runloop**。
+        // `static let shared` 是 lazy 的 —— 第一次 `location_current` 从哪个线程来，
+        // manager 就在哪个线程上生，delegate 从此永远收不到回调（现象：定位一直
+        // 超时，删了重装也还是）。`AVSpeechSynthesizer` 同理，回调也得有 runloop。
+        // App.init 本来在主线程，但不赌，显式挪过去
+        DispatchQueue.main.async {
+            _ = NearLocationProbe.shared
+            _ = NearSpeaker.shared
+        }
+
         // 引擎在后台自己装、自己起，起不来也不拦着 App 用云端 API。
         // 但别在 init 里就动手：首帧还没出来就去解 46 MB 的运行时包，
         // 文件 IO 会跟首屏抢盘，冷启动肉眼可见地顿一下。挪到首帧之后

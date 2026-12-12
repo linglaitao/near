@@ -70,8 +70,6 @@ struct ChatView: View {
 
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
-    /// 键盘顶边在屏幕坐标里的 y。没键盘时是 `greatestFiniteMagnitude`
-    @State private var kbTop: CGFloat = .greatestFiniteMagnitude
     @State private var lastScrollY: CGFloat = 0
     @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
@@ -157,8 +155,6 @@ struct ChatView: View {
     private var modelLine: String {
         engineMode ? store.modelTitle : ChatService.shared.displayName
     }
-
-    private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
 
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
@@ -377,9 +373,6 @@ struct ChatView: View {
             // 键盘那条曲线是私有的（curveRaw = 7），AnimationCurve 认不出来。
             // 以前落到 easeInOut，收放总比键盘慢半拍，用 easeOut 最接近
             let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeOut
-            // **记下键盘顶边。** 光有高度不够：系统那一层避让让了多少我们不知道，
-            // 拿高度去比自己补一定会补两遍。顶边是绝对值，跟输入条底边一比就准
-            kbTop = shown ? frame.minY : .greatestFiniteMagnitude
             // 第三方键盘会连着发好几次高度（工具栏伸缩），每次都带动画会抖，只在真变了才动
             if abs(h - kbHeight) > 1 {
                 withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
@@ -394,7 +387,6 @@ struct ChatView: View {
             // `keyboardWillChangeFrame` 在部分第三方键盘上收起来那一帧不发，
             // 高度留着就等于输入条下面一直空一截
             if !on {
-                kbTop = .greatestFiniteMagnitude
                 if kbHeight != 0 {
                     withAnimation(.easeOut(duration: 0.16)) { kbHeight = 0 }
                 }
@@ -2260,10 +2252,9 @@ struct ChatView: View {
         // 界面上什么都没变 —— 看着像卡住。把那次失败的原因摆出来，
         // 主人就知道「它在重试，不是断了」
         let retryNote = EngineChatService.shared.lastAttemptFailure
-        let line = Self.statusLine(store.stateKey,
-                                  busy: store.busy,
-                                  elapsed: store.elapsed,
-                                  elapsedKnown: store.elapsedKnown)
+        // 底部这条现在只剩一件事：**等你回答**。正在跑、用时那些都搬到
+        // 圆脸下面那行（`faceStatus`）了 —— 这儿再写一遍就是双份，还会每帧跳
+        let line: String? = (store.busy && store.stateKey == "waiting") ? "等你回一句" : nil
         let tasks = store.backgroundTasks
 
         if line != nil || tasks > 0 || (retryNote != nil && store.busy) {
@@ -2328,26 +2319,6 @@ struct ChatView: View {
         if total < 60 { return "\(total) 秒" }
         if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
         return "\(total / 3600) 小时 \(total / 60 % 60) 分 \(total % 60) 秒"
-    }
-
-    /// 状态文案。**不再写「正在跑 / 用时」** ——
-    ///
-    /// 那两样搬到圆脸下面那行小字了（`faceStatus`）。这里原来写
-    /// 「正在跑，用时 12 秒」并每帧跳一下，正好压在输入条上方，既挤又吵
-    /// （主人说的「正在跑跳秒」）。底部这条现在只留「真的需要提醒」的：
-    /// 等你回答。正常跑着的时候它返回 nil，整条收掉
-    private static func statusLine(_ key: String,
-                                   busy: Bool,
-                                   elapsed: Int,
-                                   elapsedKnown: Bool) -> String? {
-        guard busy else { return nil }
-        switch key {
-        case "waiting": return "等你回一句"
-        // 这些都在跑：交给圆脸下面那行，底部不再重复
-        case "running", "thinking", "writing", "incoming", "success", "idle", "fail":
-            return nil
-        default: return nil
-        }
     }
 
     /// 通道状态条。**只有不正常的时候才占位置** —— 通着的时候不该在输入条上多一行字。
