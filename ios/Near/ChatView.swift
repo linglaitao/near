@@ -1218,9 +1218,10 @@ struct ChatView: View {
                 RichText(text: m.text, role: m.role)
             }
                 .lineSpacing(5.6)
-                // 白字压在 #8FCCFF→#63B4F7 的渐变上只有 1.71:1，全项目最差的一处，
-                // 而且落在每屏最显眼的正文上。改成深字，渐变两头分别是 10.4 和 8.0
-                .foregroundStyle(m.role == .me ? Palette.ink : Palette.inkSoft)
+                // **字色跟气泡底色配套。**
+                // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
+                // 以前是蓝底配深字。她的回复还是透明底 + 深字
+                .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
                 .padding(.horizontal, m.role == .me ? 17 : 2)
                 .padding(.vertical, m.role == .me ? 13 : 4)
                 .background(
@@ -1245,8 +1246,10 @@ struct ChatView: View {
                         .stroke(Color.clear, lineWidth: 0)
                 )
                 .shadow(
+                    // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
+                    // 带蓝的 glow 在黑底周围会泛出一圈怪色
                     color: m.role == .me
-                        ? Palette.glowBlue.opacity(0.18)
+                        ? Palette.shadow.opacity(0.22)
                         : Color.clear,
                     radius: 9, x: 0, y: 5
                 )
@@ -1403,7 +1406,7 @@ struct ChatView: View {
                 Text(m.text)
                     .font(.system(.callout))
                     .lineSpacing(5.6)
-                    .foregroundStyle(m.role == .me ? Palette.ink : Palette.inkSoft)
+                    .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
                     .lineLimit(14)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -3005,21 +3008,22 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
-                // **「模式」= agent preset，不是权限档。**
+                // **加号里这一行是「权限设置」，不是 agent preset。**
                 //
-                // 主人原话：「那个新会话那个模式应该显示这些不是显示权限的：
-                // standard / ptc / minimal / cordis」
+                // 主人 12-13 明确纠正过两次：
+                //   「加号里面还是，权限设置别改成预设」
                 //
-                // 这两个是不同的东西：
-                //   · agent preset（`agentPresets/list`）—— YAML 声明的一整套
-                //     插件组合，引擎 `dsh-web-app/presets/` 下有 standard /
-                //     minimal / ptc / cordis 四个。**这颗胶囊 / 这一行说的是它**
-                //   · 权限档（`permissionPresets/catalog`）—— 沙箱 × 审批两旋钮，
-                //     只有 read-only / workspace-write / danger-full-access。
-                //     那是「设置 → 引擎 → 权限」那一页的事，不在这儿
+                // 两个不同的东西，别再搞混：
+                //   · **权限档**（`permissionPresets/catalog`）—— 沙箱 × 审批两个旋钮，
+                //     read-only / workspace-write / danger-full-access。
+                //     **加号面板这一行就是它**
+                //   · **agent preset**（`agentPresets/list`）—— YAML 声明的一整套插件组合，
+                //     standard / minimal / ptc / cordis。
+                //     那个只用在「新会话对话框」和「空会话页那颗胶囊」
                 //
-                // 以前这里列的是权限档，于是主人在新会话对话框选了 standard，
-                // 退出来看这颗还写着 danger-full-access。读错了源。
+                // 引擎没有任何接口能改已有会话的权限档（`permissionPresets` 只暴露
+                // `catalog`，`session/control` 是只读流，`session` 那七个方法里没有
+                // append），所以这里改的是引擎的默认档
                 VStack(spacing: 0) {
                     Button {
                         Haptics.select()
@@ -3030,15 +3034,15 @@ struct ChatView: View {
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: Icon.team)
+                            Image(systemName: Icon.shield)
                                 .font(.system(.body))
                                 .foregroundStyle(Palette.inkSoft)
                                 .frame(width: 21)
-                            Text("模式")
+                            Text("权限设置")
                                 .font(.system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
-                            Text(store.agentPresetName)
+                            Text(store.currentMode.shortName)
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                                 .lineLimit(1)
@@ -3054,25 +3058,25 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModes {
-                        // 引擎给几套就列几套，名字和说明都是它给的
+                        // 引擎给几档就列几档，名字是它给的（`shortName` 只做翻译）
                         ScrollView {
                             VStack(spacing: 0) {
-                                if store.agentPresets.isEmpty {
-                                    plusOption(name: "预设未读到",
-                                               sub: store.agentPresetError ?? "引擎没给 agentPresets/list",
+                                if AgentMode.all.isEmpty {
+                                    plusOption(name: "档位未读到",
+                                               sub: "引擎没给 permissionPresets/catalog",
                                                on: false)
                                 } else {
-                                    ForEach(store.agentPresets) { preset in
+                                    ForEach(AgentMode.all) { m in
                                         Button {
                                             Haptics.select()
-                                            store.chooseAgentPreset(preset.id)
+                                            store.currentMode = m
                                             withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                                                 expandModes = false
                                             }
                                         } label: {
-                                            plusOption(name: preset.name,
-                                                       sub: preset.broken ?? preset.desc ?? "",
-                                                       on: preset.id == store.agentPresetId)
+                                            plusOption(name: m.shortName,
+                                                       sub: m.desc ?? m.value,
+                                                       on: store.currentMode.value == m.value)
                                         }
                                         .buttonStyle(RowPressStyle())
                                     }

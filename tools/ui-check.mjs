@@ -62,32 +62,27 @@ function stripComments(s) {
     .join('\n');
 }
 
-// **主人 2026-12-13 改口了，这条断言也跟着反过来。**
-//
-// 他原话：「我在里面选择的是 standard，退出来显示的居然是 danger-full-access」
-//   → 加号面板那行「模式」和空会话页那颗胶囊，都该是 **agent preset**，
-//     不是权限档（read-only / workspace-write / danger-full-access）。
-// 权限档是「设置 → 引擎 → 权限」那一页的事。
-check('加号面板的模式列 agent preset（store.agentPresets）',
+// **主人 12-13 纠正过两次，两处不一样：**
+//   「我在里面选择的是 standard，退出来显示的居然是 danger-full-access」
+//   「加号里面还是，权限设置别改成预设」
+//   → **空会话页那颗胶囊** = agent preset（他在对话框选的那个）
+//   → **加号面板里那一行** = 权限设置（read-only / workspace-write / danger-full-access）
+check('空会话页胶囊读 agent preset',
+      chat.includes('text: store.agentPresetName)'));
+check('加号面板那行是权限设置（AgentMode.all）',
       (() => {
         const i = chat.indexOf('if expandModes {');
         const body = stripComments(chat.slice(i, i + 2000));
-        return body.includes('ForEach(store.agentPresets');
+        return body.includes('ForEach(AgentMode.all');
       })());
-check('加号面板的模式不再列权限档（AgentMode.all）',
+check('加号面板那行不再列 agentPresets',
       (() => {
         const i = chat.indexOf('if expandModes {');
         const body = stripComments(chat.slice(i, i + 2000));
-        return !body.includes('ForEach(AgentMode.all');
+        return !body.includes('ForEach(store.agentPresets');
       })());
-check('模式胶囊读 preset 不读权限档',
-      chat.includes('text: store.agentPresetName)') &&
-      !chat.includes('text: store.currentMode.shortName'));
-check('ChatView 的模式面板不再用 AgentMode.all',
-      (() => {
-        const i = chat.indexOf('ForEach(store.agentPresets) { preset in');
-        return i > 0 && !stripComments(chat.slice(i, i + 1500)).includes('ForEach(AgentMode.all');
-      })());
+check('加号面板那行的标题写「权限设置」（别写「模式」，会跟 preset 混）',
+      chat.includes('Text("权限设置")'));
 check('SessionsView 新会话对话框读 store.agentPresets',
       sessions.includes('private var presets: [AgentPreset] { store.agentPresets }'));
 check('SessionsView 不再用 pickedMode', !sessions.includes('pickedMode'));

@@ -26,8 +26,15 @@ enum Palette {
     static let fail = Color(hex: 0xD33834)
     static let failSoft = Color(hex: 0xA46056)
     static let blue = Color(hex: 0x2F7CF6)
-    static let meTop = Color(hex: 0x8FCCFF)
-    static let meBottom = Color(hex: 0x63B4F7)
+    /// **主人那句话的气泡：黑色。**
+    ///
+    /// 以前是 `0x8FCCFF → 0x63B4F7` 的蓝色渐变。主人要黑的。
+    /// 两头都压到接近纯黑，留一点点渐变让它在玻璃上有厚度感 ——
+    /// 全平的纯黑在一片浅色界面里像挖了个洞，不像块卡片
+    static let meTop = Color(hex: 0x1E2126)
+    static let meBottom = Color(hex: 0x0B0D10)
+    /// 黑底上的字。纯白（21:1），不用带灰度 —— 黑底上最常见的问题是字发灰
+    static let onMe = Color(hex: 0xF7F8FA)
     static let herBubble = Color(hex: 0xF0F2F5, alpha: 0.86)
     static let green = Color(hex: 0x34C759)
     static let shadow = Color(hex: 0x183050)
