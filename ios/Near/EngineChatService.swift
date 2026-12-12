@@ -1330,6 +1330,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         authCookie = ""
         boundAuth = nil
         socketGen &+= 1        // 代数往前推：之后任何「按旧代数关」的请求都作废
+        // **`$events` 断了，那张「在跑」的活表就过期了。**
+        //
+        // 鱼袋 `AppModel.swift` 在连接丢失时干的第一件事就是 `runningStatus = [:]`，
+        // 注释说得很直白：一张实时状态表留着旧的 true，比没有更糟。
+        // 这里照办 —— 不然重连后界面会拿一条过期的「在跑」骗自己
+        Task { @MainActor in EngineState.shared.forgetLiveRunning() }
         return socketGen
     }
 

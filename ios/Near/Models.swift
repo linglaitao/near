@@ -171,6 +171,27 @@ struct ChatMessage: Identifiable, Equatable {
     /// "这条已经有了"。没有它就只能比文本，两条一样的话会被显示两遍。
     /// 本地乐观更新的那条没有 seq（它还没进引擎日志），是 nil
     var engineSeq: Int? = nil
+
+    /// **手写等值，别用合成的。**
+    ///
+    /// 合成版会逐字比 `text` / `thinking` / `images`。而流式回复一秒来几十片，
+    /// 每一片 `text` 都更长一点 —— 于是等值判断本身就是 O(n)，行级 `.equatable()`
+    /// 想省的那点全被这里吐回去了。鱼袋的 `RemoteItem.==` 就是这么做的：
+    /// 只比 id / revision / 长度，**不遍历 content**。
+    ///
+    /// 判据：`text` 先比长度，长度一样才逐字比 —— 流式时长度每次都在涨，
+    /// 第一关就返回 false，不摸字符；落定后长度相同，才真去比内容（这时只比一次）
+    static func == (a: ChatMessage, b: ChatMessage) -> Bool {
+        if a.id != b.id { return false }
+        if a.role != b.role { return false }
+        if a.origin != b.origin { return false }
+        if a.engineSeq != b.engineSeq { return false }
+        if a.text.count != b.text.count { return false }
+        if a.thinking.count != b.thinking.count { return false }
+        if a.images.count != b.images.count { return false }
+        // 长度全对上，才是同一条内容的候选：这时候逐字比一次（只到这里才 O(n)）
+        return a.text == b.text && a.thinking == b.thinking
+    }
 }
 
 struct ToolLine: Identifiable, Equatable {

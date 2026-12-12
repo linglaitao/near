@@ -2861,7 +2861,7 @@ struct ChatView: View {
                                 ForEach(catalog) { m in
                                     Button {
                                         Haptics.select()
-                                        Task { @MainActor in await store.selectModel(m.id) }
+                                        Task { @MainActor in await store.selectModel(m) }
                                         withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                                             expandModels = false
                                         }
@@ -2869,8 +2869,9 @@ struct ChatView: View {
                                         plusOption(name: m.name,
                                                    sub: m.description
                                                         ?? (m.id == store.currentModelId
-                                                            ? "现在用它" : m.id),
-                                                   on: m.id == store.currentModelId)
+                                                            ? "现在用它" : m.provider),
+                                                   on: m.id == store.currentModelId
+                                                       && m.provider == store.currentProvider)
                                     }
                                     .buttonStyle(RowPressStyle())
                                 }

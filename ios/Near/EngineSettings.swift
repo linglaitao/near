@@ -354,6 +354,18 @@ struct EngineModelEntry: Identifiable, Equatable {
     let description: String?
     let inputModalities: [String]
 
+    /// **这个模型属于哪个 provider。**
+    ///
+    /// `agent-default-model` 有两个字段：`provider` + `model`，**必须配套写**。
+    /// 只写 model 不写 provider，引擎会拿旧的 provider 去配新模型 ——
+    /// 主人踩到的就是这个：
+    ///   `pi-ai provider "a" has no configured model "deepseek-flash"`
+    /// provider 还是 `a`，模型却换成了 deepseek 那家的名字。
+    var provider: String = ""
+
+    /// `id` 要带 provider 才唯一：不同 provider 可能都有 `deepseek-chat`
+    var uniqueId: String { provider.isEmpty ? id : provider + "/" + id }
+
     /// 卡片上第三行。引擎给了就照实说，没给就只说上下文长度
     var summary: String {
         var parts: [String] = []
@@ -540,20 +552,65 @@ final class EngineSettings: ObservableObject {
     ///
     /// 这才是「引擎支持哪些模型」的答案 —— `session/list` 里的 `modelSelection`
     /// 只是每条会话**用过**哪个，不是清单
+    /// 引擎支持的全部模型，**跨 provider 收集**，每条带上它属于哪一家。
+    ///
+    /// `agent-default-model` 的两个字段 `provider` + `model` 是配套的：
+    /// 只写 model 不改 provider，引擎会拿旧 provider 去配新模型，直接报
+    /// `pi-ai provider "a" has no configured model "deepseek-flash"`。
+    /// 所以清单必须带上 provider，选的时候两个字段一起写。
+    ///
+    /// 来源：`llm-deepseek`（DeepSeek 官方那一家）和 `llm-pi-ai`
+    /// （第三方，`providers` 是个字典，键就是 provider 名）。
+    /// 别的命名空间也扫：只要它有个 `models` 数组，并且有 `id`，
+    /// 就当模型收下 —— 引擎以后加新 provider 不会漏
     var modelCatalog: [EngineModelEntry] {
-        guard let list = namespace("llm-deepseek")?.value["models"] as? [[String: Any]] else {
-            return []
+        var out: [EngineModelEntry] = []
+        var seen = Set<String>()
+
+        for ns in namespaces {
+            // `llm-deepseek` 这种：models 直接挂在名字空间上
+            if let list = ns.value["models"] as? [[String: Any]], !list.isEmpty {
+                let provider = Self.providerName(for: ns.ns)
+                for item in list {
+                    guard let id = item["id"] as? String, !id.isEmpty else { continue }
+                    var e = EngineModelEntry(
+                        id: id,
+                        name: (item["name"] as? String) ?? id,
+                        contextWindow: SettingsJSON.number(item["contextWindow"]),
+                        description: item["description"] as? String,
+                        inputModalities: (item["inputModalities"] as? [String]) ?? []
+                    )
+                    e.provider = provider
+                    if seen.insert(e.uniqueId).inserted { out.append(e) }
+                }
+            }
+            // `llm-pi-ai` 这种：models 藏在 providers.<名字>.models 里
+            if let providers = ns.value["providers"] as? [String: Any] {
+                for (pname, raw) in providers {
+                    guard let dict = raw as? [String: Any],
+                          let list = dict["models"] as? [[String: Any]] else { continue }
+                    for item in list {
+                        guard let id = item["id"] as? String, !id.isEmpty else { continue }
+                        var e = EngineModelEntry(
+                            id: id,
+                            name: (item["name"] as? String) ?? id,
+                            contextWindow: SettingsJSON.number(item["contextWindow"]),
+                            description: item["description"] as? String,
+                            inputModalities: (item["inputModalities"] as? [String]) ?? []
+                        )
+                        e.provider = pname
+                        if seen.insert(e.uniqueId).inserted { out.append(e) }
+                    }
+                }
+            }
         }
-        return list.compactMap { item in
-            guard let id = item["id"] as? String, !id.isEmpty else { return nil }
-            return EngineModelEntry(
-                id: id,
-                name: (item["name"] as? String) ?? id,
-                contextWindow: SettingsJSON.number(item["contextWindow"]),
-                description: item["description"] as? String,
-                inputModalities: (item["inputModalities"] as? [String]) ?? []
-            )
-        }
+        return out
+    }
+
+    /// 命名空间名 → 引擎里的 provider 名。
+    /// `llm-deepseek` 的 provider 就是 `deepseek`（去掉 `llm-` 前缀）
+    private static func providerName(for ns: String) -> String {
+        ns.hasPrefix("llm-") ? String(ns.dropFirst(4)) : ns
     }
 
     var currentProvider: String? { string("agent-default-model", "provider") }
@@ -566,10 +623,23 @@ final class EngineSettings: ObservableObject {
         return modelCatalog.first { $0.id == id }
     }
 
-    /// 切模型 = 一次 `settings/update("agent-default-model", {"model": id})`
+    /// 切模型 = 一次 `settings/update("agent-default-model", {"provider":…, "model": id})`
+    ///
+    /// **provider 必须一起写。** 这两个字段是配套的，只改 model 会报
+    /// `pi-ai provider "a" has no configured model "deepseek-flash"` ——
+    /// 引擎拿旧 provider 去配新模型，找不到就整轮起不来（新会话直接砖）
     @discardableResult
-    func selectModel(_ id: String) async -> String? {
-        await update(ns: "agent-default-model", patch: ["model": id])
+    func selectModel(_ id: String, provider: String) async -> String? {
+        guard !id.isEmpty else { return "模型 id 是空的，没发出去" }
+        var patch: [String: Any] = ["model": id]
+        if !provider.isEmpty { patch["provider"] = provider }
+        return await update(ns: "agent-default-model", patch: patch)
+    }
+
+    /// 按唯一键（`provider/model`）切模型
+    @discardableResult
+    func selectModel(_ entry: EngineModelEntry) async -> String? {
+        await selectModel(entry.id, provider: entry.provider)
     }
 
     /// 思考深度（`reasoningEffort`）。空串就是不让引擎挑

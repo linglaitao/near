@@ -290,32 +290,42 @@ final class AppStore: ObservableObject {
 
     /// 进会话时把「在不在跑」对齐引擎。
     ///
-    /// 顺序照鱼袋：先看手上有没有引擎当场推的判决（`EngineState.isRunning`），
-    /// 没有就自己打一次 `session/list`。拿到就在本地摆出「在跑」，
-    /// 并把正文订阅重新接上 —— 不接的话它跑到一半，前端一片空
+    /// **顺序有讲究，反过来会死锁。**
+    ///
+    /// 上一版我先判 running、拿不到就直接 return，`ensureFollowing()` 写在后面 ——
+    /// 于是「拿不到 running 就不订阅，不订阅就更拿不到 running」，
+    /// 后端在跑、前端一片静默，而且永远不会自己好。
+    ///
+    /// 现在照鱼袋 `SessionKeeper.acquire → resume() → start()`：
+    /// **订阅无条件先开**，状态是订阅之后才对齐的。
     @MainActor
     func restoreRunningState(_ engineSessionId: String) async {
         guard !engineSessionId.isEmpty, sessionId == engineSessionId else { return }
 
+        // 1. **先订阅。** 不看在不在跑 —— 快照和后续帧都走这条流
+        EngineChatService.shared.ensureFollowing()
+
+        // 2. 再问引擎它现在到底在不在跑。手上没这条记录（冷启动直接点进来）
+        //    就整表读一次
         let state = EngineState.shared
-        // 手上没这条的记录（比如冷启动直接点进来）→ 拉一次列表
         if state.sessions.first(where: { $0.id == engineSessionId }) == nil {
             await state.refreshSessions()
         }
         guard sessionId == engineSessionId else { return }   // 中途被切走了
 
-        let running = state.isRunning(sessionId: engineSessionId)
-        guard running else {
+        // 3. **只走 `applyRunState` 这一个写入口。**
+        //
+        // 上一版这里直接写 `busy = true`，而 `applyRunState` 是 `busy` 的
+        // 真正来源 —— 随便一次 `applyRunState(.idle)` 就把它拨回去了，
+        // 两个写入口互相打架。`turnId: -1` 表示「本轮 id 不知道，
+        // 但引擎说在跑」，不比任何真实 turn
+        if state.isRunning(sessionId: engineSessionId) {
+            if !runState.isRunning { applyRunState(.running(turnId: -1), elapsedMs: nil) }
+        } else if runState.isRunning {
             // 引擎说没在跑：把本地那个「在跑」的假象收掉，
             // 但**不清用时** —— 那是引擎给的最后一轮的值，清掉看着像丢数据
-            if busy { busy = false }
-            return
+            applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         }
-        // 引擎说在跑：本地摆出跑的模样，让人一眼看得出来
-        if !busy { busy = true }
-        if stateKey != "running" { stateKey = "running"; stateText = "引擎在跑…" }
-        // 正文订阅补上：中途接管的会话，后面的正文靠这条流
-        EngineChatService.shared.ensureFollowing()
     }
 
     /// 引擎当场推的「这条会话在不在跑」→ 界面。
@@ -332,13 +342,12 @@ final class AppStore: ObservableObject {
     func applyEngineRunning(sessionId sid: String, running: Bool) {
         guard !sid.isEmpty, sid == sessionId else { return }
         if running {
-            if !busy { busy = true }
-            if stateKey != "running" { stateKey = "running"; stateText = "引擎在跑…" }
+            // 走同一个写入口，别绕开 `applyRunState` 自己改 `busy`
+            if !runState.isRunning { applyRunState(.running(turnId: -1), elapsedMs: nil) }
             EngineChatService.shared.ensureFollowing()
-        } else {
+        } else if runState.isRunning {
             // 引擎说跑完了：不管本地怎么想，收工
-            if busy { busy = false }
-            if stateKey != "idle" { stateKey = "idle"; stateText = "在呢" }
+            applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         }
     }
 
@@ -512,31 +521,17 @@ final class AppStore: ObservableObject {
     /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
     private var applyingPermissionFromEngine = false
 
-    /// **主人手动选过的那一档。它压过引擎回读，直到引擎真的采纳。**
-    ///
-    /// 引擎只能写「默认档」，改不了已有会话的 `permissions.currentValue`。
-    /// 不记这一份的话，`refreshPermissionMode()` 一读投影就把选择拨回去了 ——
-    /// 界面上就是「怎么选都不变」。
-    ///
-    /// **持久化到本地偏好**（`texts["permission.picked"]`）：以前它是内存变量，
-    /// App 一重启就没了，于是一进「探索未至之境」那页又显示引擎的默认档
-    /// （完全访问）—— 主人以为选择丢了。
-    ///
-    /// 为什么不按索引存：`AgentMode.all` 的顺序是引擎给的，引擎一改顺序
-    /// 索引就指错档。存 value 原文最稳
-    var pickedModeValue: String? {
-        get {
-            let v = texts["permission.picked"] ?? ""
-            return v.isEmpty ? nil : v
-        }
-        set {
-            if let newValue, !newValue.isEmpty {
-                texts["permission.picked"] = newValue
-            } else {
-                texts.removeValue(forKey: "permission.picked")
-            }
-        }
-    }
+    // `pickedModeValue` 整块删了。
+    //
+    // 它原本是「主人选了就压过引擎回读」的本地覆盖层，持久化在
+    // `texts["permission.picked"]`。本意是点完别被投影拨回去。
+    //
+    // **但这层覆盖把开关变成了单向的**：主人改主意想从「只读」换回
+    // 「完全访问」，覆盖还挂在那儿压着，界面永远不动 —— 他点破的就是这个
+    // （「我知道那个完全访问为啥改不了了，你绑定到加号里的调节了」）。
+    //
+    // 一个比引擎读数更强势的本地副本，等于这颗开关从此失效；
+    // 也违反项目那条「引擎相关的值不许有本地副本」。现在只剩引擎这一个真源
 
     /// 引擎声明的 preset 清单（`agentPresets/list`）。
     ///
@@ -865,17 +860,30 @@ final class AppStore: ObservableObject {
         if modelCatalog.map(\.id) != catalog.map(\.id) { modelCatalog = catalog }
         let cur = settings.currentModelId ?? ""
         if currentModelId != cur { currentModelId = cur }
+        let prov = settings.currentProvider ?? ""
+        if currentProvider != prov { currentProvider = prov }
     }
 
-    /// 引擎支持的模型清单（`llm-deepseek` 的 `models`）。空 = 引擎没给
+    /// 引擎支持的模型清单（跨 provider，`EngineModelEntry.provider` 说明属于哪家）
     @Published private(set) var modelCatalog: [EngineModelEntry] = []
     /// 引擎现在用的模型 id（`agent-default-model.model`）
     @Published private(set) var currentModelId: String = ""
+    /// 引擎现在用的 provider（`agent-default-model.provider`）——
+    /// 跟 `currentModelId` 配套，切换时必须一起改
+    @Published private(set) var currentProvider: String = ""
 
-    /// 切模型：真发 `settings/update("agent-default-model", {"model": id})`
+    /// 切模型：真发 `settings/update("agent-default-model", {"provider":…, "model":…})`
+    ///
+    /// **provider 跟着一起写**，不然引擎会拿旧 provider 配新模型，
+    /// 报 `pi-ai provider "a" has no configured model "…"`，新会话直接起不来
     @MainActor
-    func selectModel(_ id: String) async {
-        await EngineSettings.shared.selectModel(id)
+    func selectModel(_ entry: EngineModelEntry) async {
+        let error = await EngineSettings.shared.selectModel(entry)
+        if let error {
+            approvalNotice = error
+            return
+        }
+        approvalNotice = nil
         refreshModelTitle()
     }
 
@@ -895,34 +903,19 @@ final class AppStore: ObservableObject {
     func refreshPermissionMode() {
         let perm = EnginePermission.shared
         let target: AgentMode
-        if let picked = pickedModeValue, !picked.isEmpty {
-            // **主人选过的那个优先，一直有效。**
-            //
-            // 以前这里是「引擎对上就清掉覆盖」。问题：引擎永远不会对上 ——
-            // 它改不了已有会话的投影，新会话又还没建。于是每次回读都把
-            // 界面拨回完全访问（空会话页那格就是它）。
-            //
-            // 现在覆盖不清了：主人选了就是选了，存在本地偏好里，
-            // 引擎什么时候采纳都行。他要改主意再点一次就好
-            target = Self.mode(for: picked, in: perm)
-        } else if sessionId.isEmpty {
+        if sessionId.isEmpty {
             // **「探索未至之境」这页还没有引擎会话 —— 绝不能拿 `currentValue` 当它。**
             //
             // `currentValue` 是「这一屏那条会话」的投影。空会话页根本没有会话，
             // 那个值要么是空、要么还残留着**上一条**会话的档位。主人选完默认档
             // 回到这页，界面读的却是旧会话的「完全访问」—— 提了四遍就是这个。
             //
-            // 要的是「将来新会话会用哪一档」：
-            //   ① 引擎 `catalog.defaultPreset`（它自己算出来的，最权威）
-            //   ② 引擎默认值 `settings.describe` 里 `permission.defaultPreset`
-            //   ③ 都没有 —— **不许退回 `perm.mode`**。
-            //      `perm.mode` 是 `currentValue` 优先的，退回去等于又读旧会话，
-            //      这正是前几版兜不回来的那个洞。宁可显示「档位未读到」
+            // 这页显示「将来新会话会用哪一档」= 引擎的 `defaultPreset`。
+            // 读不到就老实说「档位未读到」，不拿旧会话的值冒充
             let raw = perm.defaultPreset.isEmpty
                 ? EngineSettings.shared.string("permission", "defaultPreset")
                 : perm.defaultPreset
             guard let value = raw, !value.isEmpty else {
-                // 真读不到：老实说，别拿旧会话的值冒充
                 let unknown = AgentMode.engineUnknown
                 if currentMode.value != unknown.value {
                     applyingPermissionFromEngine = true
@@ -933,6 +926,16 @@ final class AppStore: ObservableObject {
             }
             target = Self.mode(for: value, in: perm)
         } else {
+            // 有会话：**引擎说哪一档就是哪一档。**
+            //
+            // 以前这里有一层 `pickedModeValue` 本地覆盖（主人点了就压过引擎），
+            // 本意是「点完别被投影拨回去」。但主人点破了一件事：
+            // **这层覆盖把开关变成了单向的** —— 他改主意想换回「完全访问」，
+            // 覆盖还挂在那儿压着，界面永远不动。覆盖比读数更强势，
+            // 就等于这颗开关从此失效。
+            //
+            // 现在没有覆盖层：读到什么显示什么，点了就发引擎，回来再读。
+            // 这才是「引擎是唯一真相源」
             target = perm.mode
         }
         // 比较整个 value，不是 name —— name 是引擎给的英文 id，
@@ -969,47 +972,40 @@ final class AppStore: ObservableObject {
     @MainActor
     private func pushPermissionPreset(_ mode: AgentMode) {
         guard !mode.value.isEmpty else { return }
-        // **先把选择记下来，界面立刻变。**
-        //
-        // 引擎只能改默认档，这一屏的投影不会跟着变；不记这一份的话，
-        // 下面 `refreshPermissionMode()` 一读投影就把界面拨回去了
-        pickedModeValue = mode.value
         Task { @MainActor in
             await EnginePermission.shared.select(mode.value)
-            self.refreshPermissionMode()
             if let error = EnginePermission.shared.lastWriteError {
                 self.approvalNotice = error
+                // 写失败：把界面拨回引擎的真实值，别让它停在用户点的那个上骗人
+                self.refreshPermissionMode()
                 return
             }
-            // **空会话页到此为止。**
+            // **空会话页：这页没有引擎会话，`currentValue` 是上一条会话残留的。**
             //
-            // 这页没有引擎会话，`currentValue` 要么空、要么是上一条会话残留的。
-            // 拿它判「引擎采纳了没」会判错两遍：空串会被当成"没采纳"，
-            // 残留值会被当成"这一屏改不动"—— 于是主人明明选好了默认档，
-            // 界面还在说「这一屏还停在完全访问」。
+            // 拿它判「采纳了没」会判错两遍：空串会被当成"没采纳"，
+            // 残留值会被当成"这一屏改不动"—— 于是在「探索未至之境」那页
+            // 明明选好了默认档，界面还在说旧的话。
             // 默认档写成功了就是成功了（上面 `lastWriteError` 已判过）
-            guard !self.sessionId.isEmpty else {
+            if self.sessionId.isEmpty {
                 self.approvalNotice = nil
+                // 重读 catalog（它把 defaultPreset 一起回了），界面跟着变
+                await EnginePermission.shared.refreshCatalog()
+                self.refreshPermissionMode()
                 return
             }
-            // **这里不许清 `pickedModeValue`。**
+            // 有会话：读投影看这一屏到底采纳了没。
             //
-            // 上一版有个 bug：写完之后判「引擎是否采纳」，代码是
-            //   if !live.isEmpty, live != mode.value { 说一句 } else { pickedModeValue = nil }
-            // 而空会话（`live` 是空串）会落进 else —— 也就是**刚选完就把它
-            // 清掉了**，下一帧刷新又拨回引擎默认的「完全访问」。
-            // 主人在「探索未至之境」那页看到的就是这个。
-            //
-            // 现在：只有「引擎真的回读成同一个值」才撤覆盖 —— 那说明立场一致，
-            // 留着也没意义。其余情况一律留着，直到主人改主意
+            // **没有本地覆盖层。** 引擎改不了已有会话的档位 ——
+            // `permissionPresets` 只暴露 `catalog`，`session/control` 只读，
+            // `session` 那七个方法里没有 append。所以「点了默认档」对现有会话
+            // 就是不生效，界面得如实回到引擎的值，并说清原因
+            await EnginePermission.shared.refreshSession(self.sessionId)
+            self.refreshPermissionMode()
             let live = EnginePermission.shared.currentValue
-            if !live.isEmpty {
-                if live == mode.value {
-                    self.pickedModeValue = nil      // 引擎采纳了，覆盖撤掉
-                } else {
-                    // 这一屏那条会话有自己的档位，改不动：说一句实话
-                    self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
-                }
+            if !live.isEmpty, live != mode.value {
+                self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
+            } else {
+                self.approvalNotice = nil
             }
         }
     }

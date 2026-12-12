@@ -216,8 +216,12 @@ check('换回空会话时把 currentValue 清掉',
       /historyOldestSeq = nil[\s\S]{0,300}refreshSession\(""\)/.test(storeSrc));
 check('比较整个 value 不是 name',
       /guard currentMode\.value != target\.value else \{ return \}/.test(storeSrc));
-check('空会话不改写「这一屏改不动」的提示',
-      /guard !self\.sessionId\.isEmpty else \{[\s\S]{0,120}return/.test(storeSrc));
+check('空会话: 写完重读 catalog，不误报「这一屏改不动」',
+      /if self\.sessionId\.isEmpty \{[\s\S]{0,400}refreshCatalog\(\)/.test(storeSrc));
+check('没有本地覆盖层（pickedModeValue 已删）',
+      !storeSrc.includes('var pickedModeValue'));
+check('有会话时引擎说什么就是什么（target = perm.mode）',
+      /有会话：[\s\S]{0,600}target = perm\.mode/.test(storeSrc));
 check('空会话读不到时不许退回 perm.mode（那会绕回旧会话的 currentValue）',
       !/defaultPreset\.isEmpty\s*\?\s*perm\.mode/.test(storeSrc));
 
@@ -241,9 +245,13 @@ check('死函数 switchRow 已删',
 // 视图不能直接碰 EngineSettings（@MainActor），清单镜像在 store 里
 check('走引擎时模型列引擎真清单（store.modelCatalog）',
       /if engineMode \{[\s\S]{0,400}let catalog = store\.modelCatalog/.test(chat));
-check('选模型真发 settings/update（store.selectModel → EngineSettings.selectModel）',
-      /await store\.selectModel\(m\.id\)/.test(chat) &&
-      /func selectModel\(_ id: String\) async \{[\s\S]{0,200}EngineSettings\.shared\.selectModel/.test(storeSrc));
+const settingsSrc = readFileSync('ios/Near/EngineSettings.swift', 'utf8');
+check('选模型真发 settings/update（provider + model 一起写）',
+      /await store\.selectModel\(m\)/.test(chat) &&
+      /func selectModel\(_ id: String, provider: String\) async/.test(settingsSrc) &&
+      /patch\["provider"\] = provider/.test(settingsSrc));
+check('模型清单跨 provider 收集（llm-pi-ai 的 providers 也扫）',
+      settingsSrc.includes('ns.value["providers"]') && settingsSrc.includes('e.provider = pname'));
 check('模型行显示引擎真在用的那个名字',
       /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
 

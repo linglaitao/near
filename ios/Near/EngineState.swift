@@ -227,6 +227,16 @@ final class EngineState: ObservableObject {
         return sessions.first(where: { $0.id == sessionId })?.running ?? false
     }
 
+    /// `$events` 断了 / 引擎停了：把活表清空。
+    ///
+    /// 鱼袋在连接丢失时立刻 `runningStatus = [:]`，理由是一张实时状态表
+    /// 留着过期的 true，比没有更糟 —— 界面会一直假装在跑，而且不会自己好。
+    /// 清掉之后 `isRunning` 退回列表快照，重连时列表会重新读一次
+    func forgetLiveRunning() {
+        if liveRunning.isEmpty { return }
+        liveRunning = [:]
+    }
+
     /// `$events` 上有动静（`api-session/status` / `activity` / `error`）。
     ///
     /// 为什么走这条而不是定时轮询：这三类 emit 是引擎**自己**在会话有变化时推的
