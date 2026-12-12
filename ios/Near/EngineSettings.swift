@@ -346,9 +346,18 @@ extension SettingsNamespace {
 
 // MARK: - 模型清单（来自 llm-deepseek.value.models）
 
-/// 引擎真的支持的模型。`id` 就是写进 `agent-default-model.model` 的那个值
+/// 引擎真的支持的模型。
+/// `modelId` 就是写进 `agent-default-model.model` 的那个值
 struct EngineModelEntry: Identifiable, Equatable {
-    let id: String
+    /// **`Identifiable.id` 用复合键 `provider/model`。**
+    ///
+    /// 以前 `id` 直接是模型 id，`ForEach(catalog)` 的 id 也就是它。
+    /// 但不同 provider 可能都有同名模型（`deepseek-chat` 好几家都有）——
+    /// `ForEach` 遇到重复 id 不报错，静默跳过那几行、或者复用错视图。
+    /// 所以身份必须是复合的；真正发出去的那个值单独叫 `modelId`
+    var id: String { uniqueId }
+    /// 写进 `agent-default-model.model` 的那个值
+    let modelId: String
     let name: String
     let contextWindow: Double?
     let description: String?
@@ -357,14 +366,15 @@ struct EngineModelEntry: Identifiable, Equatable {
     /// **这个模型属于哪个 provider。**
     ///
     /// `agent-default-model` 有两个字段：`provider` + `model`，**必须配套写**。
-    /// 只写 model 不写 provider，引擎会拿旧的 provider 去配新模型 ——
-    /// 主人踩到的就是这个：
-    ///   `pi-ai provider "a" has no configured model "deepseek-flash"`
-    /// provider 还是 `a`，模型却换成了 deepseek 那家的名字。
+    /// 只写 model 不写 provider，引擎会拿旧的 provider 去配新模型
     var provider: String = ""
 
-    /// `id` 要带 provider 才唯一：不同 provider 可能都有 `deepseek-chat`
-    var uniqueId: String { provider.isEmpty ? id : provider + "/" + id }
+    /// 引擎给的 provider 分组名（`session/modelCatalog` 的 `groups[].name`）。
+    /// 只用于界面显示，判等不参与 —— 引擎改个显示名不该让列表重排
+    var groupName: String = ""
+
+    /// `provider/model`，唯一
+    var uniqueId: String { provider.isEmpty ? modelId : provider + "/" + modelId }
 
     /// 卡片上第三行。引擎给了就照实说，没给就只说上下文长度
     var summary: String {
@@ -548,71 +558,86 @@ final class EngineSettings: ObservableObject {
 
     // MARK: 模型
 
-    /// 模型清单：`llm-deepseek.value.models`。
+    /// **引擎当前真的能路由的模型清单**（`session/modelCatalog`）。
     ///
-    /// 这才是「引擎支持哪些模型」的答案 —— `session/list` 里的 `modelSelection`
-    /// 只是每条会话**用过**哪个，不是清单
-    /// 引擎支持的全部模型，**跨 provider 收集**，每条带上它属于哪一家。
+    /// 这个接口的注释原话：
+    ///   "Describe every currently routable model for Host-generation selectors."
     ///
-    /// `agent-default-model` 的两个字段 `provider` + `model` 是配套的：
-    /// 只写 model 不改 provider，引擎会拿旧 provider 去配新模型，直接报
-    /// `pi-ai provider "a" has no configured model "deepseek-flash"`。
-    /// 所以清单必须带上 provider，选的时候两个字段一起写。
+    /// 回包（`dsh-api-session-controller/lib/typert.host.js:902` 的 schema 实证）：
+    ///   · `default`            `{provider, model, reasoningEffort?}` —— 引擎当前的默认
+    ///   · `routableProviders`  `[String]` —— **至少有一个当前可用模型的 provider**
+    ///   · `groups[]`           `{id, name, models:[{id, name, description?, reasoning?}]}`
+    ///   · `failures[]`         `{id, name, message}` —— 哪个 provider 起不来、为什么
     ///
-    /// 来源：`llm-deepseek`（DeepSeek 官方那一家）和 `llm-pi-ai`
-    /// （第三方，`providers` 是个字典，键就是 provider 名）。
-    /// 别的命名空间也扫：只要它有个 `models` 数组，并且有 `id`，
-    /// 就当模型收下 —— 引擎以后加新 provider 不会漏
-    var modelCatalog: [EngineModelEntry] {
-        var out: [EngineModelEntry] = []
-        var seen = Set<String>()
+    /// **为什么只能用它，不能自己从 settings 拼：**
+    ///
+    /// 以前这里是扫 `settings/describe` 里所有 `llm-*` 命名空间的 `models` /
+    /// `providers` 字典，然后猜 provider 名（`llm-deepseek` 去掉 `llm-` →
+    /// `deepseek`）。**猜错了，引擎直接回**：
+    ///   `no adapter registered for provider "deepseek"`（NO_ADAPTER）
+    ///
+    /// 因为两套适配器的命名规则根本不同：`dsh-llm-deepseek-api-key` 里写死
+    /// `const PROVIDER = "deepseek-official"`，而 `dsh-llm-pi-ai` 用的是
+    /// `config.providers` 的字典键。**命名空间名 ≠ 适配器注册名。**
+    ///
+    /// 这个接口直接给「能路由的」，所以：
+    ///   ① 不会写出 NO_ADAPTER
+    ///   ② 不用写死任何 provider 或模型名
+    ///   ③ 名字和说明都是引擎给的
+    ///   ④ 起不来的 provider 出现在 `failures` 里，可以如实显示
+    @Published private(set) var modelCatalog: [EngineModelEntry] = []
+    /// 引擎报的「这个 provider 起不来」的原因（`failures`）
+    @Published private(set) var modelFailures: [String] = []
+    /// 引擎当前的默认 provider + model（`default`）
+    @Published private(set) var engineDefaultProvider: String = ""
+    @Published private(set) var engineDefaultModel: String = ""
 
-        for ns in namespaces {
-            // `llm-deepseek` 这种：models 直接挂在名字空间上
-            if let list = ns.value["models"] as? [[String: Any]], !list.isEmpty {
-                let provider = Self.providerName(for: ns.ns)
-                for item in list {
-                    guard let id = item["id"] as? String, !id.isEmpty else { continue }
+    /// 拉 `session/modelCatalog`（引擎起来后调一次，模型页打开时也可重拉）
+    @MainActor
+    func refreshModelCatalog() async {
+        guard let base = NearEngine.shared.baseUrl,
+              let token = NearEngine.shared.token else { return }
+        do {
+            let reply = try await EngineState.shared.httpClient.call(
+                base: base, token: token,
+                endpoint: "session/modelCatalog",
+                args: ["_request": [String: Any]()]
+            )
+            guard let value = reply.value as? [String: Any] else { return }
+            var out: [EngineModelEntry] = []
+            for group in value["groups"] as? [[String: Any]] ?? [] {
+                let gid = group["id"] as? String ?? ""
+                let gname = group["name"] as? String ?? gid
+                for item in group["models"] as? [[String: Any]] ?? [] {
+                    guard let mid = item["id"] as? String, !mid.isEmpty else { continue }
                     var e = EngineModelEntry(
-                        id: id,
-                        name: (item["name"] as? String) ?? id,
-                        contextWindow: SettingsJSON.number(item["contextWindow"]),
+                        modelId: mid,
+                        name: (item["name"] as? String) ?? mid,
+                        contextWindow: nil,
                         description: item["description"] as? String,
-                        inputModalities: (item["inputModalities"] as? [String]) ?? []
+                        inputModalities: []
                     )
-                    e.provider = provider
-                    if seen.insert(e.uniqueId).inserted { out.append(e) }
+                    // **provider 用 group.id** —— 那是引擎自己认的路由名，
+                    // 不是我从命名空间拼的
+                    e.provider = gid
+                    e.groupName = gname
+                    out.append(e)
                 }
             }
-            // `llm-pi-ai` 这种：models 藏在 providers.<名字>.models 里
-            if let providers = ns.value["providers"] as? [String: Any] {
-                for (pname, raw) in providers {
-                    guard let dict = raw as? [String: Any],
-                          let list = dict["models"] as? [[String: Any]] else { continue }
-                    for item in list {
-                        guard let id = item["id"] as? String, !id.isEmpty else { continue }
-                        var e = EngineModelEntry(
-                            id: id,
-                            name: (item["name"] as? String) ?? id,
-                            contextWindow: SettingsJSON.number(item["contextWindow"]),
-                            description: item["description"] as? String,
-                            inputModalities: (item["inputModalities"] as? [String]) ?? []
-                        )
-                        e.provider = pname
-                        if seen.insert(e.uniqueId).inserted { out.append(e) }
-                    }
-                }
+            modelCatalog = out
+            modelFailures = (value["failures"] as? [[String: Any]] ?? []).compactMap { f in
+                guard let n = f["name"] as? String ?? (f["id"] as? String) else { return nil }
+                let m = (f["message"] as? String) ?? ""
+                return m.isEmpty ? n : n + "：" + m
             }
+            if let d = value["default"] as? [String: Any] {
+                engineDefaultProvider = d["provider"] as? String ?? ""
+                engineDefaultModel = d["model"] as? String ?? ""
+            }
+        } catch {
+            lastWriteError = Self.describe(error)
         }
-        return out
     }
-
-    /// 命名空间名 → 引擎里的 provider 名。
-    /// `llm-deepseek` 的 provider 就是 `deepseek`（去掉 `llm-` 前缀）
-    private static func providerName(for ns: String) -> String {
-        ns.hasPrefix("llm-") ? String(ns.dropFirst(4)) : ns
-    }
-
     var currentProvider: String? { string("agent-default-model", "provider") }
     var currentModelId: String? { string("agent-default-model", "model") }
     var currentReasoningEffort: String? { string("agent-default-model", "reasoningEffort") }
@@ -620,7 +645,7 @@ final class EngineSettings: ObservableObject {
     /// 当前模型在清单里的那一条（拿不到就 nil，界面别编一个）
     var currentModelEntry: EngineModelEntry? {
         guard let id = currentModelId else { return nil }
-        return modelCatalog.first { $0.id == id }
+        return modelCatalog.first { $0.modelId == id }
     }
 
     /// 切模型 = 一次 `settings/update("agent-default-model", {"provider":…, "model": id})`
@@ -639,25 +664,26 @@ final class EngineSettings: ObservableObject {
     /// 按唯一键（`provider/model`）切模型
     @discardableResult
     func selectModel(_ entry: EngineModelEntry) async -> String? {
-        await selectModel(entry.id, provider: entry.provider)
+        await selectModel(entry.modelId, provider: entry.provider)
     }
 
-    /// **自愈：当前默认模型在引擎清单里不存在时，换成一个真实可用的。**
+    /// **自愈：当前默认模型引擎路由不了时，换成引擎说能路由的那一条。**
     ///
-    /// 为什么要有这一步：`dsh-base` 里 `agent-default-model` 的出厂值是
-    /// `deepseek-official / deepseek-flash`，而这份 runtime 里**没有那个 provider**。
-    /// 结果是每次开新会话都炸：
-    ///   `pi-ai provider "a" has no configured model "deepseek-flash"` (UNKNOWN_MODEL)
+    /// 报错演进（每一步都是真实回包）：
+    ///   `pi-ai provider "a" has no configured model "deepseek-flash"`  (UNKNOWN_MODEL)
+    ///   `no adapter registered for provider "deepseek"`                (NO_ADAPTER)
     ///
-    /// **不写死任何模型名。** 判据只有一条：`modelCatalog` 里有这一条吗？
-    /// 没有就挑清单里第一个（清单顺序是引擎自己给的），把它写回去。
+    /// 所以判据不能再靠「清单里有没有这个名字」—— 清单可能是我自己拼错的。
+    /// 现在唯一依据是 **`session/modelCatalog` 的 `default`**：
+    /// 引擎自己报「我现在默认用哪个 provider + model」。
+    /// 那个值它自己算出来的，一定路由得通。本地记的跟它不一样就用它的。
     ///
     /// **只修一次，之后尊重用户。** 照鱼袋 `permission-default.mjs` 的
     /// 「once per install + marker」：修完在本地留个标记，以后哪怕又对不上也不自动改。
     /// 不这样的话，用户故意选一个当前不可用的模型（想等它上线），
     /// 每次重启都被我们改回去，等于他的选择永远不算数。
     ///
-    /// - Parameter force: 忽略标记，强制核一遍（主人手动点「修一下」时用）
+    /// - Parameter force: 忽略标记，强制核一遍
     /// - Returns: 修过的话返回换成了哪一条，没修返回 nil
     @discardableResult
     func healDefaultModelIfUnknown(force: Bool = false) async -> EngineModelEntry? {
@@ -670,22 +696,31 @@ final class EngineSettings: ObservableObject {
         // **两项都空 = 引擎故意没配默认模型，别动它。**
         //
         // 跟 `healDefaultPresetIfUnknown` 一个规矩：空不是「配错了」，
-        // 是「没配」。引擎会自己按 provider route 推一个，客户端不该擅自写。
-        // 这条漏了的话，引擎每次起来都被塞一个我们自己挑的模型进去
+        // 是「没配」。引擎会自己按 provider route 推一个，客户端不该擅自写
         guard !curModel.isEmpty || !curProv.isEmpty else { return nil }
 
         // 已配对：这两项在清单里存在同一行 → 没问题，记一笔别再核了
-        if catalog.contains(where: { $0.id == curModel && $0.provider == curProv }) {
+        if catalog.contains(where: { $0.modelId == curModel && $0.provider == curProv }) {
             UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
             return nil
         }
 
-        // 只对上模型名（provider 不对）也算坏：引擎会拿旧 provider 配它
-        // 优先挑「模型名对得上」的那一条，把 provider 纠正过来；
-        // 对不上就挑清单第一个
-        let target = catalog.first(where: { $0.id == curModel })
-            ?? catalog.first(where: { $0.provider == curProv })
-            ?? catalog[0]
+        // **挑哪个：优先引擎自己报的 `default`。**
+        //
+        // `engineDefaultProvider` / `engineDefaultModel` 是 `session/modelCatalog`
+        // 回包里 `default` 那一段 —— 引擎说「我现在就用这个」，那它一定
+        // 路由得通。本地记的那个跟它不一样，就是本地错了。
+        //
+        // 退路：`default` 没给（个别版本可能没这一段），才挑清单第一条
+        var target: EngineModelEntry?
+        if !engineDefaultProvider.isEmpty, !engineDefaultModel.isEmpty {
+            target = catalog.first(where: {
+                $0.provider == engineDefaultProvider && $0.modelId == engineDefaultModel
+            })
+        }
+        if target == nil { target = catalog.first(where: { $0.modelId == curModel }) }
+        if target == nil { target = catalog[0] }
+        guard let target else { return nil }
 
         if await selectModel(target) != nil { return nil }
         UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
@@ -716,8 +751,9 @@ final class EngineSettings: ObservableObject {
             return
         }
         let task = Task { @MainActor in
-            // 清单是判定依据，没读到就先读
-            if self.modelCatalog.isEmpty { await self.refresh() }
+            // 清单是判定依据，没读到就先读（`session/modelCatalog`，
+            // 引擎自己说哪些能路由）
+            if self.modelCatalog.isEmpty { await self.refreshModelCatalog() }
             _ = await self.healDefaultModelIfUnknown()
         }
         healInFlight = task

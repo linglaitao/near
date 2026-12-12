@@ -62,23 +62,27 @@ function stripComments(s) {
     .join('\n');
 }
 
-// 主人明确过：**加号面板里那行「模式」= 权限档三档**
-// （只读 / 工作区内容修改 / 完整权限），不是 agent preset。
-// 那套 agent preset 只留在「新会话对话框」那边。
-check('加号面板的模式列权限档（AgentMode.all）',
+// **主人 2026-12-13 改口了，这条断言也跟着反过来。**
+//
+// 他原话：「我在里面选择的是 standard，退出来显示的居然是 danger-full-access」
+//   → 加号面板那行「模式」和空会话页那颗胶囊，都该是 **agent preset**，
+//     不是权限档（read-only / workspace-write / danger-full-access）。
+// 权限档是「设置 → 引擎 → 权限」那一页的事。
+check('加号面板的模式列 agent preset（store.agentPresets）',
       (() => {
         const i = chat.indexOf('if expandModes {');
         const body = stripComments(chat.slice(i, i + 2000));
-        return body.includes('ForEach(AgentMode.all');
+        return body.includes('ForEach(store.agentPresets');
       })());
-check('加号面板的模式不再列 agentPresets',
+check('加号面板的模式不再列权限档（AgentMode.all）',
       (() => {
         const i = chat.indexOf('if expandModes {');
         const body = stripComments(chat.slice(i, i + 2000));
-        return !body.includes('ForEach(store.agentPresets');
+        return !body.includes('ForEach(AgentMode.all');
       })());
-check('模式胶囊和面板同源（都走 currentMode）',
-      chat.includes('Text(store.currentMode.shortName)'));
+check('模式胶囊读 preset 不读权限档',
+      chat.includes('text: store.agentPresetName)') &&
+      !chat.includes('text: store.currentMode.shortName'));
 check('ChatView 的模式面板不再用 AgentMode.all',
       (() => {
         const i = chat.indexOf('ForEach(store.agentPresets) { preset in');
@@ -87,16 +91,18 @@ check('ChatView 的模式面板不再用 AgentMode.all',
 check('SessionsView 新会话对话框读 store.agentPresets',
       sessions.includes('private var presets: [AgentPreset] { store.agentPresets }'));
 check('SessionsView 不再用 pickedMode', !sessions.includes('pickedMode'));
-check('AppStore 暴露 agentPresets / agentPresetName',
-      store.includes('var agentPresets: [AgentPreset]') && store.includes('var agentPresetName: String'));
+check('AppStore 暴露 agentPresets / agentPresetName / agentPresetId',
+      store.includes('var agentPresets: [AgentPreset]') &&
+      store.includes('var agentPresetName: String') &&
+      store.includes('var agentPresetId: String'));
 check('引擎起来时拉 preset 清单', store.includes('EnginePresets.shared.refreshList()'));
 
 // ---------- ③ 别把没读到的当有 ----------
 console.log('\n— 读不到时老实说 —');
 check('preset 清单空时显示「未读到」而非假选项',
       chat.includes('预设未读到') && sessions.includes('引擎没给预设清单'));
-check('权限档读不到时也说一句',
-      chat.includes('档位未读到') && chat.includes('permissionPresets/catalog'));
+check('权限档读不到时也说一句（Models 里的占位）',
+      readFileSync('ios/Near/Models.swift', 'utf8').includes('档位未读到'));
 
 // ---------- ④ 工作步骤三组（照 dsh） ----------
 console.log('\n— 工作步骤三组 —');
@@ -250,8 +256,32 @@ check('选模型真发 settings/update（provider + model 一起写）',
       /await store\.selectModel\(m\)/.test(chat) &&
       /func selectModel\(_ id: String, provider: String\) async/.test(settingsSrc) &&
       /patch\["provider"\] = provider/.test(settingsSrc));
-check('模型清单跨 provider 收集（llm-pi-ai 的 providers 也扫）',
-      settingsSrc.includes('ns.value["providers"]') && settingsSrc.includes('e.provider = pname'));
+// **模型清单只能走 `session/modelCatalog`。**
+//
+// 以前是自己扫 settings 里 `llm-*` 的 models / providers 字典，然后猜
+// provider 名（命名空间 `llm-deepseek` 去掉前缀 → `deepseek`）——
+// 猜错了，引擎回 `no adapter registered for provider "deepseek"`（NO_ADAPTER）。
+// `session/modelCatalog` 的注释是 "Describe every currently routable model"，
+// 它给的就是「引擎现在真能路由的」，还带 routableProviders 和 failures
+check('模型清单走 session/modelCatalog（不再自己拼）',
+      /endpoint: "session\/modelCatalog"/.test(settingsSrc) &&
+      !settingsSrc.includes('ns.value["providers"]'));
+check('provider 取自引擎的 group.id（不是从命名空间拼）',
+      /e\.provider = gid/.test(settingsSrc));
+check('自愈用引擎自己报的 default（一定路由得通）',
+      /engineDefaultProvider[\s\S]{0,300}engineDefaultModel/.test(settingsSrc));
+// 同名模型在两个 provider 下都有 → ForEach id 会撞（SwiftUI 静默跳过行）
+check('EngineModelEntry 的 Identifiable.id 是复合键',
+      /var id: String \{ uniqueId \}/.test(settingsSrc));
+check('模型的「现在用它」和选中态同一个判据',
+      /let isCurrent = m\.modelId == store\.currentModelId[\s\S]{0,80}m\.provider == store\.currentProvider/.test(chat));
+// 三块各限高 320，同时展开就是 960 → 必然撑出屏幕
+check('模型/思考/模式三块展开互斥',
+      /if expandModels \{ expandModes = false; expandEffort = false \}/.test(chat) &&
+      /if expandEffort \{ expandModels = false; expandModes = false \}/.test(chat) &&
+      /if expandModes \{ expandModels = false; expandEffort = false \}/.test(chat));
+check('模型清单限高可滚（不再撑满屏幕）',
+      /\.frame\(maxHeight: 320\)/.test(chat));
 // 主人原话：「模型思考程度不能调节」。它必须能在加号面板里调，
 // 不是只在「设置 → 引擎」里 —— 聊天时随手要改的就是这儿
 check('加号面板能调思考程度（reasoningEffort）',

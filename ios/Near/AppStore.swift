@@ -541,6 +541,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var agentPresets: [AgentPreset] = []
     /// 界面上显示的那个预设名
     @Published private(set) var agentPresetName: String = AgentPreset.unknown.name
+    /// 当前 preset 的 id（`AgentPreset.id`）。列表里标「选中」用 ——
+    /// 只比 name 不行：引擎给的名字可能重名，id 才是唯一标识
+    @Published private(set) var agentPresetId: String = ""
     /// 预设清单读不到的原因。**镜像一份到 store** —— 视图不能直接读
     /// `EnginePresets.shared.lastError`（那是 @MainActor，View 的 body 不是）
     @Published private(set) var agentPresetError: String? = nil
@@ -594,8 +597,9 @@ final class AppStore: ObservableObject {
 
     @MainActor
     private func syncAgentPresetName() {
-        let name = EnginePresets.shared.current.name
-        if agentPresetName != name { agentPresetName = name }
+        let cur = EnginePresets.shared.current
+        if agentPresetName != cur.name { agentPresetName = cur.name }
+        if agentPresetId != cur.id { agentPresetId = cur.id }
     }
 
     /// 选「下一个新会话用哪个 preset」。
@@ -1127,14 +1131,17 @@ final class AppStore: ObservableObject {
                         // 模式清单也在这儿拉：引擎没起来就没有清单，
                         // selector 里该是「预设未读到」而不是几个假选项
                         await EnginePresets.shared.refreshList()
+                        // **模型清单走 `session/modelCatalog`** ——
+                        // 那是引擎自己说「哪些模型现在真能路由」的接口。
+                        // 别自己从 settings 拼：命名空间名 ≠ 适配器注册名，
+                        // 拼错了就是 `NO_ADAPTER`
+                        await EngineSettings.shared.refreshModelCatalog()
                         self?.refreshModelTitle()
                         // **默认模型自愈。**
                         //
-                        // `dsh-base` 的出厂值是 `deepseek-official / deepseek-flash`，
-                        // 而这份 runtime 里没有那个 provider —— 每次开新会话都炸
-                        // `UNKNOWN_MODEL`。这里对着引擎的真实清单核一遍，
-                        // 对不上就换成清单里能用的那条。
-                        // **代码里不写死任何模型名**，全屏 `modelCatalog`
+                        // 依据是 `session/modelCatalog` 的 `default`（引擎说它
+                        // 现在用哪个 provider + model，那个一定路由得通）。
+                        // 本地记的跟它不一样，就是本地错了。不写死任何名字
                         if let fixed = await EngineSettings.shared.healDefaultModelIfUnknown() {
                             self?.refreshModelTitle()
                             self?.approvalNotice =

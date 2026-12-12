@@ -67,6 +67,10 @@ struct SessionsView: View {
             s.sid = row.id
             s.updatedAt = row.updatedDate ?? .distantPast
             s.pinned = pins.isPinned(row.id)
+            // **正在跑的那条要看得出来。**
+            // `row.running` 是 `EngineState` 收下来的：`api-session/status`
+            // 的活判决优先，其次 `session/list` 的写盘快照
+            s.running = row.running
             // 当前这一屏直接用本地 items 算预览（发完消息立刻变，不用等请求）；
             // 其余会话用 `refreshSummaries` 拉回来的那份
             if row.id == store.sessionId, let local = store.lastMessagePreview {
@@ -250,6 +254,16 @@ struct SessionsView: View {
                             }
                         } label: {
                             HStack(spacing: 10) {
+                                // **在跑的那条，名字前面挂个转圈。**
+                                //
+                                // 引擎推 `api-session/status` 时就知道它跑没跑，
+                                // 以前这个字段收下来了但没画 —— 列表里看不出哪条在跑，
+                                // 得点进去才发现。转圈跟聊天页那颗同一个尺寸感
+                                if s.running {
+                                    ProgressView()
+                                        .scaleEffect(0.5)
+                                        .frame(width: 12, height: 12)
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(s.name)
                                         .font(.system(.callout))

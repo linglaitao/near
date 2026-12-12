@@ -2066,12 +2066,22 @@ struct ChatView: View {
                      text: store.currentWorkspace.isEmpty ? "默认工作区" : store.currentWorkspace) {
                     showWorkspacePicker = true
                 }
-                // **胶囊和加号面板里那一行，必须是同一个来源。**
+                // **这颗胶囊显示「模式」= agent preset，不是权限档。**
                 //
-                // 主人确认过：这里说的「模式」= 引擎的权限档
-                // （`permissionPresets/catalog`）：只读 / 工作区内容修改 / 完整权限，
-                // 就这三档。不是 agent preset（那是 YAML 声明的一整套插件组合）
-                pill(icon: "square.grid.2x2", text: store.currentMode.shortName) {
+                // 它是「新会话对话框里选的那个」的镜像 —— 主人在那里挑
+                // `standard` / `minimal` / `ptc` / `cordis`，选完点「开始」，
+                // 那颗胶囊就该写着它选的那个。
+                //
+                // 以前这里写的是 `currentMode.shortName`（权限档：
+                // read-only / workspace-write / danger-full-access）——
+                // 两个完全不同的东西：preset 是 YAML 声明的一整套插件组合，
+                // 权限档只是沙箱 × 审批的两旋钮。主人原话：
+                // 「新会话那个右边的玻璃胶囊应该显示展开里选择的内容，
+                //   不是跟随加号里的显示」
+                //
+                // 点它打开 `modePanel`（那里列 preset 清单，和对话框同一个来源
+                // `store.agentPresets`）
+                pill(icon: "square.grid.2x2", text: store.agentPresetName) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }
@@ -2831,6 +2841,12 @@ struct ChatView: View {
                         Haptics.select()
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandModels.toggle()
+                            // **三块展开互斥。**
+                            //
+                            // 每块限高 320pt，三个同时展开就是 960pt ——
+                            // 小屏、横屏、键盘弹起时一定把面板撑出屏幕。
+                            // 主人一次只调一样，开一个新的就收掉旧的
+                            if expandModels { expandModes = false; expandEffort = false }
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -2858,55 +2874,67 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModels {
-                        // **走引擎时列引擎的真清单**（`llm-deepseek` 的 `models`），
-                        // 点了真发 `settings/update("agent-default-model", {"model": id})`。
+                        // **走引擎时列引擎的真清单**（跨 provider 收集）。
+                        // 点了真发 `settings/update("agent-default-model", {provider, model})`。
                         //
-                        // 以前这里只摆一句「模型由引擎自己决定，去引擎界面改」——
-                        // 等于主人在前端根本调不了模型，还得开网页版。
-                        // 引擎明明有 `session/selectModel` 和 settings 那条路，白放着
-                        if engineMode {
-                            let catalog = store.modelCatalog
-                            if catalog.isEmpty {
-                                Text("引擎没给模型清单（llm-deepseek 的 models 读不到）")
-                                    .font(.system(.caption))
-                                    .foregroundStyle(Palette.dim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 12)
-                            } else {
-                                ForEach(catalog) { m in
-                                    Button {
-                                        Haptics.select()
-                                        Task { @MainActor in await store.selectModel(m) }
-                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                            expandModels = false
+                        // **必须限高 + 能滚。** 引擎有 16 个以上模型，一次全摊开
+                        // 会把整块面板撑到屏幕外，什么都点不着（主人报的
+                        // 「选择模型直接全部打开了把屏幕全挡住了」）。
+                        // 320pt 大约能放 5~6 行，再多就滚
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                if engineMode {
+                                    let catalog = store.modelCatalog
+                                    if catalog.isEmpty {
+                                        Text("引擎没给模型清单（模型清单读不到）")
+                                            .font(.system(.caption))
+                                            .foregroundStyle(Palette.dim)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .padding(.horizontal, 18)
+                                            .padding(.vertical, 12)
+                                    } else {
+                                        ForEach(catalog) { m in
+                                            // **「现在用它」和选中态必须同一个判据。**
+                                            // 以前副标题只比 modelId、选中态比 id+provider，
+                                            // 两家有同名模型时未选中的行也会写「现在用它」
+                                            let isCurrent = m.modelId == store.currentModelId
+                                                && m.provider == store.currentProvider
+                                            Button {
+                                                Haptics.select()
+                                                Task { @MainActor in await store.selectModel(m) }
+                                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                                    expandModels = false
+                                                }
+                                            } label: {
+                                                plusOption(name: m.name,
+                                                           sub: m.description
+                                                                ?? (isCurrent
+                                                                    ? "现在用它" : m.groupName.isEmpty
+                                                                        ? m.provider : m.groupName),
+                                                           on: isCurrent)
+                                            }
+                                            .buttonStyle(RowPressStyle())
                                         }
-                                    } label: {
-                                        plusOption(name: m.name,
-                                                   sub: m.description
-                                                        ?? (m.id == store.currentModelId
-                                                            ? "现在用它" : m.provider),
-                                                   on: m.id == store.currentModelId
-                                                       && m.provider == store.currentProvider)
                                     }
-                                    .buttonStyle(RowPressStyle())
+                                } else {
+                                    ForEach(ModelChoice.all) { m in
+                                        Button {
+                                            Haptics.select()
+                                            ChatService.shared.setModel(m.id)
+                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                                expandModels = false
+                                            }
+                                        } label: {
+                                            plusOption(name: m.name, sub: m.desc,
+                                                       on: ChatService.shared.modelName == m.id)
+                                        }
+                                        .buttonStyle(RowPressStyle())
+                                    }
                                 }
                             }
-                        } else {
-                            ForEach(ModelChoice.all) { m in
-                                Button {
-                                    Haptics.select()
-                                    ChatService.shared.setModel(m.id)
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                        expandModels = false
-                                    }
-                                } label: {
-                                    plusOption(name: m.name, sub: m.desc,
-                                               on: ChatService.shared.modelName == m.id)
-                                }
-                                .buttonStyle(RowPressStyle())
-                            }
+                            .padding(.bottom, 6)
                         }
+                        .frame(maxHeight: 320)
                     }
                 }
                 .contentCard(radius: 18)
@@ -2925,6 +2953,8 @@ struct ChatView: View {
                         Haptics.tap()
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandEffort.toggle()
+                            // 同 `expandModels`：互斥，只留一块展开
+                            if expandEffort { expandModels = false; expandModes = false }
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -2975,16 +3005,32 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
-                // 访问模式同理：就地展开七个模式，选完就收
+                // **「模式」= agent preset，不是权限档。**
+                //
+                // 主人原话：「那个新会话那个模式应该显示这些不是显示权限的：
+                // standard / ptc / minimal / cordis」
+                //
+                // 这两个是不同的东西：
+                //   · agent preset（`agentPresets/list`）—— YAML 声明的一整套
+                //     插件组合，引擎 `dsh-web-app/presets/` 下有 standard /
+                //     minimal / ptc / cordis 四个。**这颗胶囊 / 这一行说的是它**
+                //   · 权限档（`permissionPresets/catalog`）—— 沙箱 × 审批两旋钮，
+                //     只有 read-only / workspace-write / danger-full-access。
+                //     那是「设置 → 引擎 → 权限」那一页的事，不在这儿
+                //
+                // 以前这里列的是权限档，于是主人在新会话对话框选了 standard，
+                // 退出来看这颗还写着 danger-full-access。读错了源。
                 VStack(spacing: 0) {
                     Button {
                         Haptics.select()
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandModes.toggle()
+                            // 同 `expandModels`：互斥，只留一块展开
+                            if expandModes { expandModels = false; expandEffort = false }
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: Icon.shield)
+                            Image(systemName: Icon.team)
                                 .font(.system(.body))
                                 .foregroundStyle(Palette.inkSoft)
                                 .frame(width: 21)
@@ -2992,7 +3038,7 @@ struct ChatView: View {
                                 .font(.system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
-                            Text(store.currentMode.shortName)
+                            Text(store.agentPresetName)
                                 .font(.system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                                 .lineLimit(1)
@@ -3008,42 +3054,33 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModes {
-                        // **这里列的是权限档，三档：只读 / 工作区内容修改 / 完整权限。**
-                        //
-                        // 值来自引擎 `permissionPresets/catalog`（`AgentMode.all`
-                        // 是 `EnginePermission` 每次读到 catalog 时写的快照），
-                        // 名字用引擎原文。
-                        //
-                        // **必须说清楚：选它改的是引擎的「默认档」，不是这一屏。**
-                        // 引擎没有任何接口能改已有会话的权限档 ——
-                        // `permissionPresets` 只暴露了 `catalog` 一个方法，
-                        // `session/control` 是只读流，`session` 那七个方法里没有 append。
-                        // 会话里那个 `permissions.currentValue` 是它自己日志里
-                        // `permission/preset` 事件留下的，外面改不了。
-                        //
-                        // 不说清楚就是现在这样：主人点了「只读」，胶囊还写着
-                        // 「完全访问」—— 因为胶囊显示的是这一屏的真实状态，
-                        // 它没错，是这颗开关管不到这一屏
-                        if AgentMode.all.isEmpty {
-                            plusOption(name: "档位未读到",
-                                       sub: "引擎没给 permissionPresets/catalog",
-                                       on: false)
-                        } else {
-                            ForEach(AgentMode.all) { m in
-                                Button {
-                                    Haptics.select()
-                                    store.currentMode = m
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                        expandModes = false
+                        // 引擎给几套就列几套，名字和说明都是它给的
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                if store.agentPresets.isEmpty {
+                                    plusOption(name: "预设未读到",
+                                               sub: store.agentPresetError ?? "引擎没给 agentPresets/list",
+                                               on: false)
+                                } else {
+                                    ForEach(store.agentPresets) { preset in
+                                        Button {
+                                            Haptics.select()
+                                            store.chooseAgentPreset(preset.id)
+                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                                expandModes = false
+                                            }
+                                        } label: {
+                                            plusOption(name: preset.name,
+                                                       sub: preset.broken ?? preset.desc ?? "",
+                                                       on: preset.id == store.agentPresetId)
+                                        }
+                                        .buttonStyle(RowPressStyle())
                                     }
-                                } label: {
-                                    plusOption(name: m.name,
-                                               sub: Self.modeSubtitle(m, current: store.currentMode),
-                                               on: store.currentMode.value == m.value)
                                 }
-                                .buttonStyle(RowPressStyle())
                             }
+                            .padding(.bottom, 6)
                         }
+                        .frame(maxHeight: 320)
                     }
                 }
                 .contentCard(radius: 18)

@@ -261,6 +261,12 @@ struct Session: Identifiable, Equatable {
     var updatedAt: Date = .distantPast
     var pinned: Bool = false
     var preview: String = ""
+    /// **这条会话是不是正在跑。**
+    ///
+    /// 真值来自 `EngineSessionRow.running`（`api-session/status` 的活判决优先，
+    /// 其次 `session/list` 的写盘快照）。列表里靠它画转圈 ——
+    /// 以前看不出来哪条在跑，得点进去才知道
+    var running: Bool = false
 
     static let samples: [Session] = []
 }
@@ -315,33 +321,39 @@ struct AgentMode: Identifiable, Equatable {
 
     /// 胶囊里显示的那个词。
     ///
-    /// **只写引擎给的 `description`（有就写），否则原样写 `value`。**
+    /// **引擎只给英文。** 核实过 `dsh-permission-presets` 的 preset 表：
+    ///   workspace-write    → name: 'workspace-write',
+    ///                        description: 'Write inside the workspace and permitted
+    ///                                      temporary directories; wider retries require approval.'
+    ///   danger-full-access → name: 'danger-full-access',
+    ///                        description: 'Full file access without approval prompts.'
+    /// 所以「让界面原样显示引擎的话」= 一定显示英文，主人不要那个。
     ///
-    /// 以前这里硬映射一套中文：`read-only` → 「只读」、`danger-full-access` →
-    /// 「完全访问」。问题不在好不好看，在于**引擎改了什么这边看不出来** ——
-    /// 主人调了半天「完全访问」，界面永远只显示这四个字，
-    /// 没法判断它到底是引擎的哪一档。主人原话：
-    /// 「后端是啥就写啥你别写死行不行」
+    /// 分两层：
+    ///   ① **认得的三档给中文短名** —— 只是翻译，语义跟着引擎的 `value` 走。
+    ///      引擎删了某一档，这里那条就永远用不上（不会凭空多出一个选项）
+    ///   ② **认不出的档一律原样写 `value`** —— 引擎以后加新档，界面自动跟上，
+    ///      这边不用改代码。宁可显示 `some-new-mode`，也不编一个对不上的中文
     ///
-    /// 引擎 `catalog` 的 `name` 是英文 id、`description` 是一整句。
-    /// 短名优先取 `description` 的第一段（第一个 `：` 之前），
-    /// 拿不到就写 `value` 原文
+    /// 为什么不直接用 `description`：它是英文整句，塞不进胶囊，而且主人要中文
     var shortName: String {
-        guard !value.isEmpty else { return "档位未读到" }
-        // 引擎给了说明就用它最前那一段（「只读：沙箱只读」→「只读」）。
-        // **全角半角冒号都认** —— 引擎的描述可能是英文（"Read-only: sandboxed"），
-        // 只切「：」的话整句切不开，超长被 12 字上限挡掉，落回 name
-        if let desc, !desc.isEmpty {
-            let cut = desc.split(whereSeparator: { $0 == "：" || $0 == ":" })
-            let head = cut.first.map(String.init) ?? desc
-            let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, trimmed.count <= 12 { return trimmed }
+        switch value {
+        // ① 引擎出厂那三档：翻译，不是另编
+        case "read-only": return "只读"
+        case "workspace-write": return "工作区可写"
+        case "danger-full-access": return "完全访问"
+        // `custom` 是引擎的派生值（沙箱/审批的组合对不上任何预设）
+        case "custom": return "自定义"
+        default:
+            // ② 引擎加了新档：原样写 value，同时有中文说明就用说明开头那段
+            if let desc, !desc.isEmpty {
+                let cut = desc.split(whereSeparator: { $0 == "：" || $0 == ":" })
+                let head = (cut.first.map(String.init) ?? desc)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !head.isEmpty, head.count <= 12 { return head }
+            }
+            return value.isEmpty ? "档位未读到" : value
         }
-        // 引擎给了 name 就用 name；它本来就是引擎自己的说法
-        if !name.isEmpty, name != value { return name }
-        // 最后退回 value 原文 —— 宁可写 `danger-full-access`，
-        // 也别编一个跟引擎对不上的中文
-        return value
     }
 
     /// 一档权限的说明。**只用引擎给的 `description`，一个字都不编。**
