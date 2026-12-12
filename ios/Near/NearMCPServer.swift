@@ -245,7 +245,7 @@ final class NearMCPServer {
             done(Self.encode(Self.rpcResult(id: id, result: [
                 "protocolVersion": requested ?? "2025-06-18",
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "near", "version": "1.0.0"]
+                "serverInfo": ["name": "Near", "version": "1.0.0"]
             ])), 200)
 
         case "ping":

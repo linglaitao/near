@@ -86,7 +86,7 @@ enum SettingsData {
         title: "设置",
         // 名字和余额以前写的是「在呢 / ¥6.18」，两个都是编的。
         // 卡上的引擎那一行由 SettingsView 实时覆盖，这里只留兜底
-        overview: OverviewCard(name: "near", balance: "本机引擎 · 不记账",
+        overview: OverviewCard(name: "Near", balance: "本机引擎 · 不记账",
                                engine: "本机 · 未启动", go: "engine"),
         groups: [
             // AI 这一组三行的值全部来自引擎（`liveValue` 那边填），这里只留空串。

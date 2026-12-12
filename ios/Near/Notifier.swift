@@ -45,7 +45,10 @@ final class Notifier {
     func reply(session: String, preview: String) {
         guard !AppVisibility.isForeground else { return }
         let t = preview.replacingOccurrences(of: "\n", with: " ")
-        post(title: session.isEmpty ? "在呢" : session,
+        // 没有会话名时拿**应用名**兜底，所以这里跟着 Info.plist 走，
+        // 不写死名字 —— 改一次应用名，通知标题自动跟上
+        let fallback = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Near"
+        post(title: session.isEmpty ? fallback : session,
              body: String(t.prefix(80)),
              id: "near.reply.\(session)")
     }

@@ -274,6 +274,26 @@ check('权限档自愈只跑一次',
 check('建会话之前先等自愈跑完',
       /await Task \{ @MainActor in\s*\n\s*await EngineSettings\.shared\.prepareDefaultModelForNewSession\(\)/.test(
           readFileSync('ios/Near/EngineChatService.swift', 'utf8')));
+
+console.log('\n— 应用名用英语（主人定的）—');
+const plist = readFileSync('ios/Near/Info.plist', 'utf8');
+// 桌面图标下面那个名字
+check('CFBundleDisplayName 是英语',
+      /<key>CFBundleDisplayName<\/key>\s*\n\s*<string>Near<\/string>/.test(plist));
+// 系统弹的相机 / 相册授权说明里也会露出应用名，跟着写英语
+check('相机 / 相册说明里不带中文应用名',
+      !/<key>NS(Camera|PhotoLibrary)UsageDescription<\/key>\s*\n\s*<string>[^<]*在呢/.test(plist));
+// Siri 意图名会说给用户听
+const intentsSrc = readFileSync('ios/Near/Intents.swift', 'utf8');
+check('Siri 意图名用英语',
+      intentsSrc.includes('"Ask Near"') && !intentsSrc.includes('"问在呢一句"'));
+// 通知标题没会话名时拿应用名兜底，不许写死
+check('通知兜底标题读 Info.plist 不写死',
+      /CFBundleDisplayName"\) as\? String \?\? "Near"/.test(
+          readFileSync('ios/Near/Notifier.swift', 'utf8')));
+// **她的台词不在此列**：「在呢」是她说的话，不是应用名
+check('她的台词「在呢」还在（不是应用名）',
+      storeSrc.includes('"在呢"'));
 check('模型行显示引擎真在用的那个名字',
       /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
 

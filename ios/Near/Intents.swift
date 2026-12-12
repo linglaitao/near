@@ -7,7 +7,7 @@ import AVFoundation
 // 主人原话：「要是能把 siri 替换成自己的 ai 就好了，咱们是不是可以做个快捷方式」
 //
 // **Siri 本身换不掉**，但能让她变成 Siri 的「脑子和嘴」：
-//   说「嘿 Siri，问在呢一句」→ 系统把话交给 near →
+//   说「嘿 Siri，Ask Near」→ 系统把话交给 near →
 //   本机引擎跑完 → 把她的原话交回 Siri 念出来
 //
 // 三条系统通道各管一段：
@@ -24,7 +24,7 @@ import AVFoundation
 /// 为什么要 `ProvidesDialog`：不给的话 Siri 只说「完成」，你还得点开 App 看。
 /// 给了就是她真的在 Siri 界面上回话。
 struct AskNearIntent: AppIntent {
-    static var title: LocalizedStringResource = "问在呢一句"
+    static var title: LocalizedStringResource = "Ask Near"
     static var description = IntentDescription("把一句话发给她，等她回完再交回结果")
 
     @Parameter(title: "内容", requestValueDialog: "想问什么？")
@@ -45,7 +45,7 @@ struct AskNearIntent: AppIntent {
     static var openAppWhenRun: Bool { true }
 
     static var parameterSummary: some ParameterSummary {
-        Summary("问在呢 \(\.$text)")
+        Summary("Ask Near \(\.$text)")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
