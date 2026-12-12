@@ -229,25 +229,37 @@ final class EnginePermission: ObservableObject {
     /// **自愈：引擎记的默认档在 catalog 里不存在时，换成一个真实存在的。**
     ///
     /// `settings.yaml` 里可能留着一个已经被删掉的档位名（引擎升级、插件改配置
-    /// 都会留下这种僵尸值）。它不报错，只是**每次新建会话都回落到引擎默认值** ——
-    /// 主人点了半天「完全访问」，重启回来还是它，因为压根没写进去。
+    /// 都会留下这种僵尸值）。它不报错，只是**每次新建会话都回落到引擎默认值**。
     ///
     /// **不写死任何档位名。** 判据只有一条：`defaultPreset` 在 `presets` 里吗？
     /// 不在就挑 `presets` 第一个（顺序是引擎给的）写回去。
     ///
+    /// **只修一次，之后尊重用户。** 照鱼袋 `permission-default.mjs` 的
+    /// 「once per install + marker」—— 用户手动选什么是他的事，
+    /// 重启后不该被我们改回去
+    ///
+    /// - Parameter force: 忽略标记强制核一遍
     /// - Returns: 修过就返回换成了哪一档，没修返回 nil
     @discardableResult
-    func healDefaultPresetIfUnknown() async -> AgentMode? {
+    func healDefaultPresetIfUnknown(force: Bool = false) async -> AgentMode? {
+        if !force, UserDefaults.standard.bool(forKey: Self.presetHealedKey) { return nil }
         guard !presets.isEmpty else { return nil }
         let cur = defaultPreset
         // 空 = 引擎没配过，它会按沙箱/审批的组合自己推一个，不用管
         guard !cur.isEmpty else { return nil }
-        if presets.contains(where: { $0.value == cur }) { return nil }
+        if presets.contains(where: { $0.value == cur }) {
+            UserDefaults.standard.set(true, forKey: Self.presetHealedKey)
+            return nil
+        }
         // 僵尸值：挑引擎清单里的第一个
         guard let target = presets.first else { return nil }
         if await select(target.value) != nil { return nil }
+        UserDefaults.standard.set(true, forKey: Self.presetHealedKey)
         return target
     }
+
+    /// 「默认权限档已经核过一次」的标记。见 `healDefaultPresetIfUnknown`
+    static let presetHealedKey = "near.engine.presetHealed"
 
     // MARK: 错误文案
 

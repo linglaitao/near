@@ -651,11 +651,17 @@ final class EngineSettings: ObservableObject {
     ///
     /// **不写死任何模型名。** 判据只有一条：`modelCatalog` 里有这一条吗？
     /// 没有就挑清单里第一个（清单顺序是引擎自己给的），把它写回去。
-    /// 引擎以后加/删模型、改 name，这段代码都不用动。
     ///
+    /// **只修一次，之后尊重用户。** 照鱼袋 `permission-default.mjs` 的
+    /// 「once per install + marker」：修完在本地留个标记，以后哪怕又对不上也不自动改。
+    /// 不这样的话，用户故意选一个当前不可用的模型（想等它上线），
+    /// 每次重启都被我们改回去，等于他的选择永远不算数。
+    ///
+    /// - Parameter force: 忽略标记，强制核一遍（主人手动点「修一下」时用）
     /// - Returns: 修过的话返回换成了哪一条，没修返回 nil
     @discardableResult
-    func healDefaultModelIfUnknown() async -> EngineModelEntry? {
+    func healDefaultModelIfUnknown(force: Bool = false) async -> EngineModelEntry? {
+        if !force, UserDefaults.standard.bool(forKey: Self.modelHealedKey) { return nil }
         let catalog = modelCatalog
         guard !catalog.isEmpty else { return nil }        // 引擎没给清单，什么都别动
 
@@ -668,8 +674,11 @@ final class EngineSettings: ObservableObject {
         // 这条漏了的话，引擎每次起来都被塞一个我们自己挑的模型进去
         guard !curModel.isEmpty || !curProv.isEmpty else { return nil }
 
-        // 已配对：这两项在清单里存在同一行 → 没问题
-        if catalog.contains(where: { $0.id == curModel && $0.provider == curProv }) { return nil }
+        // 已配对：这两项在清单里存在同一行 → 没问题，记一笔别再核了
+        if catalog.contains(where: { $0.id == curModel && $0.provider == curProv }) {
+            UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
+            return nil
+        }
 
         // 只对上模型名（provider 不对）也算坏：引擎会拿旧 provider 配它
         // 优先挑「模型名对得上」的那一条，把 provider 纠正过来；
@@ -679,7 +688,41 @@ final class EngineSettings: ObservableObject {
             ?? catalog[0]
 
         if await selectModel(target) != nil { return nil }
+        UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
         return target
+    }
+
+    /// 「默认模型已经核过一次」的标记。见 `healDefaultModelIfUnknown`
+    static let modelHealedKey = "near.engine.modelHealed"
+
+    /// 正在跑的那一次核（防重入）。`session/create` 可能被并发调用，
+    /// 两个同时进来不该各自写一遍 settings —— 那会撞 revision 冲突
+    private var healInFlight: Task<Void, Never>?
+
+    /// **建会话之前调一次：确保默认模型是引擎认得的。**
+    ///
+    /// 为什么单独抽一个出来：`healDefaultModelIfUnknown` 只做判定的那一刻，
+    /// 而这里要保证「不管谁先来，都等它跑完」。
+    ///
+    /// 三件事：
+    ///   1. 清单还没读 → 先读一次（不然没法判）
+    ///   2. 已经核过（有标记）→ 立刻返回，几乎不花时间
+    ///   3. 正在核 → 等同一个 Task，不重开一份
+    @MainActor
+    func prepareDefaultModelForNewSession() async {
+        if UserDefaults.standard.bool(forKey: Self.modelHealedKey) { return }
+        if let running = healInFlight {
+            await running.value
+            return
+        }
+        let task = Task { @MainActor in
+            // 清单是判定依据，没读到就先读
+            if self.modelCatalog.isEmpty { await self.refresh() }
+            _ = await self.healDefaultModelIfUnknown()
+        }
+        healInFlight = task
+        await task.value
+        healInFlight = nil
     }
 
     /// 思考深度（`reasoningEffort`）。空串就是不让引擎挑

@@ -259,6 +259,21 @@ check('加号面板能调思考程度（reasoningEffort）',
       /await store\.setReasoningEffort\(opt\)/.test(chat));
 check('思考程度落到引擎的 reasoningEffort',
       /func setReasoningEffort\(_ value: String\) async -> String\?/.test(settingsSrc));
+
+console.log('\n— 默认值自愈（照鱼袋：只种一次，之后尊重用户）—');
+// 鱼袋 permission-default.mjs 的注释原话：
+//   "once per install… unless it already has one: then the user chose, and it stays"
+// 每次启动都自愈 = 用户故意选的值每次都被改回去，等于他的选择永远不算数
+check('模型自愈只跑一次（有标记就返回）',
+      /if !force, UserDefaults\.standard\.bool\(forKey: Self\.modelHealedKey\) \{ return nil \}/.test(settingsSrc));
+check('权限档自愈只跑一次',
+      /if !force, UserDefaults\.standard\.bool\(forKey: Self\.presetHealedKey\) \{ return nil \}/.test(
+          readFileSync('ios/Near/EnginePermission.swift', 'utf8')));
+// 关键时机：报错发生在 session/create 用 agent-default-model 那一刻，
+// 只在「引擎起来后」自愈来不及 —— 主人手快，消息先到
+check('建会话之前先等自愈跑完',
+      /await Task \{ @MainActor in\s*\n\s*await EngineSettings\.shared\.prepareDefaultModelForNewSession\(\)/.test(
+          readFileSync('ios/Near/EngineChatService.swift', 'utf8')));
 check('模型行显示引擎真在用的那个名字',
       /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
 

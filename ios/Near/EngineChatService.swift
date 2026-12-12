@@ -1024,6 +1024,22 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         var req: [String: Any] = ["cwd": workspace]
         let wantedPreset = PresetChoice.shared.value
         if !wantedPreset.isEmpty { req["agentPreset"] = wantedPreset }
+
+        // **建会话之前先确保「默认模型」是引擎认得的那一个。**
+        //
+        // 这一步是修 `UNKNOWN_MODEL` 的关键时机：报错发生在
+        // `session/create` 用 `agent-default-model` 那一刻。
+        // 只在引擎启动后做自愈不够 —— 主人手快，启动完立刻发消息，
+        // 自愈那几条 await 还没跑完，这边已经把会话建炸了。
+        //
+        // 用 `Task { @MainActor in … }.value` 而不是直接 await：
+        // `EngineSettings` 整个类是 `@MainActor` 隔离的，连 `shared` 这个
+        // 静态属性都算隔离访问。从这条非隔离的 async 函数里直接碰它会报
+        // 「main actor-isolated static property 'shared' can not be referenced」
+        await Task { @MainActor in
+            await EngineSettings.shared.prepareDefaultModelForNewSession()
+        }.value
+
         let value = try await rpc("session/create",
                                   args: ["request": req],
                                   base: t.base)
