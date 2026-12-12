@@ -13,6 +13,7 @@ import { readdirSync } from 'node:fs';
 
 const CHECKS = [
   ['Swift 括号平衡', 'tools/swift-balance.mjs', 'ios/Near/AppStore.swift'],
+  ['顶层结构配平', 'tools/swift-indent-brace.mjs', null],
   ['两句话挤一行', 'tools/swift-oneline.mjs', null],
   ['CGRect/CGSize 混用', 'tools/swift-types.mjs', null],
   ['调了但没定义', 'tools/swift-undef.mjs', null],
@@ -27,9 +28,9 @@ for (const [name, script, extra] of CHECKS) {
   console.log('\n===== ' + name + ' =====');
   const args = [script];
   if (extra) args.push(extra);
-  // 括号平衡那个要逐个文件跑，这里单独处理
+  // 括号平衡和顶层配平都要逐个文件跑，这里单独处理
   let r;
-  if (script === 'tools/swift-balance.mjs') {
+  if (script === 'tools/swift-balance.mjs' || script === 'tools/swift-indent-brace.mjs') {
     const files = readdirSync('ios/Near')
       .filter((f) => f.endsWith('.swift'))
       .map((f) => 'ios/Near/' + f);

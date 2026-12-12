@@ -1714,7 +1714,6 @@ struct ChatView: View {
                     } else {
                         openToolGroups.insert(g.id)
                     }
-                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -3152,6 +3151,7 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.move(edge: .bottom))
     }
+}
 
 // MARK: - 引擎提问卡
 
