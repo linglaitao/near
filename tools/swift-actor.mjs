@@ -188,4 +188,60 @@ if (!inClassProblems.length) {
   }
 }
 
-process.exit(problems.length || inClassProblems.length ? 1 : 0);
+// ---------- ③ 非隔离函数接受 @MainActor 类型的参数 ----------
+//
+// 真实栽过的（2803053 之后的第三次打包）：
+//   @MainActor private static func mode(for value: String, in perm: EnginePermission)
+// 上一版**没标 @MainActor**，函数体里读 `perm.presets`，编挂：
+//   main actor-isolated property 'presets' can not be referenced from a nonisolated context
+//
+// 上面两段都扫不到 —— 它是**参数**，不是 `Type.shared.x`，也不是调本类方法。
+// `static` 更不会自动继承外层类的隔离，标了外层类也没用。
+//
+// 规则：非 @MainActor 的 func，参数里出现任何 @MainActor 类型 → 可疑。
+// 误报豁免：行尾写 `// actor-ok`（真只做 await 调用、不碰属性的那种）
+const paramProblems = [];
+
+for (const f of files) {
+  const src = readFileSync(join(DIR, f), 'utf8');
+  const lines = src.split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = line.match(/^\s*(?:(?:private|public|internal|fileprivate)\s+)?(?:static\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\s*[(<]/);
+    if (!m) continue;
+    if (/actor-ok/.test(line)) continue;
+    // 这个 func 自己是不是 @MainActor（标注在前一行或同行）
+    const prev = (lines[i - 1] || '').trim();
+    const isMain = /^@MainActor/.test(prev) || /@MainActor/.test(line);
+    if (isMain) continue;
+
+    // 把签名拼起来（参数可能跨行）
+    let sig = line;
+    let k = i;
+    while (!/\)/.test(sig) && k < Math.min(i + 8, lines.length - 1)) {
+      k++;
+      sig += ' ' + lines[k].trim();
+    }
+    const args = (sig.match(/\(([\s\S]*)\)/) || ['', ''])[1];
+    for (const type of isolatedTypes) {
+      // 参数类型：`name: Type` 或 `_: Type`，允许 Type? / [Type]
+      const re = new RegExp('[:\\[,]\\s*(?:\\[)?' + type + '\\b');
+      if (re.test(args)) {
+        paramProblems.push({ file: f, line: i + 1, name: m[1], type, text: line.trim().slice(0, 110) });
+      }
+    }
+  }
+}
+
+if (!paramProblems.length) {
+  console.log('✓ 没扫到「非隔离函数收 @MainActor 类型参数」');
+} else {
+  console.log('\n可疑 ' + paramProblems.length + ' 处（给它补 @MainActor；确实只 await 就加 // actor-ok）：');
+  for (const p of paramProblems) {
+    console.log('  ' + p.file + ':' + p.line + '  ' + p.name + '(…: ' + p.type + ')');
+    console.log('      ' + p.text);
+  }
+}
+
+process.exit(problems.length || inClassProblems.length || paramProblems.length ? 1 : 0);

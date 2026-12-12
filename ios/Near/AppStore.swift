@@ -843,6 +843,10 @@ final class AppStore: ObservableObject {
     }
 
     /// 一个 value → 界面用的 `AgentMode`（名字查引擎 catalog，查不到就用原文）
+    ///
+    /// **必须标 `@MainActor`**：它读 `EnginePermission.presets`，那个属性是
+    /// 主 actor 隔离的。`static` 不会自动继承外层类的隔离
+    @MainActor
     private static func mode(for value: String, in perm: EnginePermission) -> AgentMode {
         let name = perm.presets.first(where: { $0.value == value })?.name ?? value
         return AgentMode.describe(value, name: name)
