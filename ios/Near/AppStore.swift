@@ -827,10 +827,26 @@ final class AppStore: ObservableObject {
             // 那个值要么是空、要么还残留着**上一条**会话的档位。主人选完默认档
             // 回到这页，界面读的却是旧会话的「完全访问」—— 提了四遍就是这个。
             //
-            // 这页该显示的是「将来新会话会用哪一档」= 引擎的 `defaultPreset`
-            target = perm.defaultPreset.isEmpty
-                ? perm.mode
-                : Self.mode(for: perm.defaultPreset, in: perm)
+            // 要的是「将来新会话会用哪一档」：
+            //   ① 引擎 `catalog.defaultPreset`（它自己算出来的，最权威）
+            //   ② 引擎默认值 `settings.describe` 里 `permission.defaultPreset`
+            //   ③ 都没有 —— **不许退回 `perm.mode`**。
+            //      `perm.mode` 是 `currentValue` 优先的，退回去等于又读旧会话，
+            //      这正是前几版兜不回来的那个洞。宁可显示「档位未读到」
+            let raw = perm.defaultPreset.isEmpty
+                ? EngineSettings.shared.string("permission", "defaultPreset")
+                : perm.defaultPreset
+            guard let value = raw, !value.isEmpty else {
+                // 真读不到：老实说，别拿旧会话的值冒充
+                let unknown = AgentMode.engineUnknown
+                if currentMode.value != unknown.value {
+                    applyingPermissionFromEngine = true
+                    currentMode = unknown
+                    applyingPermissionFromEngine = false
+                }
+                return
+            }
+            target = Self.mode(for: value, in: perm)
         } else {
             target = perm.mode
         }

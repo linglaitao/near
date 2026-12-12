@@ -609,10 +609,12 @@ struct ChatView: View {
 
             if isFace {
                 // 贴住圆的下沿，压进去一点，像挂在玻璃边上。
-                // 状态文案**不在这儿**了 —— 「正在想 / 正在写」统一收到底部
-                // 那一条小字（statusDock），名牌只留名字，别一处状态两处显示
+                //
+                // 上：会话名；下：她正在干什么（思考中 / 工作中）。
+                // **平时不显示下面那行** —— 没在跑的时候这块只该是个名字，
+                // 多一行「空闲」纯属占地方
                 NamePill(title: store.sessionName,
-                         status: "",
+                         status: faceStatus,
                          working: store.busy)
                     .padding(.top, faceSide - 12)
                     .transition(.opacity)
@@ -647,6 +649,26 @@ struct ChatView: View {
         .opacity(isCharacterCovered ? 0 : 1)
         .allowsHitTesting(kbHeight == 0)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: isCharacterCovered)
+    }
+
+    /// 圆脸那行小字：她**正在干什么**。
+    ///
+    /// 只有真的在跑才有字，平时返回空串 —— 主人要的是「平时不显示下面那一行」。
+    ///
+    /// 两档，照他说的：
+    ///   · 在想（`characterPhase == "thinking"`，或还没有工具在跑）→ 「思考中」
+    ///   · 有工具在跑（`characterPhase == "tool"`）→ 「工作中」
+    ///
+    /// **秒数也挪到这儿了。** 以前它在底部 `statusDock` 那行「正在跑，用时 12 秒」，
+    /// 而底部那一行跟输入条挤在一起、跑起来还一直跳 —— 主人说的
+    /// 「正在跑跳秒」就是这个。现在只在这儿显示一次，底部那行不再写正在跑
+    private var faceStatus: String {
+        guard store.busy else { return "" }
+        let head = store.characterPhase == "tool" ? "工作中" : "思考中"
+        // 用时只在引擎真给了时间戳时才写（`elapsedKnown`）；不给就不写，
+        // 免得摆个不动的死数字看着像卡死
+        guard store.elapsedKnown, store.elapsed > 0 else { return head }
+        return head + " · " + Self.durationText(store.elapsed)
     }
 
     /// 键盘是不是真压到她身上了。
@@ -1560,21 +1582,25 @@ struct ChatView: View {
         openTurns.insert(t.id)
     }
 
-    /// 那一行写什么。照鱼袋 `summaryLine`：
-    ///   跑着 —— 「正在跑 · <当前那个工具>」；没有工具就说「深度求索中」
-    ///   完了 —— 「已调用工具并执行了命令 · 已完成，用时 41 秒」
+    /// 那一行写什么。照鱼袋 `summaryLine`，说法跟圆脸下面那行对齐：
+    ///   跑着 —— 「思考中 · <最后一句思考摘要>」或「工作中 · <那个工具>」
+    ///   完了 —— 「已调用工具并执行了 8 步 · 已完成，用时 41 秒」
+    ///
+    /// **跑着时不写秒数**：秒数在圆脸下面那行跳（`faceStatus`），
+    /// 两处一起跳就是两处都在吵
     private static func turnSummary(_ t: WorkTurn) -> String {
         let calls = t.steps.filter { if case .tool = $0 { return true }; return false }.count
         if t.running {
-            // 正在跑：有工具就说工具，没有就是在想
+            // 有工具在跑 → 工作中，把那个工具说出来
             if let last = t.steps.last, case .tool(let line) = last, line.style == .running {
-                return "正在跑 · " + Self.oneLine(line.text, limit: 30)
+                return "工作中 · " + Self.oneLine(line.text, limit: 30)
             }
+            // 没有工具 → 在思考，把最后一句思考摘要摆出来
             if let last = t.steps.last, case .thought(_, let text) = last {
                 let s = Self.cleanThinkingSummary(Self.lastThinkingLine(text))
-                if !s.isEmpty { return Self.oneLine(s, limit: 40) }
+                if !s.isEmpty { return "思考中 · " + Self.oneLine(s, limit: 40) }
             }
-            return "深度求索中"
+            return "思考中"
         }
         // 跑完了
         let head: String
@@ -2264,28 +2290,23 @@ struct ChatView: View {
         return "\(total / 3600) 小时 \(total / 60 % 60) 分 \(total % 60) 秒"
     }
 
-    /// 状态文案。读的是 `stateKey` / `busy` / `elapsed` / `elapsedKnown` 四个**只读**字段 ——
-    /// 具体状态怎么推出来的归引擎事件那条线管，这边只管摆在哪、长什么样。
+    /// 状态文案。**不再写「正在跑 / 用时」** ——
     ///
-    /// `elapsedKnown == false` 时**不许**显示用时：引擎不给时间戳的时候
-    /// 那个数字就是个不动的死值，看着跟卡住了没区别
+    /// 那两样搬到圆脸下面那行小字了（`faceStatus`）。这里原来写
+    /// 「正在跑，用时 12 秒」并每帧跳一下，正好压在输入条上方，既挤又吵
+    /// （主人说的「正在跑跳秒」）。底部这条现在只留「真的需要提醒」的：
+    /// 等你回答。正常跑着的时候它返回 nil，整条收掉
     private static func statusLine(_ key: String,
                                    busy: Bool,
                                    elapsed: Int,
                                    elapsedKnown: Bool) -> String? {
         guard busy else { return nil }
-        let secs = (elapsedKnown && elapsed > 0) ? "，用时 \(durationText(elapsed))" : ""
         switch key {
-        // 引擎事件推出来的四个（现在是这套）
-        case "running": return "正在跑\(secs)"
-        case "waiting": return "等你回一句\(secs)"
-        case "idle", "fail": return nil
-        // 老取值留着，别的分支还在用
-        case "thinking": return "正在想\(secs)"
-        case "writing": return "正在写\(secs)"
-        case "incoming": return "在想怎么接\(secs)"
-        case "success": return nil
-        default: return "正在跑\(secs)"
+        case "waiting": return "等你回一句"
+        // 这些都在跑：交给圆脸下面那行，底部不再重复
+        case "running", "thinking", "writing", "incoming", "success", "idle", "fail":
+            return nil
+        default: return nil
         }
     }
 
