@@ -74,6 +74,10 @@ struct ChatView: View {
     /// 哪些「轮」被点开过。轮内所有步骤共享一个展开状态 ——
     /// 不记的话每来一片正文整块都会重折回去
     @State private var openTurns: Set<UUID> = []
+    /// 主人**手动点过**的轮，记下他想要的开/关。
+    /// 自动行为（跑着摊开、跑完折起）只在没被主人碰过时才动手 ——
+    /// 否则手动一收、下一帧引擎又推一行进来就又被撑开，主人点了也白点
+    @State private var userToggled: [UUID: Bool] = [:]
     /// 点开某一条工具：弹一张独立面板看全文。
     ///
     /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
@@ -1458,21 +1462,27 @@ struct ChatView: View {
     /// 答案单独画在下面，永远看得见 —— 折起来的只有过程。
     ///
     /// 跟鱼袋的差别只有一处：它能按「收起时机」设置自动折/自动开，
-    /// 这边先固定「跑着开、跑完折」，主人点过就听他的（`openTurns`）
+    /// 这边固定「一开跑就自动摊开，跑完主人点过就听他的（`openTurns`）」
     @ViewBuilder
     private func turnView(_ t: WorkTurn) -> some View {
-        let open = openTurns.contains(t.id) || t.running
+        // 展开状态**只认 openTurns**。以前写成 `openTurns.contains(t.id) || t.running`，
+        // 跑着的轮永远折不上、点箭头也白点（审计第 4 条）。
+        // 跑着自动摊开、跑完自动折回，都由 `autoOpenIfRunning` 负责；
+        // 主人手动点过的轮记在 `userToggled` 里，自动行为不再插手
+        let open = openTurns.contains(t.id)
 
         VStack(alignment: .leading, spacing: 6) {
             // 那一行
             Button {
                 Haptics.tap()
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    if openTurns.contains(t.id) {
-                        openTurns.remove(t.id)
-                    } else {
+                    let nowOpen = !openTurns.contains(t.id)
+                    if nowOpen {
                         openTurns.insert(t.id)
+                    } else {
+                        openTurns.remove(t.id)
                     }
+                    userToggled[t.id] = nowOpen
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -1514,6 +1524,26 @@ struct ChatView: View {
                 bubble(answer)
             }
         }
+        .onAppear { autoOpenIfRunning(t) }
+        .onChange(of: t.running) { running in
+            if running {
+                autoOpenIfRunning(t)
+            } else {
+                // 跑完自动折回，主人手动展开过的不动
+                if userToggled[t.id] == nil {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        openTurns.remove(t.id)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 开跑那一刻自动摊开一次。主人手动点过这一轮就听他的
+    private func autoOpenIfRunning(_ t: WorkTurn) {
+        guard t.running else { return }
+        guard userToggled[t.id] == nil, !openTurns.contains(t.id) else { return }
+        openTurns.insert(t.id)
     }
 
     /// 那一行写什么。照鱼袋 `summaryLine`：
@@ -1537,8 +1567,11 @@ struct ChatView: View {
         if calls > 0 { head = "已调用工具并执行了 \(calls) 步" }
         else if !t.steps.isEmpty { head = "想过 \(t.steps.count) 段" }
         else { return "已完成" }
-        let tail = t.seconds >= 1 ? "已完成，用时 \(durationText(t.seconds))" : "已完成"
-        return head + " · " + tail
+        // 历史轮拿不到自己的耗时（seconds == nil），只写「已完成」，别拿本轮的秒表冒充
+        if let secs = t.seconds, secs >= 1 {
+            return head + " · 已完成，用时 " + Self.durationText(secs)
+        }
+        return head + " · 已完成"
     }
 
     private static func oneLine(_ s: String, limit: Int) -> String {
@@ -1554,9 +1587,30 @@ struct ChatView: View {
         switch step {
         case .thought(_, let text):
             thoughtStep(text)
+        case .text(_, let body):
+            transitionStep(body)
         case .tool(let line):
             toolDetailRow(line)
         }
+    }
+
+    /// 一轮中间的过渡正文（调完工具又说的那句话）。不是最终答案，
+    /// 所以收在过程里当一行灰字，不抢答案的位置
+    private func transitionStep(_ body: String) -> some View {
+        let summary = Self.cleanThinkingSummary(Self.firstThinkingLine(body))
+        return HStack(spacing: 8) {
+            Image(systemName: "text.alignleft")
+                .font(.system(size: 10))
+                .foregroundStyle(Palette.dimFaint)
+                .frame(width: 20)
+            Text(summary.isEmpty ? "说了几句" : summary)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimSoft)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 24)
     }
 
     /// 摊开的一步思考：一行摘要，点开弹 sheet 看全文
@@ -3098,7 +3152,6 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.move(edge: .bottom))
     }
-}
 
 // MARK: - 引擎提问卡
 

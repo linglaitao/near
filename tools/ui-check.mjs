@@ -180,7 +180,8 @@ check('rows 按用户消息切轮', chat.includes('hasMe') && chat.includes('.tu
 check('turnView 有一行摘要 + 右箭头',
       /func turnView[\s\S]{0,2200}chevron\.right[\s\S]{0,200}rotationEffect\(\.degrees\(open \? 90 : 0\)\)/.test(chat));
 check('跑着显示当前工具或深度求索中', chat.includes('"深度求索中"') && chat.includes('"正在跑 · "'));
-check('跑完写「已完成，用时」', chat.includes('"已完成，用时 \\(durationText(t.seconds))"'));
+check('跑完写「已完成，用时」（耗时可能为 nil，只写已完成）',
+      chat.includes('已完成，用时 ') && /if let secs = t\.seconds, secs >= 1/.test(chat));
 check('答案永远不折（在 turnView 里单独画）',
       /func turnView[\s\S]{0,3200}if let answer = t\.answer \{\s*\n\s*bubble\(answer\)/.test(chat));
 check('点开能摊出思考+工具（workStepView）', chat.includes('private func workStepView('));
