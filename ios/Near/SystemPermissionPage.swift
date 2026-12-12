@@ -1,0 +1,307 @@
+import SwiftUI
+import UIKit
+import EventKit
+import Photos
+import CoreLocation
+import AVFoundation
+import MediaPlayer
+
+// MARK: - 系统权限页
+//
+// 这一页解决的问题：那 16 条系统能力**第一次被调用时才弹授权框**，而且弹在
+// 引擎正等着的时候 —— 主人根本不知道发生了什么。更糟的是他要是那次点了
+// 「不允许」，以后这条能力就一直失败，还得自己去系统设置里一层层翻
+// （隐私与安全性 → 日历 / 照片 / 定位…）。
+//
+// 所以这一页做两件事：
+//   1. **提前把每一项的状态摆出来**，没问过的能当场申请
+//   2. **已拒绝的给一个直达入口** —— `UIApplication.openSettingsURLString`
+//      跳的是这个 App 自己的那一页，不用他一层层翻
+//
+// 一条必须守住的规矩：**只报系统给的答案，不猜。** 拒了就是拒了，
+// 没问过就是没问过，不写「应该可以」。
+
+struct SystemPermissionPage: View {
+
+    var toast: (String) -> Void
+
+    /// 系统权限状态没有观察机制，改一次逼 SwiftUI 重读整页
+    @State private var nonce = 0
+    @State private var asking: String?
+    /// 通知的授权是异步查的，只能自己存一份；`nil` = 还没查出来
+    @State private var notifyAllowed: Bool?
+    @State private var notifyChecked = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Color.clear.frame(height: 8)
+
+            group("日历与提醒", items: [
+                Item(key: "calendar", title: "日历",
+                     detail: "calendar_today / calendar_search / calendar_add 要用",
+                     state: calendarState),
+                Item(key: "reminder", title: "提醒事项",
+                     detail: "reminder_list / reminder_add 要用",
+                     state: reminderState)
+            ])
+
+            group("照片与媒体", items: [
+                Item(key: "photo", title: "照片",
+                     detail: "photo_latest 要读最近那张",
+                     state: photoState),
+                Item(key: "music", title: "媒体与 Apple Music",
+                     detail: "music_search / music_play / music_control 要用",
+                     state: musicState)
+            ])
+
+            group("定位", items: [
+                Item(key: "location", title: "使用期间定位",
+                     detail: "location_current 要用",
+                     state: locationState)
+            ])
+
+            group("通知与语音", items: [
+                Item(key: "notify", title: "通知",
+                     detail: "她说完了、这轮没弄成的时候推一条",
+                     state: notifyState),
+                Item(key: "speak", title: "朗读",
+                     detail: "speak 走系统语音，不用授权，列在这儿是为了对照",
+                     state: .free)
+            ])
+
+            Text("没给的那几项，对应的工具会如实回「没权限」——不会假装做成了。")
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dimFaint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22)
+                .padding(.top, 2)
+        }
+        .task {
+            // 进页面就把通知那一项查出来（其余的都能同步读）
+            await readNotificationStatus()
+        }
+    }
+
+    // MARK: 一项
+
+    /// 一行需要的东西。做成 struct 是为了能放进 `[Item]` 循环 ——
+    /// 用 `AnyView` 省力，但会让 SwiftUI 每次 diff 丢掉类型信息，这页不值得省
+    private struct Item: Identifiable {
+        let key: String
+        let title: String
+        let detail: String
+        let state: RowState
+        var id: String { key }
+    }
+
+    private enum RowState {
+        case free       // 不需要授权
+        case unknown    // 还没问过
+        case ok         // 给了
+        case limited    // 只给了一部分（相册选了几张）
+        case writeOnly  // 只能写不能读（日历那一档）
+        case denied     // 拒了
+    }
+
+    private func group(_ title: String, items: [Item]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(.caption))
+                .tracking(0.6)
+                .foregroundStyle(Palette.dim)
+                .padding(.horizontal, 6)
+
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
+                    row(it)
+                    if i < items.count - 1 {
+                        Divider()
+                            .overlay(Palette.hairline.opacity(0.14))
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .contentCard(radius: 20)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func row(_ it: Item) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(it.title)
+                    .font(.system(.subheadline))
+                    .foregroundStyle(Palette.ink)
+                Text(it.detail)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimFaint)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            trailing(it)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    @ViewBuilder
+    private func trailing(_ it: Item) -> some View {
+        switch it.state {
+        case .free:
+            Text("不需授权")
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dimFaint)
+
+        case .ok:
+            Text("已允许")
+                .font(.system(.caption, weight: .medium))
+                .foregroundStyle(Palette.okText)
+
+        case .limited, .writeOnly:
+            // 相册那一档：只挑了几张给 near 看。日历那一档：能加不能读。
+            // 说成"已允许"会让他以为 near 能翻，说成"被拒"又让他白跑趟设置
+            Button {
+                openSystemSettings()
+            } label: {
+                Text(it.state == .writeOnly ? "只能加不能读" : "仅部分照片")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.warn)
+            }
+            .buttonStyle(.plain)
+            .disabled(asking != nil)
+
+        case .unknown:
+            Button {
+                ask(it.key)
+            } label: {
+                HStack(spacing: 5) {
+                    if asking == it.key {
+                        ProgressView().scaleEffect(0.5).frame(width: 12, height: 12)
+                    }
+                    Text(asking == it.key ? "等系统" : "去申请")
+                        .font(.system(.caption, weight: .semibold))
+                }
+                .foregroundStyle(Palette.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.white.opacity(0.9)))
+                .overlay(Capsule().strokeBorder(Palette.hairline.opacity(0.3), lineWidth: 1))
+            }
+            .buttonStyle(RowPressStyle())
+            // 一次只问一项：连点会同时弹两个框，系统只处理第一个，第二个静默消失
+            .disabled(asking != nil)
+
+        case .denied:
+            Button {
+                openSystemSettings()
+            } label: {
+                Text("去设置开")
+                    .font(.system(.caption, weight: .semibold))
+                    .foregroundStyle(Palette.failDeep)
+            }
+            .buttonStyle(.plain)
+            .disabled(asking != nil)
+        }
+    }
+
+    // MARK: 系统状态
+
+    private var calendarState: RowState {
+        // 用 `==` 比而不是 switch 列 case：`.fullAccess` / `.writeOnly` 带
+        // iOS 17 可用性标注，列进 switch 会让 iOS 16.0 部署目标编不过
+        let s = EKEventStore.authorizationStatus(for: .event)
+        if s == .authorized { return .ok }
+        if s == .denied || s == .restricted { return .denied }
+        if s == .notDetermined { return .unknown }
+        if #available(iOS 17.0, *), s == .fullAccess { return .ok }
+        // 只剩 writeOnly：能加不能读。报"已允许"会让模型去读日历然后失败
+        return .writeOnly
+    }
+
+    private var reminderState: RowState {
+        let s = EKEventStore.authorizationStatus(for: .reminder)
+        if s == .authorized { return .ok }
+        if s == .denied || s == .restricted { return .denied }
+        if s == .notDetermined { return .unknown }
+        if #available(iOS 17.0, *), s == .fullAccess { return .ok }
+        return .denied
+    }
+
+    private var photoState: RowState {
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized: return .ok
+        case .limited: return .limited
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .unknown
+        @unknown default: return .denied
+        }
+    }
+
+    private var musicState: RowState {
+        switch MPMediaLibrary.authorizationStatus() {
+        case .authorized: return .ok
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .unknown
+        @unknown default: return .denied
+        }
+    }
+
+    private var locationState: RowState {
+        // 走单例读，别新建 manager：`CLLocationManager` 一建就绑当前线程的
+        // runloop，这页只是看一眼状态，不该顺手把探针的线程绑错
+        let s = NearLocationProbe.shared.authStatus
+        if s == .authorizedWhenInUse || s == .authorizedAlways { return .ok }
+        if s == .denied || s == .restricted { return .denied }
+        if s == .notDetermined { return .unknown }
+        return .denied
+    }
+
+    private var notifyState: RowState {
+        guard notifyChecked else { return .unknown }
+        guard let ok = notifyAllowed else { return .denied }
+        return ok ? .ok : .denied
+    }
+
+    // MARK: 申请
+
+    private func ask(_ key: String) {
+        asking = key
+        Task { @MainActor in
+            switch key {
+            case "calendar":  _ = await NearEventStore.ensureEventAccess()
+            case "reminder":  _ = await NearEventStore.ensureReminderAccess()
+            case "photo":     _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            case "music":     _ = await NearMusicLibrary.ensureAccess()
+            case "location":
+                // 弹一次框就够了。读不读得到坐标是 location_current 的事，
+                // 这页只负责把授权这一步提前做掉
+                _ = try? await NearLocationProbe.shared.current()
+            case "notify":    await Notifier.shared.requestAuthorizationNow()
+            default:          break
+            }
+            asking = nil
+            await readNotificationStatus()
+            // 系统状态不是可观察的，不给个 re-render 的理由界面就不会变
+            nonce += 1
+            toast("问过系统了，结果看右边")
+        }
+    }
+
+    private func readNotificationStatus() async {
+        let ok = await Notifier.shared.checkAuthorization()
+        notifyAllowed = ok
+        notifyChecked = true
+    }
+
+    private func openSystemSettings() {
+        // **这是 App 自己的那一页**，不是设置首页。少让他翻四层
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+        toast("跳到系统设置了，回来点一下就知道有没有生效")
+    }
+}

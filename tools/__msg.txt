@@ -1,0 +1,25 @@
+feat(ios): 系统权限页 + AI 工具清单页（解决「模型说没音频通道」这类困惑）
+
+模型在会话里说「本机没有音频输出通道，ffmpeg/afplay 都没有」—— 它不是拒绝，
+是**真的没看到那些工具**。原因可能是三条，现在页面上能当场分开：
+① 能力表里本来没有 ② MCP 没登记进引擎 ③ 登记了但引擎那头没连上。
+
+设置 → 能力 → 系统权限（SystemPermissionPage）
+- 逐项列日历 / 提醒 / 照片 / 媒体与 Apple Music / 定位 / 通知 / 朗读的状态
+- 没问过的「去申请」，当场弹系统框
+- 拒了的「去设置开」走 UIApplication.openSettingsURLString，直达 App 那一页
+- 三档之外的两种部分授权分开说：相册 .limited =「仅部分照片」，
+  日历 .writeOnly =「只能加不能读」。都报「已允许」会让模型去读然后失败
+
+设置 → 能力 → AI 能用什么（ToolListPage）
+- 进页面自动连一次自己的 /mcp，真跑 initialize + tools/list
+- 把引擎那边**真正会看到**的名字拉回来跟本地表逐条对，缺的标红列出来
+- 每条可展开看说明和必填参数，方便主人对着工具名直接下指令
+
+配套：
+- NearMCPRegister.listToolNames(port:) —— 真去取 tools/list，不是读本地表
+- Notifier.requestAuthorizationNow() / checkAuthorization() —— 设置页要等结果
+- NearLocationProbe.authStatus —— 设置页读状态，不新建 manager 免得绑错 runloop
+
+自检加 ⑨ 号三项：首页每一行都指向存在的页面（悬空会静默退回首页）、
+自绘页面在 pages 里有标题、在 SettingsView 里有分支。配反向测试 probe2 验证过。

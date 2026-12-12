@@ -180,6 +180,18 @@ struct SettingsView: View {
                     EngineSettingsPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "system" {
+                // 系统权限：实时读授权状态，静态行装不下
+                ScrollView(.vertical, showsIndicators: false) {
+                    SystemPermissionPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
+            } else if current == "tools" {
+                // 工具清单：直接读能力表，跟引擎看到的是同一份
+                ScrollView(.vertical, showsIndicators: false) {
+                    ToolListPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))

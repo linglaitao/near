@@ -181,5 +181,27 @@ for (const body of mainBlocks) {
 }
 check('主线程上没跑同步重活', heavy.length === 0, heavy.join(', '));
 
+// ---------- ⑨ 设置页的路由键都得有页面 ----------
+// `SettingsData.pages` 里的键、`SettingsData.page(_:)` 能查到的、
+// 以及 `SettingsView.content` 里 `current == "xxx"` 判断的三个集合必须对得上。
+// 漏一个的现象是：设置首页那一行点进去，显示的还是首页 —— 而且不报错
+const sd = readFileSync('ios/Near/SettingsData.swift', 'utf8');
+const sv = readFileSync('ios/Near/SettingsView.swift', 'utf8');
+const declaredKeys = [...sd.matchAll(/^\s{8}"([A-Za-z0-9_]+)":\s*[a-zA-Z]/gm)].map((m) => m[1]);
+const homeGoes = [...sd.matchAll(/\.sub\(go:\s*"([A-Za-z0-9_]+)"\)/g)].map((m) => m[1]);
+const routedKeys = new Set(declaredKeys);
+const dangling = [...new Set(homeGoes)].filter((k) => !routedKeys.has(k));
+check('设置首页的每一行都指向存在的页面', dangling.length === 0,
+      '悬空：' + dangling.join(', ') + '（点进去会退回首页）');
+
+// 整页自绘的那几个，`pages` 里得有同名 key（给标题用），SettingsView 里得有分支
+const customPages = ['character', 'engine', 'model', 'engineconfig', 'system', 'tools'];
+const noKey = customPages.filter((k) => !routedKeys.has(k));
+check('自绘页面在 pages 里都有标题条目', noKey.length === 0, '缺：' + noKey.join(', '));
+const noBranch = customPages.filter((k) => k !== 'character' || true)
+  .filter((k) => !sv.includes('current == "' + k + '"'));
+check('自绘页面在 SettingsView 里都有分支', noBranch.length === 0,
+      '缺分支：' + noBranch.join(', ') + '（点进去会掉回静态渲染）');
+
 console.log('\n' + (ok ? '全部通过' : '有失败项'));
 process.exit(ok ? 0 : 1);

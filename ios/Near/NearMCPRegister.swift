@@ -59,6 +59,34 @@ enum NearMCPRegister {
         return nil   // nil = 通
     }
 
+    /// 真去连一次自己的 `/mcp`，把 `tools/list` 里**引擎会看到**的名字拿回来。
+    ///
+    /// 为什么单独一个函数而不是直接读 `NearAbilityRegistry.all`：那个只能证明
+    /// 「App 自己有这么一张表」，证明不了「引擎真的收到了」。设置页要区分这两件
+    /// 事 —— 模型抱怨「没有音频通道」时，得能看出是表里没有，还是没送到引擎
+    static func listToolNames(port: UInt16) async -> [String] {
+        guard port > 0, let url = URL(string: "http://127.0.0.1:\(port)/mcp") else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        let body: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": [String: Any]()
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return [] }
+        req.httpBody = data
+        guard let (respData, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              let result = obj["result"] as? [String: Any],
+              let tools = result["tools"] as? [[String: Any]] else { return [] }
+        return tools.compactMap { $0["name"] as? String }
+    }
+
     /// 登记（或就地更新）一条。失败只打日志，不弹窗、不挡启动
     static func sync(port: UInt16) async {
         guard port > 0 else {

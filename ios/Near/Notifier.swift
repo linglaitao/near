@@ -28,6 +28,30 @@ final class Notifier {
         }
     }
 
+    /// 设置页点「去申请」时用：**等系统真的给了答案再返回**，
+    /// 好让调用方立刻重读状态。启动那次是 fire-and-forget，这次不是
+    func requestAuthorizationNow() async {
+        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                c.resume(returning: granted)
+            }
+        }
+        authorized = ok
+    }
+
+    /// 异步查当前授权状态。设置页要读，所以单独开一个口子 ——
+    /// `getNotificationSettings` 没法同步等，只能 await
+    func checkAuthorization() async -> Bool {
+        let ok: Bool = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            center.getNotificationSettings { s in
+                c.resume(returning: s.authorizationStatus == .authorized
+                                    || s.authorizationStatus == .provisional)
+            }
+        }
+        authorized = ok
+        return ok
+    }
+
     /// 走一遍：没权限就拉倒，别在这儿弹窗求人
     func post(title: String, body: String, id: String = UUID().uuidString) {
         guard authorized else { return }

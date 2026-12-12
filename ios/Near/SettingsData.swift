@@ -99,6 +99,8 @@ enum SettingsData {
             SettingGroup(title: "能力", rows: [
                 SettingRow(label: "插件", kind: .sub(go: "plugins"), value: ""),
                 SettingRow(label: "联网搜索", kind: .sub(go: "search"), value: ""),
+                SettingRow(label: "系统权限", kind: .sub(go: "system"), value: ""),
+                SettingRow(label: "AI 能用什么", kind: .sub(go: "tools"), value: ""),
                 SettingRow(label: "操控手机", kind: .sub(go: "phone"), value: "App 未实现"),
                 SettingRow(label: "内置浏览器", kind: .sub(go: "browser"), value: "App 未实现")
             ]),
@@ -309,6 +311,13 @@ enum SettingsData {
         ])
     ])
 
+    /// 系统权限页。整页自绘（`SystemPermissionPage`），这儿只留标题 ——
+    /// 内容是**实时**读系统授权状态的，走不了 SettingsData 那套静态行
+    static let systemPage = SettingPage(title: "系统权限", groups: [])
+
+    /// 工具清单页。整页自绘（`ToolListPage`），列出交给引擎的那张能力表
+    static let toolsPage = SettingPage(title: "AI 能用什么", groups: [])
+
     // MARK: 角色（真页由 CharacterSettingsPage 渲染，这里只留标题）
 
     static let characterPage = SettingPage(title: "角色", groups: [])
@@ -502,6 +511,8 @@ enum SettingsData {
         "applist": applistPage,
         "phoneLog": phoneLogPage,
         "browser": browserPage,
+        "system": systemPage,
+        "tools": toolsPage,
         "character": characterPage,
         "tapAction": tapActionPage,
         "moodMap": moodMapPage,

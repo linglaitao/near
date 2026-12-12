@@ -152,6 +152,10 @@ final class NearLocationProbe: NSObject, CLLocationManagerDelegate {
         var errorDescription: String? { msg }
     }
 
+    /// 当前定位授权状态。设置页要读，所以单独开一个口子 ——
+    /// 也让外面不用为了「看一眼状态」去新建一个 CLLocationManager
+    var authStatus: CLAuthorizationStatus { manager.authorizationStatus }
+
     /// 拿一次当前位置。
     ///
     /// 等授权时超时 45 秒（留够用户看清弹框、点一下的时间），
