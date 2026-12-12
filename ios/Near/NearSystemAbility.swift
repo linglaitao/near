@@ -166,7 +166,10 @@ final class NearLocationProbe: NSObject, CLLocationManagerDelegate {
         }
         let needsAuth = (status == .notDetermined)
 
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<CLLocation, Error>) in
+        // **必须写 `return`。** `withCheckedThrowingContinuation` 的返回值是
+        // 泛型 T —— 它在函数最后一句时，Swift 不会像普通表达式那样隐式返回，
+        // 直接报 `missing return in instance method expected to return 'CLLocation'`
+        return try await withCheckedThrowingContinuation { (c: CheckedContinuation<CLLocation, Error>) in
             lock.lock()
             guard settled else {
                 lock.unlock()
