@@ -328,10 +328,12 @@ struct AgentMode: Identifiable, Equatable {
     /// 拿不到就写 `value` 原文
     var shortName: String {
         guard !value.isEmpty else { return "档位未读到" }
-        // 引擎给了说明就用它最前那一段（「只读：沙箱只读」→「只读」）
+        // 引擎给了说明就用它最前那一段（「只读：沙箱只读」→「只读」）。
+        // **全角半角冒号都认** —— 引擎的描述可能是英文（"Read-only: sandboxed"），
+        // 只切「：」的话整句切不开，超长被 12 字上限挡掉，落回 name
         if let desc, !desc.isEmpty {
-            let head = desc.split(separator: "：", maxSplits: 1,
-                                  omittingEmptySubsequences: true).first.map(String.init) ?? desc
+            let cut = desc.split(whereSeparator: { $0 == "：" || $0 == ":" })
+            let head = cut.first.map(String.init) ?? desc
             let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, trimmed.count <= 12 { return trimmed }
         }
@@ -342,12 +344,13 @@ struct AgentMode: Identifiable, Equatable {
         return value
     }
 
-    /// 一档权限的说明。**只用引擎给的 `description`。**
+    /// 一档权限的说明。**只用引擎给的 `description`，一个字都不编。**
     ///
-    /// 以前这里按 value 硬编三句中文，引擎换档位/改语义这儿的解释就是错的。
-    /// `describe(_:name:)` 现在只做一件事：把引擎给的原样装进来
-    static func describe(_ value: String, name: String) -> AgentMode {
-        AgentMode(value: value, name: name, desc: nil)
+    /// 以前这里按 value 硬编三句中文（「只读：沙箱只读，改文件前一定会问」…），
+    /// 引擎换档位或改语义，这句解释就是错的，而且从界面上看不出来。
+    /// 现在只做一件事：把引擎给的原样装进来；引擎没给就是 nil
+    static func describe(_ value: String, name: String, desc: String? = nil) -> AgentMode {
+        AgentMode(value: value, name: name, desc: desc)
     }
 }
 

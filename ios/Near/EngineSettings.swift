@@ -661,6 +661,13 @@ final class EngineSettings: ObservableObject {
 
         let curModel = currentModelId ?? ""
         let curProv = currentProvider ?? ""
+        // **两项都空 = 引擎故意没配默认模型，别动它。**
+        //
+        // 跟 `healDefaultPresetIfUnknown` 一个规矩：空不是「配错了」，
+        // 是「没配」。引擎会自己按 provider route 推一个，客户端不该擅自写。
+        // 这条漏了的话，引擎每次起来都被塞一个我们自己挑的模型进去
+        guard !curModel.isEmpty || !curProv.isEmpty else { return nil }
+
         // 已配对：这两项在清单里存在同一行 → 没问题
         if catalog.contains(where: { $0.id == curModel && $0.provider == curProv }) { return nil }
 

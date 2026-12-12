@@ -1116,8 +1116,13 @@ final class AppStore: ObservableObject {
                         // **权限档也自愈。** 引擎记的默认档可能是已经被删掉的
                         // 僵尸值 —— 它不报错，只是每次新建会话都回落。
                         // 对不上 catalog 就换成引擎清单里第一个
-                        if await EnginePermission.shared.healDefaultPresetIfUnknown() != nil {
+                        //
+                        // **修完必须说一句。** 静默换档等于绕过主人改他的权限设置，
+                        // 而且换的可能是更保守的档，他会以为「怎么突然变严格了」
+                        if let healed = await EnginePermission.shared.healDefaultPresetIfUnknown() {
                             await EnginePermission.shared.refreshCatalog()
+                            self?.approvalNotice =
+                                "引擎里记的权限档已经不存在了，已换成引擎清单里的「\(healed.shortName)」"
                         }
                         // 模式清单也在这儿拉：引擎没起来就没有清单，
                         // selector 里该是「预设未读到」而不是几个假选项

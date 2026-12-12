@@ -121,7 +121,13 @@ final class EnginePermission: ObservableObject {
             presets = options.compactMap { option in
                 guard let v = option["value"] as? String, !v.isEmpty else { return nil }
                 let name = (option["name"] as? String) ?? v
-                return AgentMode.describe(v, name: name)
+                // **引擎真的会给 `description`**（`permission-presets` 的
+                // `PresetOption` 有这三个字段：value / name / description?）。
+                // 以前这儿只读了 value 和 name，把说明扔了 ——
+                // 于是界面只能硬映射中文，也就看不出引擎到底怎么说的
+                let desc = (option["description"] as? String)
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                return AgentMode.describe(v, name: name, desc: desc)
             }
             defaultPreset = (value["defaultPreset"] as? String) ?? ""
             // 给 `AgentMode.all` 那个 nonisolated 入口留一份快照 ——

@@ -1,4 +1,4 @@
-﻿.DS_Store
+.DS_Store
 Thumbs.db
 node_modules/
 *.ipa
@@ -17,3 +17,5 @@ tools/__task.txt
 
 # 分身留下的临时脚本，别提交
 ios/Near/*.js
+tools/.kimi.key
+tools/.kimi-last.md
