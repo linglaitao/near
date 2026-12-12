@@ -912,7 +912,9 @@ struct EngineModelPage: View {
     private func select(_ model: EngineModelEntry) {
         busy = true
         Task { @MainActor in
-            let error = await settings.selectModel(model.id)
+            // **provider 跟着一起写。** 只改 model 不改 provider，引擎会拿旧
+            // provider 配新模型，报 `pi-ai provider "a" has no configured model "…"`
+            let error = await settings.selectModel(model)
             busy = false
             if let error = error {
                 Haptics.warn()

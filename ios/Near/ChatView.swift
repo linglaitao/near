@@ -52,6 +52,22 @@ struct ChatView: View {
     @State private var showWorkspacePicker = false
     /// 加号面板里「模型」「访问模式」就地展开，不跳设置页
     @State private var expandModels = false
+    /// 思考程度那一栏展没展开
+    @State private var expandEffort = false
+
+    /// 思考程度四档。引擎侧 `reasoningEffort` 是自由字符串，空串 = 交给它自己挑
+    static let effortOptions = ["", "low", "medium", "high"]
+
+    /// 档位 → 人话
+    static func effortLabel(_ value: String?) -> String {
+        switch value ?? "" {
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        default: return "不指定"
+        }
+    }
+
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
     /// 键盘顶边在屏幕坐标里的 y。没键盘时是 `greatestFiniteMagnitude`
@@ -2896,13 +2912,68 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
-                // **那一栏假开关删了。**
+                // **思考程度（`agent-default-model.reasoningEffort`）。**
                 //
-                // 原来这里有个「思考」开关，绑的是本地 UserDefaults 的 `think` 键 ——
-                // 而 `Boolean` 根本没有人读，引擎也不认识。主人点它，什么都不会发生，
-                // 等于一个摆着好看的开关。思考深度是引擎的
-                // `agent-default-model.reasoningEffort`，真要在前端调就走
-                // 「设置 → 引擎」，不该在加号面板里放一个假的
+                // 主人说的「模型思考程度不能调节」就是这儿。以前它只在
+                // 「设置 → 引擎」里，加号面板没有 —— 而这里才是聊天时随手要改的地方。
+                //
+                // 原来这个位置放的是个假的「思考」开关，绑本地 UserDefaults 的
+                // `think` 键，引擎根本不认识，点了什么都不会发生。现在换成真的：
+                // 四档落在 `reasoningEffort` 上，引擎自己认
+                VStack(spacing: 0) {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            expandEffort.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: Icon.think)
+                                .font(.system(.body))
+                                .foregroundStyle(Palette.inkSoft)
+                                .frame(width: 21)
+                            Text("思考程度")
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.inkSoft)
+                            Spacer()
+                            Text(Self.effortLabel(store.currentReasoningEffort))
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.dim)
+                            Image(systemName: "chevron.down")
+                                .font(.system(.caption, weight: .semibold))
+                                .foregroundStyle(Palette.chevron)
+                                .rotationEffect(.degrees(expandEffort ? 180 : 0))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPressStyle())
+
+                    if expandEffort {
+                        // 引擎侧是自由字符串（不是枚举），界面给这四档；
+                        // 空串 = 交给引擎自己挑
+                        VStack(spacing: 0) {
+                            ForEach(Array(Self.effortOptions.enumerated()), id: \.offset) { _, opt in
+                                Button {
+                                    Haptics.select()
+                                    Task { @MainActor in await store.setReasoningEffort(opt) }
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                        expandEffort = false
+                                    }
+                                } label: {
+                                    plusOption(name: Self.effortLabel(opt),
+                                               sub: opt.isEmpty ? "交给引擎自己挑" : opt,
+                                               on: store.currentReasoningEffort == opt)
+                                }
+                                .buttonStyle(RowPressStyle())
+                            }
+                        }
+                        .padding(.bottom, 6)
+                    }
+                }
+                .contentCard(radius: 18)
+                .padding(.horizontal, 16)
 
                 // 访问模式同理：就地展开七个模式，选完就收
                 VStack(spacing: 0) {

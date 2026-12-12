@@ -252,6 +252,13 @@ check('选模型真发 settings/update（provider + model 一起写）',
       /patch\["provider"\] = provider/.test(settingsSrc));
 check('模型清单跨 provider 收集（llm-pi-ai 的 providers 也扫）',
       settingsSrc.includes('ns.value["providers"]') && settingsSrc.includes('e.provider = pname'));
+// 主人原话：「模型思考程度不能调节」。它必须能在加号面板里调，
+// 不是只在「设置 → 引擎」里 —— 聊天时随手要改的就是这儿
+check('加号面板能调思考程度（reasoningEffort）',
+      chat.includes('expandEffort') && chat.includes('"思考程度"') &&
+      /await store\.setReasoningEffort\(opt\)/.test(chat));
+check('思考程度落到引擎的 reasoningEffort',
+      /func setReasoningEffort\(_ value: String\) async -> String\?/.test(settingsSrc));
 check('模型行显示引擎真在用的那个名字',
       /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
 

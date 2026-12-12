@@ -862,6 +862,24 @@ final class AppStore: ObservableObject {
         if currentModelId != cur { currentModelId = cur }
         let prov = settings.currentProvider ?? ""
         if currentProvider != prov { currentProvider = prov }
+        let eff = settings.currentReasoningEffort ?? ""
+        if currentReasoningEffort != eff { currentReasoningEffort = eff }
+    }
+
+    /// 引擎现在用的思考程度（`agent-default-model.reasoningEffort`）。
+    /// 空串 = 交给引擎自己挑
+    @Published private(set) var currentReasoningEffort: String = ""
+
+    /// 改思考程度：真发 `settings/update("agent-default-model", {"reasoningEffort": value})`
+    @MainActor
+    func setReasoningEffort(_ value: String) async {
+        let error = await EngineSettings.shared.setReasoningEffort(value)
+        if let error {
+            approvalNotice = error
+            return
+        }
+        approvalNotice = nil
+        refreshModelTitle()
     }
 
     /// 引擎支持的模型清单（跨 provider，`EngineModelEntry.provider` 说明属于哪家）
