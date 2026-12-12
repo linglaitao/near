@@ -123,7 +123,14 @@ final class EngineState: ObservableObject {
                                             args: ["_request": [String: Any]()])
             rawSessionListJSON = reply.text
             let parsed = try Self.parseSessions(reply.value)
-            sessions = parsed.rows
+            // **列表那份 running 是写盘快照，工具正跑着时可能还是 false。**
+            // 手上已经有引擎当场推的判决（`liveRunning`）就盖回去 ——
+            // 不盖的话每次刷新都把它抹成 idle，界面看着「明明在跑却显示闲着」
+            sessions = parsed.rows.map { row in
+                var r = row
+                if let live = liveRunning[r.id] { r.running = live }
+                return r
+            }
             sessionItemKeys = parsed.itemKeys
             sessionProjectionKeys = parsed.projectionKeys
             // 会话没了就把它的摘要也扔掉，别让缓存无限长
@@ -165,6 +172,7 @@ final class EngineState: ObservableObject {
         sessionItemKeys = []
         sessionProjectionKeys = []
         summaries = [:]
+        liveRunning = [:]
     }
 
     // MARK: - 跟着引擎自己刷新（不是轮询）
@@ -184,6 +192,39 @@ final class EngineState: ObservableObject {
             sessions.append(row)
         }
         sessions.sort(by: Self.ordering)
+    }
+
+    /// `$events` 上 `api-session/status` 给出的**活的** running 判决。
+    ///
+    /// 为什么不直接信 `session/list` 里的 `running`：那一份是引擎写盘时的快照，
+    /// 工具正跑着的时候它可能还是 false（鱼袋 `AppModel.swift` 的注释原话：
+    /// "`session/list` can read idle while a tool call runs"）。
+    /// 而 `api-session/status` 是引擎**当场**推的，才是真的。
+    ///
+    /// 所以：这份覆盖列表值。列表刷新回来之后要用它盖一遍
+    private var liveRunning: [String: Bool] = [:]
+
+    /// 收下引擎关于「这条会话在不在跑」的当场判决
+    func noteRunning(sessionId: String, running: Bool) {
+        guard !sessionId.isEmpty else { return }
+        if liveRunning[sessionId] == running { return }
+        liveRunning[sessionId] = running
+        // 列表里那条也跟着改，界面不用等下一轮 list
+        if let i = sessions.firstIndex(where: { $0.id == sessionId }) {
+            if sessions[i].running != running { sessions[i].running = running }
+        }
+        // **直接喂给聊天页。**
+        //
+        // 只改列表的话，正在看的那一屏不会变 —— 它读的是 `AppStore.busy`，
+        // 而那个标志只在 `send()` / `turn/end` 那条线上动。退出会话重进时
+        // 那条线早断了，后端在跑、界面闲着，就是这个缺口
+        AppStore.shared?.applyEngineRunning(sessionId: sessionId, running: running)
+    }
+
+    /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表快照
+    func isRunning(sessionId: String) -> Bool {
+        if let live = liveRunning[sessionId] { return live }
+        return sessions.first(where: { $0.id == sessionId })?.running ?? false
     }
 
     /// `$events` 上有动静（`api-session/status` / `activity` / `error`）。

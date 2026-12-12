@@ -135,17 +135,17 @@
       hair: 0.8
     },
     success: {
-      text: "办好了", mood: "happy", dot: false, busy: false, back: 2400,
+      text: "办好了", mood: "happy", dot: false, busy: false, back: 2400, backTo: "idle",
       pose: { headX: -4, headY: -5, bodyX: -2, eyeY: -0.2, eyeOpen: 1, breath: 1.2 },
       hair: 1.35
     },
     fail: {
-      text: "没弄成", mood: "sad", dot: false, busy: false, back: 2600,
+      text: "没弄成", mood: "sad", dot: false, busy: false, back: 2600, backTo: "idle",
       pose: { headX: 3, headY: 15, bodyX: 2, eyeY: 0.55, eyeOpen: 0.8, breath: 0.65 },
       hair: 0.5
     },
     incoming: {
-      text: "来消息了", mood: "surprised", dot: true, busy: false, back: 1600,
+      text: "来消息了", mood: "surprised", dot: true, busy: false, back: 1600, backTo: "idle",
       pose: { headX: 0, headY: -10, bodyX: 0, eyeY: -0.3, eyeOpen: 1.15, breath: 1.1 },
       hair: 1.5
     },
@@ -155,6 +155,20 @@
       hair: 0.3
     }
   };
+
+  /* 「办好了」「没弄成」这类过渡状态，`back` 到点之后该回哪一档。
+  *
+  * **以前是回 `lastWorkState`** —— 那是「上一个工作态」的记忆值。
+  * 一轮跑完时 `lastWorkState` 不是 idle，而是这一轮最后停在的那个工作态
+  * （thinking / tool / writing）。于是：
+  *   pump(success) → 2.4 秒后 setState(lastWorkState) → 「写着呢」那张专注脸
+  * 而那张脸的表情是 writing，主人看到的就是「办完了脸还挂在那儿不回正」。
+  *
+  * 现在显式声明过渡态回 idle。没声明 `backTo` 的（thinking / tool / writing）
+  * 还是回 `lastWorkState`，那是同一轮里的正常切换 */
+  function backStateOf(st) {
+    return (st && st.backTo) ? st.backTo : lastWorkState;
+  }
 
   /* 情绪 → 表情候选，找不到就顺到下一个，全没有返回 false */
   var EMOTION = {
@@ -620,7 +634,10 @@
     if (!st.back) lastWorkState = key;
     if (st.back) {
       var back = st.back;
-      stateTimer = setTimeout(function () { setState(lastWorkState); }, back);
+      // 回哪一档见 `backStateOf`：过渡态显式声明回 idle，
+      // 不声明才回「上一个工作态」
+      var target = backStateOf(st);
+      stateTimer = setTimeout(function () { setState(target); }, back);
     }    startRecycle();   // 换状态顺手把动作留下的自定义参数收一收
     post({ type: "state", state: key, text: st.text, busy: !!st.busy });
   }

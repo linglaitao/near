@@ -265,7 +265,7 @@ final class AppStore: ObservableObject {
         // `AppStore` 本身不是 actor，`Task { }` 不继承线程，只继承隔离 ——
         // 没标的话这一整块跑在 Swift 并发的协程池上，而 `loadHistoryPage`
         // 里 `items` / `historyOldestSeq` / `isEmptySession` 全是 `@Published`。
-        // 那就是「后台线程写 @Published」：SwiftUI 就地在该线程刷新，
+        // 那就是「后台线程写 @Published」：SwiftUI 就地在后台刷新，
         // 刷到 Live2D 的 `updateUIView` 去调 WebKit，WebKit 直接崩
         Task { @MainActor in
             await loadHistoryPage(reset: true)
@@ -275,6 +275,70 @@ final class AppStore: ObservableObject {
             // 这条会话在跑哪个 preset（投影 `agentPreset`）
             await EnginePresets.shared.refreshSession(row.id)
             syncAgentPresetName()
+            // **进这条会话要先把「在不在跑」对齐引擎。**
+            //
+            // 以前这一步没有：`busy` 完全靠本轮 `send()` / `turn/end` 那条线推。
+            // 退出会话再点进来时那条线早断了，`resetEngineSession()` 又把 `busy`
+            // 抹成 false —— 于是**后端在跑、界面一副闲着的样子**，
+            // 而且永远不会自己好（要等下一片正文帧才可能亮）。
+            //
+            // 现在照着鱼袋 `RemoteSessionModel.busy` 那条链，进来就问一次引擎：
+            // 列表里有就信它，没有就当场刷一次列表再判
+            await restoreRunningState(row.id)
+        }
+    }
+
+    /// 进会话时把「在不在跑」对齐引擎。
+    ///
+    /// 顺序照鱼袋：先看手上有没有引擎当场推的判决（`EngineState.isRunning`），
+    /// 没有就自己打一次 `session/list`。拿到就在本地摆出「在跑」，
+    /// 并把正文订阅重新接上 —— 不接的话它跑到一半，前端一片空
+    @MainActor
+    func restoreRunningState(_ engineSessionId: String) async {
+        guard !engineSessionId.isEmpty, sessionId == engineSessionId else { return }
+
+        let state = EngineState.shared
+        // 手上没这条的记录（比如冷启动直接点进来）→ 拉一次列表
+        if state.sessions.first(where: { $0.id == engineSessionId }) == nil {
+            await state.refreshSessions()
+        }
+        guard sessionId == engineSessionId else { return }   // 中途被切走了
+
+        let running = state.isRunning(sessionId: engineSessionId)
+        guard running else {
+            // 引擎说没在跑：把本地那个「在跑」的假象收掉，
+            // 但**不清用时** —— 那是引擎给的最后一轮的值，清掉看着像丢数据
+            if busy { busy = false }
+            return
+        }
+        // 引擎说在跑：本地摆出跑的模样，让人一眼看得出来
+        if !busy { busy = true }
+        if stateKey != "running" { stateKey = "running"; stateText = "引擎在跑…" }
+        // 正文订阅补上：中途接管的会话，后面的正文靠这条流
+        EngineChatService.shared.ensureFollowing()
+    }
+
+    /// 引擎当场推的「这条会话在不在跑」→ 界面。
+    ///
+    /// **这是 `busy` 的第二条真源**（第一条是本轮的 `turn/start` / `turn/end`）。
+    ///
+    /// 为什么需要它：`turn/end` 是会丢的（socket 半死、App 被杀、切后台）。
+    /// 丢了之后 `busy` 就一直停在发送那一刻的 true，界面永远「在跑」；
+    /// 反过来退出会话重进，`busy` 从 false 起，后端明明在跑却显示闲着。
+    /// 两个方向的错都只有一个解法：**问引擎**。
+    ///
+    /// 只管当前这一屏那条会话，别的会话的判决不碰界面
+    @MainActor
+    func applyEngineRunning(sessionId sid: String, running: Bool) {
+        guard !sid.isEmpty, sid == sessionId else { return }
+        if running {
+            if !busy { busy = true }
+            if stateKey != "running" { stateKey = "running"; stateText = "引擎在跑…" }
+            EngineChatService.shared.ensureFollowing()
+        } else {
+            // 引擎说跑完了：不管本地怎么想，收工
+            if busy { busy = false }
+            if stateKey != "idle" { stateKey = "idle"; stateText = "在呢" }
         }
     }
 
@@ -792,6 +856,27 @@ final class AppStore: ObservableObject {
             title = "引擎没给"
         }
         if modelTitle != title { modelTitle = title }
+        // **模型清单也镜像一份到 store。**
+        //
+        // 视图（`ChatView` 的加号面板）不能直接读 `EngineSettings.shared` ——
+        // 那是 `@MainActor` 隔离的，`View.body` 不是隔离上下文。
+        // 设置页能读是因为它整个 `struct` 都标了 `@MainActor`
+        let catalog = settings.modelCatalog
+        if modelCatalog.map(\.id) != catalog.map(\.id) { modelCatalog = catalog }
+        let cur = settings.currentModelId ?? ""
+        if currentModelId != cur { currentModelId = cur }
+    }
+
+    /// 引擎支持的模型清单（`llm-deepseek` 的 `models`）。空 = 引擎没给
+    @Published private(set) var modelCatalog: [EngineModelEntry] = []
+    /// 引擎现在用的模型 id（`agent-default-model.model`）
+    @Published private(set) var currentModelId: String = ""
+
+    /// 切模型：真发 `settings/update("agent-default-model", {"model": id})`
+    @MainActor
+    func selectModel(_ id: String) async {
+        await EngineSettings.shared.selectModel(id)
+        refreshModelTitle()
     }
 
     /// 当前权限档 → `currentMode`。

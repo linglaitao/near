@@ -1455,7 +1455,35 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             Task { @MainActor in EngineState.shared.applyFeedRow(row) }
             return
         }
-        // 其余（status / activity / error / 以后新增的）：只知道"有变化"，
+
+        // **`api-session/status` 是「正在跑」的唯一活口。**
+        //
+        // 以前这里只把它当「有变化，让列表刷一次」，那个 `running` 布尔值
+        // **整个扔掉了**。于是：
+        //   · 退出会话再点进来，`busy` 是本地标志、从 false 开始 ——
+        //     后端明明在跑，界面一副闲着的样子
+        //   · 只有等下一片 `assistant-stream` 到了才可能重新亮起来，
+        //     中间那几十秒完全静默
+        //
+        // 鱼袋的做法（`AppModel.swift` 的 `runningStatus`）就是把它接住并覆盖
+        // 列表状态，注释写得明明白白：「`session/list` 那边工具在跑时可能读成 idle」。
+        // 现在照抄：先把引擎的判决收下来，再让列表跟着刷
+        if name == "api-session/status" {
+            let sid = args.first as? String ?? ""
+            // args[1] 是 running 布尔值。缺了就别猜
+            let running = (args.count > 1 ? args[1] as? Bool : nil)
+            if !sid.isEmpty, let running {
+                Task { @MainActor in
+                    EngineState.shared.noteRunning(sessionId: sid, running: running)
+                    EngineState.shared.noteEngineActivity()
+                }
+            } else {
+                Task { @MainActor in EngineState.shared.noteEngineActivity() }
+            }
+            return
+        }
+
+        // 其余（activity / error / 以后新增的）：只知道"有变化"，
         // 让列表那边合并去拉一次
         Task { @MainActor in EngineState.shared.noteEngineActivity() }
     }
@@ -2026,6 +2054,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///
     /// 所以只要 socket 还是活的、手上也有 sessionId，就得确认那条订阅在。
     /// 没有就补一条 —— 不然界面看着一切正常，消息永远不来。
+    /// 补上正文订阅 / 事件订阅（给「中途接管一条正在跑的会话」用）。
+    ///
+    /// 退出会话再点进来时，`observeStreamId` / `eventsStreamId` 都是 nil ——
+    /// 后端还在跑，前端一条帧都收不到。`openEngineSession` 拉完历史要调它
+    /// 把两条订阅接上，不然界面就一直停在「闲着」
+    func ensureFollowing() {
+        syncObserveStream()
+        if eventsStreamId == nil {
+            Task { [weak self] in
+                guard let self, self.socket != nil else { return }
+                do { try await self.openEventStream() } catch {
+                    self.recordUnknown("follow/resubscribe",
+                                       raw: ["error": "\(error)"],
+                                       note: "补事件订阅失败")
+                }
+            }
+        }
+    }
+
     private func syncObserveStream() {
         guard socket != nil, socket?.state == .running else { return }
         guard observeStreamId == nil else { return }     // 已经在挂着了

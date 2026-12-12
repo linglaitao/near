@@ -231,6 +231,42 @@ check('两档：思考中 / 工作中',
 check('底部状态条不再写「正在跑」也不再跳秒',
       /case "running", "thinking", "writing", "incoming", "success", "idle", "fail":\s*\n\s*return nil/.test(chat));
 
+console.log('\n— 加号面板（主人：思考开关是什么鬼 / 模型不能调）—');
+// 那个「思考」开关绑的是本地 UserDefaults 的 think 键，引擎不认识 —— 点了什么都不发生
+check('假的「思考」开关已删（不再有 key: "think"）',
+      !chat.includes('key: "think"'));
+check('死函数 switchRow 已删',
+      !chat.includes('private func switchRow('));
+// 走引擎时模型必须能在前端选，而不是甩一句「去引擎界面改」
+// 视图不能直接碰 EngineSettings（@MainActor），清单镜像在 store 里
+check('走引擎时模型列引擎真清单（store.modelCatalog）',
+      /if engineMode \{[\s\S]{0,400}let catalog = store\.modelCatalog/.test(chat));
+check('选模型真发 settings/update（store.selectModel → EngineSettings.selectModel）',
+      /await store\.selectModel\(m\.id\)/.test(chat) &&
+      /func selectModel\(_ id: String\) async \{[\s\S]{0,200}EngineSettings\.shared\.selectModel/.test(storeSrc));
+check('模型行显示引擎真在用的那个名字',
+      /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
+
+console.log('\n— 引擎说在跑就是在跑（退出重进也要对）—');
+const svcSrc3 = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
+const stateSrc = readFileSync('ios/Near/EngineState.swift', 'utf8');
+// 鱼袋同款：$events 的 api-session/status 是活的 running 判决，
+// session/list 那份写盘快照在工具跑着时可能误报 idle
+check('接住 api-session/status 的 running',
+      /name == "api-session\/status"[\s\S]{0,400}noteRunning\(sessionId: sid, running: running\)/.test(svcSrc3));
+check('live 判决盖掉列表快照',
+      /if let live = liveRunning\[r\.id\] \{ r\.running = live \}/.test(stateSrc));
+check('进会话时问一次引擎还原 running',
+      /func restoreRunningState[\s\S]{0,900}state\.isRunning\(sessionId: engineSessionId\)/.test(storeSrc));
+check('在跑就把正文订阅补上',
+      /if running \{[\s\S]{0,400}ensureFollowing\(\)/.test(storeSrc));
+
+console.log('\n— 前端慢（O(n²) 那两处）—');
+check('RichText 按文本缓存切块与解析',
+      /private func refreshCacheIfNeeded\(\)[\s\S]{0,600}cacheBlocks = blocks/.test(chat));
+check('流式滚动不再每片开弹簧动画',
+      /\.onChange\(of: streamTailLength\) \{ _ in\s*\n\s*proxy\.scrollTo\("bottom", anchor: \.bottom\)\s*\n\s*\}/.test(chat));
+
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',
       chat.includes('if g.lines.count == 1, let only = g.lines.first'));

@@ -133,9 +133,13 @@ struct ChatView: View {
         store.useLocalEngine && EngineChatService.shared.isAvailable && NearEngine.shared.phase == .running
     }
 
-    /// 模型那一行显示什么。走引擎的时候 V3 / R1 是假的 —— 那两个是写死的云端模型名
+    /// 模型那一行显示什么。
+    ///
+    /// 走引擎时显示引擎真正在用的那个模型名（`agent-default-model.model`），
+    /// 不是笼统写「本机引擎」—— 那样主人根本看不出现在是哪个模型，
+    /// 也没法判断点进去该选哪个
     private var modelLine: String {
-        engineMode ? "本机引擎" : ChatService.shared.displayName
+        engineMode ? store.modelTitle : ChatService.shared.displayName
     }
 
     private var composerGap: CGFloat { 8 + 54 + composerBottom + 10 }
@@ -1022,7 +1026,11 @@ struct ChatView: View {
                         Color.clear.frame(height: 1).id("bottom")
                             .padding(.top, 14)
                     }
-                    // LazyVStack 里光给 transition 不一定会动，得挂个值盯着
+                    // LazyVStack 里光给 transition 不一定会动，得挂个值盯着。
+                    //
+                    // **但只盯「条数」，不盯「字数」** —— 这是对的：新气泡出现才需要
+                    // 那一下弹，流式涨字不该触发整块的入场动画。
+                    // 稳住这个值不动，等于整个列表在流式期间不做布局动画
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
                     // 顶部那片留白：
@@ -1057,10 +1065,13 @@ struct ChatView: View {
             // 流式回复的时候条目数量不变，涨的是**最后那一条的字**；
             // 所以除了新气泡出现，还得盯住正文长度，不然她一行一行往外写，
             // 画面停在上一条，得自己往下扒 —— 看着像"不会自动滚"
+            //
+            // **滚动不带动画。** 引擎一秒推几十片，每片都开一个
+            // `.easeOut(0.16)` 的话，几十个动画同时在路上互相打断，
+            // 主线程光算插值就满了 —— 这是「前端慢」的另一半。
+            // 每片直接跳到底，观感一样是跟着写，但不排队动画
             .onChange(of: streamTailLength) { _ in
-                withAnimation(.easeOut(duration: 0.16)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
             //
@@ -2831,15 +2842,39 @@ struct ChatView: View {
                     .buttonStyle(RowPressStyle())
 
                     if expandModels {
+                        // **走引擎时列引擎的真清单**（`llm-deepseek` 的 `models`），
+                        // 点了真发 `settings/update("agent-default-model", {"model": id})`。
+                        //
+                        // 以前这里只摆一句「模型由引擎自己决定，去引擎界面改」——
+                        // 等于主人在前端根本调不了模型，还得开网页版。
+                        // 引擎明明有 `session/selectModel` 和 settings 那条路，白放着
                         if engineMode {
-                            // 走引擎时这两项（V3 / R1）是写死的云端模型的，跟引擎无关。
-                            // 引擎的模型是它自己按 provider route 定的，得进引擎界面改
-                            Text("走本机引擎时模型由引擎自己决定，要换去「设置 → 引擎 → 打开引擎界面」里改。")
-                                .font(.system(.caption))
-                                .foregroundStyle(Palette.dim)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 12)
+                            let catalog = store.modelCatalog
+                            if catalog.isEmpty {
+                                Text("引擎没给模型清单（llm-deepseek 的 models 读不到）")
+                                    .font(.system(.caption))
+                                    .foregroundStyle(Palette.dim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 12)
+                            } else {
+                                ForEach(catalog) { m in
+                                    Button {
+                                        Haptics.select()
+                                        Task { @MainActor in await store.selectModel(m.id) }
+                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                            expandModels = false
+                                        }
+                                    } label: {
+                                        plusOption(name: m.name,
+                                                   sub: m.description
+                                                        ?? (m.id == store.currentModelId
+                                                            ? "现在用它" : m.id),
+                                                   on: m.id == store.currentModelId)
+                                    }
+                                    .buttonStyle(RowPressStyle())
+                                }
+                            }
                         } else {
                             ForEach(ModelChoice.all) { m in
                                 Button {
@@ -2860,11 +2895,13 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
 
-                VStack(spacing: 0) {
-                    switchRow(icon: Icon.think, title: "思考", key: "think", on: true)
-                }
-                .contentCard(radius: 18)
-                .padding(.horizontal, 16)
+                // **那一栏假开关删了。**
+                //
+                // 原来这里有个「思考」开关，绑的是本地 UserDefaults 的 `think` 键 ——
+                // 而 `Boolean` 根本没有人读，引擎也不认识。主人点它，什么都不会发生，
+                // 等于一个摆着好看的开关。思考深度是引擎的
+                // `agent-default-model.reasoningEffort`，真要在前端调就走
+                // 「设置 → 引擎」，不该在加号面板里放一个假的
 
                 // 访问模式同理：就地展开七个模式，选完就收
                 VStack(spacing: 0) {
@@ -3064,30 +3101,11 @@ struct ChatView: View {
         .buttonStyle(GlassPressStyle())
     }
 
-    private func switchRow(icon: String, title: String, subtitle: String? = nil,
-                           key: String, on: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(.body, weight: .regular))
-                .foregroundStyle(Palette.inkSoft)
-                .frame(width: 21)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(.callout))
-                    .foregroundStyle(Palette.inkSoft)
-                if let s = subtitle {
-                    Text(s)
-                        .font(.system(.caption))
-                        .foregroundStyle(Palette.tagText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer()
-            NearSwitch(on: store.binding(toggle: key, fallback: on))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-    }
+    // switchRow 删了。
+    //
+    // 它原来只服务加号面板里那个假的「思考」开关：绑本地 UserDefaults 的
+    // `think` 键，没人读、引擎也不认识，点了什么都不会发生。
+    // 现在那个开关撤了，这函数就没人调了 —— 留着是死代码
 
     // MARK: - 模式面板
 
@@ -3698,11 +3716,26 @@ struct RichText: View {
     var font: Font? = nil
     var color: Color? = nil
 
+    /// 切块 + 解析的结果缓存。
+    ///
+    /// **流式回复时这个缓存是必须的，不是优化。**
+    ///
+    /// 引擎一秒推几十片正文，每一片都会让 `body` 重算。而 `blocks` 是**整段**
+    /// 重新切、`attributed()` 是**整段**重新走 markdown 解析 —— 一条长回复越写越长，
+    /// 每片都要把已经写好的几千字再解析一遍：O(n²)。**这就是「前端比后端慢很多」**。
+    ///
+    /// 缓存键用 `text` 本身：同一段文本只解析一次。分片来时只有最后一块变了，
+    /// 前面的块直接命中缓存，不用重新进 markdown 解析器
+    @State private var cacheKey: String = ""
+    @State private var cacheBlocks: [(table: Bool, body: String)] = []
+    @State private var cacheText: [String: AttributedString] = [:]
+
     /// 一块一块切。以前是「整段里只要有一个表格竖线就全按表格排」——
     /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
     /// 整屏都是 `|---|` 和 `**星号**`。现在按行切：连续的 | 行归表格，
     /// 其余归正文，各走各的
     private var blocks: [(table: Bool, body: String)] {
+        if cacheKey == text { return cacheBlocks }
         var out: [(Bool, String)] = []
         var buf: [String] = []
         var inTable = false
@@ -3722,14 +3755,39 @@ struct RichText: View {
         return out
     }
 
-    private func attributed(_ s: String) -> AttributedString {
+    /// 把切好的块写进缓存。**在 `body` 里调**（`body` 是 `@MainActor`），
+    /// 不能在计算属性里写 `@State` —— 那是「渲染期改状态」，SwiftUI 会警告
+    ///
+    /// **解析也在这儿一次算完。** 不能让 `attributed()` 顺手写缓存：
+    /// 那个函数在 `body` 求值期间被调，往 `@State` 里写会触发下一轮刷新，
+    /// 下一轮又写 —— 无限递归
+    private func refreshCacheIfNeeded() {
+        guard cacheKey != text else { return }
+        cacheKey = text
+        cacheBlocks = blocks
+        // 只留还在用的那几块：长会话里每轮都换文本，不清理会一路涨到几十兆
+        var keep: [String: AttributedString] = [:]
+        for b in cacheBlocks where !b.table {
+            if let hit = cacheText[b.body] { keep[b.body] = hit } else { keep[b.body] = Self.parse(b.body) }
+        }
+        cacheText = keep
+    }
+
+    /// 纯函数，不碰状态。`refreshCacheIfNeeded` 和兜底路径都用它
+    private static func parse(_ s: String) -> AttributedString {
         (try? AttributedString(
             markdown: s,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(s)
     }
 
+    private func attributed(_ s: String) -> AttributedString {
+        cacheText[s] ?? Self.parse(s)
+    }
+
     var body: some View {
+        // 先把这一版文本的切块/解析结果落进缓存，再画
+        let _ = refreshCacheIfNeeded()
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 if block.table, let model = MarkdownTableModel.parse(block.body) {
