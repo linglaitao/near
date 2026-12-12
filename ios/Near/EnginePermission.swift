@@ -218,6 +218,31 @@ final class EnginePermission: ObservableObject {
         return nil
     }
 
+    // MARK: 自愈
+
+    /// **自愈：引擎记的默认档在 catalog 里不存在时，换成一个真实存在的。**
+    ///
+    /// `settings.yaml` 里可能留着一个已经被删掉的档位名（引擎升级、插件改配置
+    /// 都会留下这种僵尸值）。它不报错，只是**每次新建会话都回落到引擎默认值** ——
+    /// 主人点了半天「完全访问」，重启回来还是它，因为压根没写进去。
+    ///
+    /// **不写死任何档位名。** 判据只有一条：`defaultPreset` 在 `presets` 里吗？
+    /// 不在就挑 `presets` 第一个（顺序是引擎给的）写回去。
+    ///
+    /// - Returns: 修过就返回换成了哪一档，没修返回 nil
+    @discardableResult
+    func healDefaultPresetIfUnknown() async -> AgentMode? {
+        guard !presets.isEmpty else { return nil }
+        let cur = defaultPreset
+        // 空 = 引擎没配过，它会按沙箱/审批的组合自己推一个，不用管
+        guard !cur.isEmpty else { return nil }
+        if presets.contains(where: { $0.value == cur }) { return nil }
+        // 僵尸值：挑引擎清单里的第一个
+        guard let target = presets.first else { return nil }
+        if await select(target.value) != nil { return nil }
+        return target
+    }
+
     // MARK: 错误文案
 
     private static func describe(_ error: Error) -> String {

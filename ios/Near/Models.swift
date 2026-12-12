@@ -315,37 +315,39 @@ struct AgentMode: Identifiable, Equatable {
 
     /// 胶囊里显示的那个词。
     ///
-    /// 引擎给的 `name` 是英文 id（`workspace-write`），而 `desc` 是「工作区可写：能改当前工作区…」
-    /// 一整句 —— 两个都不适合塞进那个小胶囊。这里按 `value` 给一个短名字，
-    /// 跟 `describe` 里的中文保持一套说法
+    /// **只写引擎给的 `description`（有就写），否则原样写 `value`。**
+    ///
+    /// 以前这里硬映射一套中文：`read-only` → 「只读」、`danger-full-access` →
+    /// 「完全访问」。问题不在好不好看，在于**引擎改了什么这边看不出来** ——
+    /// 主人调了半天「完全访问」，界面永远只显示这四个字，
+    /// 没法判断它到底是引擎的哪一档。主人原话：
+    /// 「后端是啥就写啥你别写死行不行」
+    ///
+    /// 引擎 `catalog` 的 `name` 是英文 id、`description` 是一整句。
+    /// 短名优先取 `description` 的第一段（第一个 `：` 之前），
+    /// 拿不到就写 `value` 原文
     var shortName: String {
-        switch value {
-        case "read-only": return "只读"
-        case "workspace-write": return "工作区可写"
-        case "danger-full-access": return "完全访问"
-        default:
-            // 引擎加了新档位：不编中文，照它给的 name 显示；
-            // 连 name 都没有才退回占位
-            return name.isEmpty ? "档位未读到" : name
+        guard !value.isEmpty else { return "档位未读到" }
+        // 引擎给了说明就用它最前那一段（「只读：沙箱只读」→「只读」）
+        if let desc, !desc.isEmpty {
+            let head = desc.split(separator: "：", maxSplits: 1,
+                                  omittingEmptySubsequences: true).first.map(String.init) ?? desc
+            let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.count <= 12 { return trimmed }
         }
+        // 引擎给了 name 就用 name；它本来就是引擎自己的说法
+        if !name.isEmpty, name != value { return name }
+        // 最后退回 value 原文 —— 宁可写 `danger-full-access`，
+        // 也别编一个跟引擎对不上的中文
+        return value
     }
 
-    /// 引擎只给 `value` + `name`，没有中文说明。人话在这儿补：
-    /// 三档的语义是引擎定的（沙箱模式 × 审批策略的组合），这里只是翻译
+    /// 一档权限的说明。**只用引擎给的 `description`。**
+    ///
+    /// 以前这里按 value 硬编三句中文，引擎换档位/改语义这儿的解释就是错的。
+    /// `describe(_:name:)` 现在只做一件事：把引擎给的原样装进来
     static func describe(_ value: String, name: String) -> AgentMode {
-        let desc: String?
-        switch value {
-        case "read-only":
-            desc = "只读：沙箱只读，改文件前一定会问"
-        case "workspace-write":
-            desc = "工作区可写：能改当前工作区，动手前会问"
-        case "danger-full-access":
-            desc = "完全访问：整个磁盘可写，且不再逐次确认"
-        default:
-            // 引擎加了新档位：说明照引擎的 name 走，不编语义
-            desc = nil
-        }
-        return AgentMode(value: value, name: name, desc: desc)
+        AgentMode(value: value, name: name, desc: nil)
     }
 }
 

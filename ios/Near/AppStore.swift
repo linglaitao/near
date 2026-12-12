@@ -1113,10 +1113,28 @@ final class AppStore: ObservableObject {
                         // 之前这两样都是写死的假数据，界线就在这儿
                         await EngineSettings.shared.refresh()
                         await EnginePermission.shared.refreshCatalog()
+                        // **权限档也自愈。** 引擎记的默认档可能是已经被删掉的
+                        // 僵尸值 —— 它不报错，只是每次新建会话都回落。
+                        // 对不上 catalog 就换成引擎清单里第一个
+                        if await EnginePermission.shared.healDefaultPresetIfUnknown() != nil {
+                            await EnginePermission.shared.refreshCatalog()
+                        }
                         // 模式清单也在这儿拉：引擎没起来就没有清单，
                         // selector 里该是「预设未读到」而不是几个假选项
                         await EnginePresets.shared.refreshList()
                         self?.refreshModelTitle()
+                        // **默认模型自愈。**
+                        //
+                        // `dsh-base` 的出厂值是 `deepseek-official / deepseek-flash`，
+                        // 而这份 runtime 里没有那个 provider —— 每次开新会话都炸
+                        // `UNKNOWN_MODEL`。这里对着引擎的真实清单核一遍，
+                        // 对不上就换成清单里能用的那条。
+                        // **代码里不写死任何模型名**，全屏 `modelCatalog`
+                        if let fixed = await EngineSettings.shared.healDefaultModelIfUnknown() {
+                            self?.refreshModelTitle()
+                            self?.approvalNotice =
+                                "引擎的默认模型原来配错了，已经换成「\(fixed.name)」（\(fixed.provider)）"
+                        }
                         self?.refreshPermissionMode()
                         self?.syncAgentPresetName()
                     } else if phase == .idle || phase == .error || phase == .notInstalled {

@@ -642,6 +642,39 @@ final class EngineSettings: ObservableObject {
         await selectModel(entry.id, provider: entry.provider)
     }
 
+    /// **自愈：当前默认模型在引擎清单里不存在时，换成一个真实可用的。**
+    ///
+    /// 为什么要有这一步：`dsh-base` 里 `agent-default-model` 的出厂值是
+    /// `deepseek-official / deepseek-flash`，而这份 runtime 里**没有那个 provider**。
+    /// 结果是每次开新会话都炸：
+    ///   `pi-ai provider "a" has no configured model "deepseek-flash"` (UNKNOWN_MODEL)
+    ///
+    /// **不写死任何模型名。** 判据只有一条：`modelCatalog` 里有这一条吗？
+    /// 没有就挑清单里第一个（清单顺序是引擎自己给的），把它写回去。
+    /// 引擎以后加/删模型、改 name，这段代码都不用动。
+    ///
+    /// - Returns: 修过的话返回换成了哪一条，没修返回 nil
+    @discardableResult
+    func healDefaultModelIfUnknown() async -> EngineModelEntry? {
+        let catalog = modelCatalog
+        guard !catalog.isEmpty else { return nil }        // 引擎没给清单，什么都别动
+
+        let curModel = currentModelId ?? ""
+        let curProv = currentProvider ?? ""
+        // 已配对：这两项在清单里存在同一行 → 没问题
+        if catalog.contains(where: { $0.id == curModel && $0.provider == curProv }) { return nil }
+
+        // 只对上模型名（provider 不对）也算坏：引擎会拿旧 provider 配它
+        // 优先挑「模型名对得上」的那一条，把 provider 纠正过来；
+        // 对不上就挑清单第一个
+        let target = catalog.first(where: { $0.id == curModel })
+            ?? catalog.first(where: { $0.provider == curProv })
+            ?? catalog[0]
+
+        if await selectModel(target) != nil { return nil }
+        return target
+    }
+
     /// 思考深度（`reasoningEffort`）。空串就是不让引擎挑
     @discardableResult
     func setReasoningEffort(_ value: String) async -> String? {
