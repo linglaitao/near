@@ -714,6 +714,16 @@ struct ChatView: View {
     }
 
     /// 渲染用的一行：消息一条一行，连续的工具调用合成一组
+    ///
+    /// **id 必须是 `String`，而且三种行必须互相不撞。**
+    ///
+    /// 以前 `ChatRow.id` 是裸 `UUID`：`.msg(m)` 给 `m.id`、`.turn(t)` 给 `t.id`，
+    /// 而 `WorkTurn.id` 取的正是**触发这一轮的那条用户消息 id** ——
+    /// 于是「我：测试」那一条和它下面的整轮工作**共用一个 id**。
+    /// `ForEach` 遇到重复 id 不会崩、不报错，只往控制台塞一行 warning
+    /// 然后**跳过其中一个不渲染**。表现就是：引擎说跑完了，
+    /// 屏幕上什么都没有；退出会话重进（走 `session/page` 重放，
+    /// rows 结构不一样）又显示了 —— 就是主人说的那个「UI bug」。
     private enum ChatRow: Identifiable {
         case msg(ChatMessage)
         case tools(ToolGroup)
@@ -729,11 +739,13 @@ struct ChatView: View {
         /// 主人说的「太长太乱」。
         case turn(WorkTurn)
 
-        var id: UUID {
+        var id: String {
             switch self {
-            case .msg(let m): return m.id
-            case .tools(let g): return g.id
-            case .turn(let t): return t.id
+            // 三个分支各带自己的后缀：`t.id` 跟触发它的那条用户消息 id 同值，
+            // 不加后缀就撞（见上面那段）
+            case .msg(let m): return m.id.uuidString + "-m"
+            case .tools(let g): return g.id.uuidString + "-g"
+            case .turn(let t): return t.id.uuidString + "-t"
             }
         }
     }
@@ -857,10 +869,12 @@ struct ChatView: View {
                         flushTools()
                         steps.append(.thought(m.id, m.thinking))
                     }
-                    // 不是最后那条 → 中间的过渡正文，算一步
+                    // 不是最后那条 → 中间的过渡正文，算一步。
+                    // 用 `.text` 不是 `.thought` —— 它本来就是正文，
+                    // 混进思考里点开弹的却是「思考全文」，读起来莫名其妙
                     if let answer, m.id != answer.id, !m.text.isEmpty {
                         flushTools()
-                        steps.append(.thought(m.id, m.text))
+                        steps.append(.text(m.id, m.text))
                     }
                 }
             }

@@ -172,6 +172,15 @@ final class AppStore: ObservableObject {
         historyError = nil
         historyHasMore = false
         historyOldestSeq = nil
+        // **`EnginePermission.currentValue` 也得清。**
+        //
+        // 它是「这一屏那条会话」的投影，只会在 `openSession` 里刷新 ——
+        // 从历史会话退回空会话页时没人清它，就一直留着**上一条**会话的档位。
+        // 空会话页于是显示的是那条旧会话的「完全访问」，而不是引擎的默认档
+        Task { @MainActor in
+            await EnginePermission.shared.refreshSession("")
+            self.refreshPermissionMode()
+        }
     }
 
     /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀。
@@ -799,27 +808,44 @@ final class AppStore: ObservableObject {
     /// 自动失效，回到纯读引擎
     @MainActor
     func refreshPermissionMode() {
-        let mode = EnginePermission.shared.mode
+        let perm = EnginePermission.shared
         let target: AgentMode
-        // **主人选过的那个优先，一直有效。**
-        //
-        // 以前这里是「引擎对上就清掉覆盖」。问题：引擎永远不会对上 ——
-        // 它改不了已有会话的投影，新会话又还没建。于是每次回读都把
-        // 界面拨回完全访问（空会话页那格就是它）。
-        //
-        // 现在覆盖不清了：主人选了就是选了，存在本地偏好里，
-        // 引擎什么时候采纳都行。他要改主意再点一次就好
         if let picked = pickedModeValue, !picked.isEmpty {
-            let name = EnginePermission.shared.presets
-                .first(where: { $0.value == picked })?.name ?? picked
-            target = AgentMode.describe(picked, name: name)
+            // **主人选过的那个优先，一直有效。**
+            //
+            // 以前这里是「引擎对上就清掉覆盖」。问题：引擎永远不会对上 ——
+            // 它改不了已有会话的投影，新会话又还没建。于是每次回读都把
+            // 界面拨回完全访问（空会话页那格就是它）。
+            //
+            // 现在覆盖不清了：主人选了就是选了，存在本地偏好里，
+            // 引擎什么时候采纳都行。他要改主意再点一次就好
+            target = Self.mode(for: picked, in: perm)
+        } else if sessionId.isEmpty {
+            // **「探索未至之境」这页还没有引擎会话 —— 绝不能拿 `currentValue` 当它。**
+            //
+            // `currentValue` 是「这一屏那条会话」的投影。空会话页根本没有会话，
+            // 那个值要么是空、要么还残留着**上一条**会话的档位。主人选完默认档
+            // 回到这页，界面读的却是旧会话的「完全访问」—— 提了四遍就是这个。
+            //
+            // 这页该显示的是「将来新会话会用哪一档」= 引擎的 `defaultPreset`
+            target = perm.defaultPreset.isEmpty
+                ? perm.mode
+                : Self.mode(for: perm.defaultPreset, in: perm)
         } else {
-            target = mode
+            target = perm.mode
         }
-        guard currentMode.name != target.name else { return }
+        // 比较整个 value，不是 name —— name 是引擎给的英文 id，
+        // 两个不同档偶尔会撞同一个 name，那样就永远不刷新了
+        guard currentMode.value != target.value else { return }
         applyingPermissionFromEngine = true
         currentMode = target
         applyingPermissionFromEngine = false
+    }
+
+    /// 一个 value → 界面用的 `AgentMode`（名字查引擎 catalog，查不到就用原文）
+    private static func mode(for value: String, in perm: EnginePermission) -> AgentMode {
+        let name = perm.presets.first(where: { $0.value == value })?.name ?? value
+        return AgentMode.describe(value, name: name)
     }
 
     /// 点了权限档。
@@ -848,6 +874,17 @@ final class AppStore: ObservableObject {
             self.refreshPermissionMode()
             if let error = EnginePermission.shared.lastWriteError {
                 self.approvalNotice = error
+                return
+            }
+            // **空会话页到此为止。**
+            //
+            // 这页没有引擎会话，`currentValue` 要么空、要么是上一条会话残留的。
+            // 拿它判「引擎采纳了没」会判错两遍：空串会被当成"没采纳"，
+            // 残留值会被当成"这一屏改不动"—— 于是主人明明选好了默认档，
+            // 界面还在说「这一屏还停在完全访问」。
+            // 默认档写成功了就是成功了（上面 `lastWriteError` 已判过）
+            guard !self.sessionId.isEmpty else {
+                self.approvalNotice = nil
                 return
             }
             // **这里不许清 `pickedModeValue`。**

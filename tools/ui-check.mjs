@@ -187,6 +187,34 @@ check('答案永远不折（在 turnView 里单独画）',
 check('点开能摊出思考+工具（workStepView）', chat.includes('private func workStepView('));
 check('思考步骤点开弹 sheet', /func thoughtStep[\s\S]{0,900}inspectThinking = ThinkingSheetText/.test(chat));
 check('旧的 thinkingBlock 已经删掉（不再一份两遍）', !stripComments(chat).includes('thinkingBlock('));
+// ChatRow.id 撞了的话，ForEach 不崩也不报错，只是**静默跳过一行**：
+// 引擎说跑完了、屏幕上什么都没有。退出会话重进又出现（重放路径的 rows 不同），
+// 主人只会说「这踏马是 UI bug」。三个分支必须各带自己的后缀
+const rowIDBlock = (chat.match(/private enum ChatRow: Identifiable \{[\s\S]*?\n    \}/) || [''])[0];
+check('ChatRow.id 是 String 且三种行不撞 id',
+      /var id: String/.test(rowIDBlock) &&
+      /case \.msg\(let m\): return m\.id\.uuidString \+ "-m"/.test(rowIDBlock) &&
+      /case \.tools\(let g\): return g\.id\.uuidString \+ "-g"/.test(rowIDBlock) &&
+      /case \.turn\(let t\): return t\.id\.uuidString \+ "-t"/.test(rowIDBlock));
+check('WorkStep 三种分支各有后缀（同一条消息的思考+正文不能共 id）',
+      /case \.thought\(let id, _\): return id\.uuidString \+ "-t"/.test(chat) &&
+      /case \.text\(let id, _\): return id\.uuidString \+ "-x"/.test(chat));
+check('过渡正文用 .text 不用 .thought',
+      /if let answer, m\.id != answer\.id, !m\.text\.isEmpty \{[\s\S]{0,120}steps\.append\(\.text\(/.test(chat));
+
+console.log('\n— 空会话页的权限档（主人提了四遍）—');
+// 「探索未至之境」这页**没有引擎会话**：`EnginePermission.currentValue` 是
+// 上一条会话的投影，拿它当这页的档位就是错的。这页该显示引擎的 defaultPreset
+// 上面已有的 `store` 就是 AppStore.swift 的内容，直接用它
+const storeSrc = store;
+check('空会话页读 defaultPreset 不读 currentValue',
+      /sessionId\.isEmpty[\s\S]{0,600}defaultPreset/.test(storeSrc));
+check('换回空会话时把 currentValue 清掉',
+      /historyOldestSeq = nil[\s\S]{0,300}refreshSession\(""\)/.test(storeSrc));
+check('比较整个 value 不是 name',
+      /guard currentMode\.value != target\.value else \{ return \}/.test(storeSrc));
+check('空会话不改写「这一屏改不动」的提示',
+      /guard !self\.sessionId\.isEmpty else \{[\s\S]{0,120}return/.test(storeSrc));
 
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',
