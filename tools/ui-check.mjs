@@ -455,6 +455,30 @@ check('toast 自动消失只在 toastText 还是自己那句时才清', (() => {
   return chat.slice(i, i + 300).includes('guard toastText == t else { return }');
 })());
 
+console.log('\n— 思考/工作的头顶圈（主人点名要的那个动作）—');
+// 大鱼的 TapBody 有七个动作，只有 index 5（m007）自带 key8=加载 转圈。
+// 按组名随机抽，十次里只中一两次 —— 所以必须精确到下标。
+const js2 = readFileSync('ios/Resources/web/live2d.js', 'utf8');
+check('thinking 用 m007 那个动作（TapBody#5）',
+      /thinking: \{[\s\S]{0,400}?motion: "TapBody#5"/.test(js2));
+check('tool 也用同一个（两个工作态都该在忙）',
+      /tool: \{[\s\S]{0,400}?motion: "TapBody#5"/.test(js2));
+check('有 playStateMotion 支持组名+下标',
+      /function playStateMotion\(/.test(js2) &&
+      /model\.motion\(group, Math\.floor\(index\)\)/.test(js2));
+// setState 里不许再自己拼一套播动作的逻辑（一份两遍迟早对不上）。
+// 判据：**setState 这个函数体里**不许再出现 `motions.filter` / `model.motion(`，
+// 全交给 playStateMotion
+check('setState 只调 playStateMotion，不自己拼', (() => {
+  const i = js2.indexOf('function setState(key)');
+  if (i < 0) return false;
+  const j = js2.indexOf('\n  function ', i + 10);
+  const body = js2.slice(i, j > i ? j : i + 2000);
+  return body.includes('playStateMotion(st)') &&
+         !body.includes('motions.filter') &&
+         !body.includes('model.motion(');
+})());
+
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',
       chat.includes('if g.lines.count == 1, let only = g.lines.first'));

@@ -116,7 +116,12 @@
     thinking: {
       text: "正在想…", mood: "thinking", dot: true, busy: true,
       pose: { headX: 9, headY: -7, bodyX: 3, eyeY: -0.45, eyeOpen: 1, breath: 0.85 },
-      hair: 0.55
+      hair: 0.55,
+      // **头顶那个转圈的「加载」。** 大鱼 `TapBody` 的 index 5 是
+      // `m007.motion3.json`：13 秒，自带 `key8=加载` 转圈 + `key3=圈圈眼`。
+      // 按组名随机抽只十次中一两次，所以精确到下标。
+      // 换了模型没有 `TapBody` 就跳过（见 `playStateMotion`），不会带崩表情
+      motion: "TapBody#5"
     },
     /* 调工具中（跑命令 / 搜文件）：头微低、眼睛向下看手上，
        呼吸压得更浅 —— 在干活，不在发呆。表情走 writing 那一档（专注） */
@@ -124,9 +129,8 @@
       text: "在干活…", mood: "writing", dot: true, busy: true,
       pose: { headX: -3, headY: 13, bodyX: -1, eyeY: 0.62, eyeOpen: 0.88, breath: 0.62 },
       hair: 0.4,
-      // 小鱼那套里 `ketchup` / `openLid` 是「伸手拿东西」的意思，
-      // 干活时用最贴。找不到的模型直接跳过（`st.motion` 匹配不上就不播）
-      motion: "ketchup"
+      // 干活也用它：主人要的是「在忙」的那个圈，两个工作态都该有
+      motion: "TapBody#5"
     },
     /* 回答中：头正回来、眼睛看回屏幕、呼吸放开 */
     writing: {
@@ -166,6 +170,48 @@
   *
   * 现在显式声明过渡态回 idle。没声明 `backTo` 的（thinking / tool / writing）
   * 还是回 `lastWorkState`，那是同一轮里的正常切换 */
+  /* 播一个状态自带的动作。
+     
+     `st.motion` 支持三种写法（这是 pixi-live2d-display 的 `model.motion` 的
+     三种参数形态，不是我们造的）：
+       · "TapBody"              —— 组名，随机播这个组里一个
+       · { group:"TapBody", index:5 } —— 组名 + 下标，**精确到某一个文件**
+       · "TapBody#5"            —— 简写，等价于上一条（我们自己拆开再传）
+
+     **为什么要精确到下标。** 大鱼的 `TapBody` 有七个动作，其中 index 5 是
+     `m007.motion3.json`（13 秒，自带 `key8=「加载」` 转圈 + `key3=「圈圈眼」`）——
+     主人点名要的就是那一个。按组名随机抽，十次里只有一两次抽得到。
+
+     两个坑：
+       · `index` 越界会 throw（库内部直接取数组），先自己夹一遍
+       · 组名找不到先跳过，别整块吞掉 —— 换了模型就没有 `TapBody`，
+         这时不该连表情一起不设 */
+  function playStateMotion(st) {
+    if (!st.motion || !model) return;
+    var spec = st.motion;
+    var group = spec, index = null;
+    if (spec && typeof spec === "object") {
+      group = spec.group; index = spec.index;
+    } else if (typeof spec === "string" && spec.indexOf("#") > 0) {
+      var parts = spec.split("#");
+      group = parts[0];
+      index = parseInt(parts[1], 10);
+    }
+    if (!group) return;
+    // 这个模型有没有这个组（`motions` 存的是组名）
+    var has = motions.some(function (m) {
+      return String(m).toLowerCase() === String(group).toLowerCase();
+    });
+    if (!has) return;
+    try {
+      if (typeof index === "number" && isFinite(index) && index >= 0) {
+        model.motion(group, Math.floor(index));
+      } else {
+        model.motion(group);
+      }
+    } catch (e) {}
+  }
+
   function backStateOf(st) {
     return (st && st.backTo) ? st.backTo : lastWorkState;
   }
@@ -623,14 +669,7 @@
     if (st.mood) setEmotion(st.mood);
     // 换状态那一刻顺手播一下动作（有才播）。**不循环** ——
     // 一进「思考」就无限播同一个动作，看着像卡带
-    if (st.motion && model) {
-      try {
-        var pool = motions.filter(function (m) {
-          return String(m).toLowerCase() === String(st.motion).toLowerCase();
-        });
-        if (pool.length) model.motion(pool[0]);
-      } catch (e) {}
-    }
+    playStateMotion(st);
     if (!st.back) lastWorkState = key;
     if (st.back) {
       var back = st.back;

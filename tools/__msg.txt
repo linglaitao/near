@@ -1,0 +1,25 @@
+feat(live2d): 思考和干活时播「加载」那个转圈动作
+
+主人点名要的：大鱼的那个头顶转圈，不是表情，是一个动作。
+
+查清楚的事实（别再来回猜）：
+- 大鱼有 8 个动作文件，其中 m007.motion3.json 时长 13.15 秒，
+  参数里带 key8 和 key3 —— 也就是「8. 加载」转圈 + 「3. 圈圈眼」
+- m007 在 model3.json 里挂的是 TapBody 组，index 5
+
+原来的问题：thinking 只设表情（圈圈眼），动作那一格 thinking 是空的；
+tool 写的是 motion: "ketchup"，那是小鱼那套的动作名，大鱼根本没有 ——
+所以两个工作态都没有那个圈。
+
+改动：
+- 新增 playStateMotion(st)：支持 st.motion 三种写法
+  · "TapBody" 组名随机
+  · { group, index } 精确到下标
+  · "TapBody#5" 简写，自己拆
+  组名不在这个模型的 motions 里就跳过（换模型没有 TapBody 时，
+  不该连表情一起不设）；index 自己夹一遍防越界 throw
+- thinking / tool 都设 motion: "TapBody#5"
+- setState 里原来那段自己拼的播动作逻辑删掉，只调 playStateMotion
+
+自检加四条：thinking 用 TapBody#5、tool 也用它、playStateMotion 存在且会
+传 index、setState 里不许再自己拼（判定在函数体范围内查，不在全文件查）。
