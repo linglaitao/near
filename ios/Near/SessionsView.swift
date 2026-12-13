@@ -69,8 +69,10 @@ struct SessionsView: View {
             s.pinned = pins.isPinned(row.id)
             // **正在跑的那条要看得出来。**
             // `row.running` 是 `EngineState` 收下来的：`api-session/status`
-            // 的活判决优先，其次 `session/list` 的写盘快照
-            s.running = row.running
+            // 的活判决优先，其次 `session/list` 的写盘快照。
+            // **快照要看两个字段** —— `running` 是落盘记录（工具执行中常是 false），
+            // `agentAvailable` 才是「现在有没有活 Agent」，用 `looksRunning` 合看
+            s.running = row.looksRunning
             // 当前这一屏直接用本地 items 算预览（发完消息立刻变，不用等请求）；
             // 其余会话用 `refreshSummaries` 拉回来的那份
             if row.id == store.sessionId, let local = store.lastMessagePreview {

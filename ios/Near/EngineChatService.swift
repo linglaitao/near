@@ -1074,11 +1074,26 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 发一句，收这一轮的流。
     ///
     /// 真实在跑的是 `beginStream`：`stream()` 只是名字上的入口
-    /// （`AppStore` 那边认这个名字），逻辑一行没多
+    /// （`AppStore` 那边认这个名字），逻辑一行没多。
+    ///
+    /// **`requestId` 由调用方给。** 它是 `session/prompt` 的 requestId，
+    /// 引擎会把它原样放回 `user/message` 的 `source.rpcId` ——
+    /// 调用方拿它就能把「自己画的那条乐观气泡」和「引擎推回来的这条」一对一配上。
+    /// 不给就内部生成一个（老的调用点不用改）
     func stream(text: String,
                 appSession: String,
-                images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
-        beginStream(text: text, appSession: appSession, images: images)
+                images: [EngineImage] = [],
+                requestId: String? = nil) -> AsyncThrowingStream<ChatService.Piece, any Error> {
+        beginStream(text: text, appSession: appSession, images: images,
+                    requestId: requestId ?? Self.newRequestId())
+    }
+
+    /// 造一个 requestId。
+    ///
+    /// 照鱼袋 `PromptRequest.id` 的路子：带上来源形态，引擎那边读得懂，
+    /// 我们这边只当不透明 id 用。`near:app:<uuid>` 就是「App 自己替主人发的」
+    static func newRequestId() -> String {
+        "near:app:\(UUID().uuidString.lowercased())"
     }
 
     /// **插话：把这句话塞进正在跑的那一轮。**
@@ -1111,7 +1126,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 返回 nil = 发出去了；返回字符串 = 为什么没插上（原文给人看）。
     /// 注意「发出去了」等于引擎收下了这条 prompt，**不等于它已经读了** ——
     /// 正在生成的那一段跑完它才会看到，这是 steer 的语义，不是缺陷
-    func steer(text: String, images: [EngineImage] = []) async -> String? {
+    func steer(text: String, images: [EngineImage] = [],
+               requestId: String) async -> String? {
         guard let t = target else { return "引擎没起来" }
         guard let sid = sessionId, !sid.isEmpty else { return "还没有会话，这句话只能当新消息发" }
 
@@ -1119,7 +1135,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             _ = try await rpc("session/prompt", args: [
                 "request": [
                     "kind": "user",
-                    "requestId": UUID().uuidString,
+                    "requestId": requestId,
                     "sessionId": sid,
                     "mode": "steer",
                     "content": Self.promptContent(text: text, images: images)
@@ -1148,7 +1164,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     private func beginStream(text: String,
                              appSession: String,
-                             images: [EngineImage]) -> AsyncThrowingStream<ChatService.Piece, any Error> {
+                             images: [EngineImage],
+                             requestId: String) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
             // **这一轮 socket 的代数，装在盒子里。**
             // `onTermination` 那个闭包要用它判断「我关的是不是自己那条」，
@@ -1238,7 +1255,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     setConnection(.connected)
 
                     // 发消息
-                    let reqId = UUID().uuidString
+                    let reqId = requestId
                     let content = Self.promptContent(text: text, images: images)
                     func postPrompt(_ sid: String) async throws {
                         _ = try await rpc("session/prompt", args: [

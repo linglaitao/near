@@ -124,11 +124,21 @@ final class EngineState: ObservableObject {
             rawSessionListJSON = reply.text
             let parsed = try Self.parseSessions(reply.value)
             // **列表那份 running 是写盘快照，工具正跑着时可能还是 false。**
-            // 手上已经有引擎当场推的判决（`liveRunning`）就盖回去 ——
-            // 不盖的话每次刷新都把它抹成 idle，界面看着「明明在跑却显示闲着」
+            //
+            // 两道更正：
+            //   ① 快照本身还有 `agentAvailable`（"owns a live Agent"），
+            //      它比 running 更接近「现在有没有人在干活」——
+            //      两个合成 `looksRunning`，不再只看 running
+            //   ② 手上已经有引擎当场推的判决（`liveRunning`）就盖上去 ——
+            //      不盖的话每次刷新都把它抹成 idle，界面看着「明明在跑却显示闲着」
             sessions = parsed.rows.map { row in
                 var r = row
-                if let live = liveRunning[r.id] { r.running = live }
+                if let live = liveRunning[r.id] {
+                    r.running = live
+                    // 活判决盖过来时 agentAvailable 也要跟着对，不然
+                    // `looksRunning` 会把两个口径混在一起算
+                    r.agentAvailable = live
+                }
                 return r
             }
             sessionItemKeys = parsed.itemKeys
@@ -221,10 +231,14 @@ final class EngineState: ObservableObject {
         AppStore.shared?.applyEngineRunning(sessionId: sessionId, running: running)
     }
 
-    /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表快照
+    /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表快照。
+    ///
+    /// **快照要两个字段一起看**：`running` 是写盘记录（工具执行中常常还是 false），
+    /// `agentAvailable` 才是「现在有没有活 Agent」。只看 `running` 就会出现
+    /// 「后端在跑、前端显示已完成」那类误判
     func isRunning(sessionId: String) -> Bool {
         if let live = liveRunning[sessionId] { return live }
-        return sessions.first(where: { $0.id == sessionId })?.running ?? false
+        return sessions.first(where: { $0.id == sessionId })?.looksRunning ?? false
     }
 
     /// `$events` 断了 / 引擎停了：把活表清空。
@@ -360,6 +374,7 @@ final class EngineState: ObservableObject {
                                    updatedAt: number(item["updatedAt"]).map(epochSeconds))
         row.blank = (item["blank"] as? Bool) ?? false
         row.running = (item["running"] as? Bool) ?? false
+        row.agentAvailable = (item["agentAvailable"] as? Bool) ?? false
         // `lastPromptAt` 在 projections.values.sessionListMetadata 里（实测）。
         // 它比 `updatedAt` 更像「最后一次真说话」：建出来没聊过的会话也有
         // updatedAt，但没有 lastPromptAt
@@ -423,8 +438,21 @@ struct EngineSessionRow: Identifiable, Equatable {
     /// 引擎说这条会话还是空的（`blank: true`）
     var blank = false
 
-    /// 引擎说这条会话正在跑（`running: true`）
+    /// 引擎说这条会话正在跑（`running: true`）。
+    ///
+    /// **这一份是写盘快照，不是当场判决。** 工具正跑着、还没落盘的时候它
+    /// 常常还是 false —— 这就是「会话在跑，退出重进显示已完成」的一半原因
     var running = false
+
+    /// 引擎说这条会话现在**握着一个活着的 Agent**（`agentAvailable`）。
+    ///
+    /// 引擎里这个字段的说明是 "Whether this Session currently owns a live Agent"，
+    /// 它比 `running`（写盘快照）更接近「现在到底有没有人在干活」。
+    /// 两个都读、任一为真就算在跑 —— 只看 `running` 会在工具执行期间漏判
+    var agentAvailable = false
+
+    /// 这条会话现在算不算在跑
+    var looksRunning: Bool { running || agentAvailable }
 
     /// 列表按它排、界面上显示的时间也用它：有 lastPromptAt 就用它，否则用 updatedAt。
     /// 摘要缓存拿它当"版本号"—— 它一变就说明又有新消息，摘要必须重拉

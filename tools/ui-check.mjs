@@ -337,11 +337,29 @@ const stateSrc = readFileSync('ios/Near/EngineState.swift', 'utf8');
 check('接住 api-session/status 的 running',
       /name == "api-session\/status"[\s\S]{0,400}noteRunning\(sessionId: sid, running: running\)/.test(svcSrc3));
 check('live 判决盖掉列表快照',
-      /if let live = liveRunning\[r\.id\] \{ r\.running = live \}/.test(stateSrc));
-check('进会话时问一次引擎还原 running',
-      /func restoreRunningState[\s\S]{0,900}state\.isRunning\(sessionId: engineSessionId\)/.test(storeSrc));
+      /if let live = liveRunning\[r\.id\] \{[\s\S]{0,200}?r\.running = live/.test(stateSrc));
 check('在跑就把正文订阅补上',
       /if running \{[\s\S]{0,400}ensureFollowing\(\)/.test(storeSrc));
+
+// **「会话在跑，退出重进显示已完成」那一条的两个根因。**
+// 一：`running` 是写盘快照（工具执行中还是 false），得和 `agentAvailable`
+//     （"owns a live Agent"）一起看
+// 二：重进已有会话时 `refreshSessions()` 原来**不跑**（只在列表里没这条时才跑），
+//     于是读的永远是内存里那份旧快照
+check('在不在跑要把 agentAvailable 一起看（不只看写盘快照）',
+      /var agentAvailable = false/.test(stateSrc) &&
+      /var looksRunning: Bool \{ running \|\| agentAvailable \}/.test(stateSrc) &&
+      /\.looksRunning \?\? false/.test(stateSrc));
+check('进会话无条件重读列表（重进已有会话也要问）', (() => {
+  const i = storeSrc.indexOf('func restoreRunningState');
+  if (i < 0) return false;
+  const body = storeSrc.slice(i, i + 1400);
+  // 不许再有「列表里没有这条才刷新」那种前置条件
+  if (/if state\.sessions\.first\(where: \{ \$0\.id == engineSessionId \}\) == nil \{/.test(body)) return false;
+  return /await state\.refreshSessions\(\)/.test(body) &&
+         /state\.isRunning\(sessionId: engineSessionId\)/.test(body);
+})());
+check('会话列表的转圈也走 looksRunning', /s\.running = row\.looksRunning/.test(sessions));
 
 console.log('\n— 前端慢（O(n²) 那两处）—');
 check('RichText 按文本缓存切块与解析',
@@ -381,9 +399,36 @@ check('输入框占位文字随忙闲变',
 check('忙时发送键一分为二（有草稿插话/空着停止）',
       chat.includes('let hasDraft = !store.input.trimmingCharacters') &&
       chat.includes('if hasDraft { sendWithAttachments() } else { store.cancel() }'));
-// 乐观气泡要登记 optimistic，否则引擎把 user/message 推回来会画两条
+// 乐观气泡要登记，否则引擎把 user/message 推回来会画两条。
+// **登记必须带 rpcId** —— 用文本当键在连说两句一样的话时会配错对象，
+// 那是「发消息有几率把上句一起发出来」的来源
 check('插话也登记 optimistic（不重复画气泡）',
-      /optimistic\[text\] = mine\.id/.test(store));
+      /registerOptimistic\(mine\)/.test(store) &&
+      /private func registerOptimistic\(/.test(store));
+check('乐观气泡按 rpcId 去重（不拿文本当键）', (() => {
+  if (!/private var optimistic: \[String: UUID\]/.test(store)) return false;
+  // 旧写法必须没了。**要剔掉注释再查** —— 说明这段历史的注释里就写着
+  // `optimistic[text] = id`，直接搜字会把这句注释当违规（栽过一次）
+  const code = store.split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n');
+  if (/optimistic\[text\]/.test(code)) return false;
+  const i = store.indexOf('private static func takeOptimistic');
+  if (i < 0) return false;
+  const body = store.slice(i, i + 900);
+  // rpcId 优先，文本排队兜底 —— 顺序反了就会配错
+  const byId = body.indexOf('map.removeValue(forKey: rid)');
+  const byText = body.indexOf('loose[key]');
+  return byId > -1 && byText > -1 && byId < byText;
+})());
+check('发消息前先造 requestId 并交给引擎',
+      /let reqId = EngineChatService\.newRequestId\(\)/.test(store) &&
+      /requestId: reqId\)/.test(store));
+check('user/message 的 source.rpcId 被读出来挂在消息上',
+      /source\?\["rpcId"\] as\? String/.test(
+        readFileSync('ios/Near/EngineEventReducer.swift', 'utf8')) &&
+      /ChatMessage\(role: \.me, text: text, images: images,\s*\n\s*origin: \.history, rpcId: rpcId\)/.test(
+        readFileSync('ios/Near/EngineEventReducer.swift', 'utf8')));
 // 插不进去要把刚画的气泡撤掉，不能让屏幕留着一条引擎没收的话
 check('插话失败把气泡撤掉',
       /items\.removeAll \{ item in\s*\n\s*if case \.msg\(let m\) = item \{ return m\.id == mine\.id \}/.test(store));

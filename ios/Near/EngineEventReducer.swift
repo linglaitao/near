@@ -360,6 +360,17 @@ final class EngineEventReducer {
         let source = event.data["source"] as? [String: Any]
         if let kind = source?["kind"] as? String, kind != "user" { return nil }
 
+        // **把我们自己发出去的 requestId 挂在消息上。**
+        //
+        // `MessageSourceMap` 里 `'user-rpc': { kind: 'user'; rpcId: SessionRequestId; … }`
+        // —— 引擎会把它收到的那个 requestId 原样还回来。这是**唯一能把
+        // 「引擎这条消息」和「我本地画的乐观气泡」一对一配上**的东西。
+        //
+        // 以前靠文本比（`optimistic[text]`），连发两条一样的话时后一条会把
+        // 前一条的键顶掉，于是引擎推回来删错了对象 —— 现象就是主人报的
+        // 「发消息有几率把上句消息一起发出来，后端只有一条」
+        let rpcId = source?["rpcId"] as? String
+
         let content = event.data["content"] as? [[String: Any]] ?? []
         var parts: [String] = []
         var images: [Data] = []
@@ -381,7 +392,8 @@ final class EngineEventReducer {
         }
         let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !images.isEmpty else { return nil }
-        return ChatMessage(role: .me, text: text, images: images, origin: .history)
+        return ChatMessage(role: .me, text: text, images: images,
+                           origin: .history, rpcId: rpcId)
     }
 
     // MARK: - assistant/attempt

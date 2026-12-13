@@ -1,23 +1,33 @@
-fix(ios): 工具清单页全红叉是我改坏的 —— 比对该用裸名
+fix(ios): 乐观气泡按 rpcId 去重（「发消息把上句一起发出来」的真因）
 
-843992c 那版我把自测的比对从裸名改成了公开名（mcp__near-local__xxx），
-结果整页每条都标红。
+主人报：「发消息有几率把上句消息一起发出来，后端正常就一条新消息」。
 
-原因：自测是**直连 App 自己的 /mcp**（NearMCPServer），完全没经过引擎。
-引擎那层 mcp__<serverName>__<rawName> 的重命名（dsh-mcp-client/lib/index.js:97）
-发生在它自己拉完列表之后 —— NearMCPServer.toolList 返回的就是 $0.json 的裸名。
-拿公开名去比裸名列表，一条都对不上。
+根因：`AppStore.optimistic` 是 `[String: UUID]`，**用消息文本当键**。
 
-**假警报比不显示更坏**：它把真问题淹掉，还让人以为全废了。
+    optimistic[text] = mine.id
 
-改回裸名比对，并把页面文案讲清边界：
-- 绿 = 「端点自测通过：这 N 条都在 App 的 /mcp 上列得出来」
-- 下面补一句灰字：「这只证明 App 里确实有，不证明引擎收到了」
-  引擎那头没有接口能问，谁在这页写「AI 能用」都是编的
+连说两句一样的话（"嗯""好""继续"太常见）第二句把第一句的键顶掉：
 
-self-test 断言改成按花括号配平切出比对块、整块不许出现 publicName，
-而不是搜某个具体表达式 —— 第一版断言按表达式搜，跟我写错的那个形态
-长得不像，反向测试时根本没抓到（空转）。
-现在 probe3 注入当时的错误写法，能稳定抓到。
+    发「好」第 1 次 → optimistic["好"] = A，屏幕上有 A
+    发「好」第 2 次 → optimistic["好"] = B（A 的键被顶掉），屏幕上有 A、B
+    引擎推第 1 句回来 → removeValue("好") 拿到 B，删的是 B！
+    结果：A 留着 + 引擎那条追加 → 屏幕上两条一样的
 
-per-tool 那个勾叉也一并改回裸名。
+鱼袋的做法（`PromptRequest.swift`）是给每条 prompt 自造 requestId，
+引擎在 `user/message` 的 `source.rpcId` 里原样还回来
+（`MessageSourceMap` 的 `'user-rpc': { kind: 'user'; rpcId: SessionRequestId; }`），
+拿它一对一配上，文本撞不撞都无所谓。
+
+改动：
+- EngineChatService.newRequestId() —— 照鱼袋格式 `near:app:<uuid>`
+- stream(...) / steer(...) 都收 requestId，交给调用方决定
+- ChatMessage 加 rpcId 字段（读自 source.rpcId），等值判断也比它
+- optimistic 改成按 rpcId 存；另开 optimisticLoose 按文本排队兜底，
+  只给「引擎没回 rpcId」的老记录用，先进先出
+- takeOptimistic：**先 rpcId 后文本**，顺序反了就会配错
+- send() / steerNow() 都改成先造 requestId → 登记 → 画气泡
+- 插话失败改走 forgetOptimistic，两本账一起清（原来只清一本会留孤儿）
+
+自检加四条：登记必须带 rpcId、不许再出现 optimistic[text]（剔注释后查）、
+发消息前先造 requestId、user/message 的 source.rpcId 真的被读出来。
+配 probe4 反向测试验证过能抓到当时的错法。

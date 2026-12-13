@@ -172,6 +172,16 @@ struct ChatMessage: Identifiable, Equatable {
     /// 本地乐观更新的那条没有 seq（它还没进引擎日志），是 nil
     var engineSeq: Int? = nil
 
+    /// **我们自己发出去的 requestId**（`session/prompt` 的 `requestId`）。
+    ///
+    /// 引擎在 `user/message` 的 `source.rpcId` 里把它原样还回来
+    /// （`MessageSourceMap` 的 `'user-rpc': { kind: 'user'; rpcId: … }`）。
+    /// 这是唯一能把「引擎推回来的这条」和「我本地画的乐观气泡」一对一配上的东西。
+    ///
+    /// 以前靠文本比，连发两条一模一样的话就会配对错 —— 现象是
+    /// 「发消息有几率把上句消息一起发出来，后端只有一条」
+    var rpcId: String? = nil
+
     /// **手写等值，别用合成的。**
     ///
     /// 合成版会逐字比 `text` / `thinking` / `images`。而流式回复一秒来几十片，
@@ -186,6 +196,7 @@ struct ChatMessage: Identifiable, Equatable {
         if a.role != b.role { return false }
         if a.origin != b.origin { return false }
         if a.engineSeq != b.engineSeq { return false }
+        if a.rpcId != b.rpcId { return false }
         if a.text.count != b.text.count { return false }
         if a.thinking.count != b.thinking.count { return false }
         if a.images.count != b.images.count { return false }

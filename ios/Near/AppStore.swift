@@ -112,9 +112,21 @@ final class AppStore: ObservableObject {
     private var pushedPhase = ""
 
     /// 乐观更新：已经画到屏幕上、但引擎还没回 `user/message` 的那几条。
-    /// 键是那条气泡的本地 id。引擎的正式条目一到就把它顶掉 ——
-    /// **宁可晚半秒出现，也不许一个内容两条**
+    ///
+    /// **键是我们自己发出去的那个 `requestId`**，不是文本。
+    ///
+    /// 为什么不能用文本：以前 `optimistic[text] = id`，连发两条一模一样的话
+    /// （"嗯""好""继续"这种太常见了）第二句会把第一句的键顶掉。引擎随后把
+    /// 第一句推回来，`removeValue(forKey:)` 拿到的是**第二句的 id**，于是删错
+    /// 对象 —— 屏幕上第一句留着，引擎那条又追加进来，主人看到的就是
+    /// **「发消息有几率把上句消息一起发出来，后端只有一条」**。
+    ///
+    /// 引擎会把 requestId 原样放回 `user/message` 的 `source.rpcId`，
+    /// 所以这是一对一、不会撞的（`MessageSourceMap` 的 `user-rpc`）
     private var optimistic: [String: UUID] = [:]
+    /// 没拿到 rpcId 时的兜底：按 (role, text) 排队。
+    /// 只给「引擎没回 rpcId」的老记录用，新发出的都有 id
+    private var optimisticLoose: [String: [UUID]] = [:]
 
     /// 还没刷进 `items` 的事件。见 `ingest(_:)` —— 攒 80ms 一起收口，
     /// 不然每个分片都全屏重绘一次，主线程会饱和
@@ -310,12 +322,17 @@ final class AppStore: ObservableObject {
         // 1. **先订阅。** 不看在不在跑 —— 快照和后续帧都走这条流
         EngineChatService.shared.ensureFollowing()
 
-        // 2. 再问引擎它现在到底在不在跑。手上没这条记录（冷启动直接点进来）
-        //    就整表读一次
+        // 2. **无条件重读一次列表。**
+        //
+        // 以前这里是 `if 列表里没有这条 { refreshSessions() }` —— 也就是
+        // 「重进一个已有会话」永远不刷新，读的是内存里那份旧快照。
+        // 而 `running` 是写盘记录，工具正跑着时它还是 false。
+        // 两件事叠在一起就是主人报的：
+        //   **「会话在跑，重新进会话会直接显示已完成」**
+        //
+        // 现在每次进会话都问一次。多一次一元 RPC，换来真状态
         let state = EngineState.shared
-        if state.sessions.first(where: { $0.id == engineSessionId }) == nil {
-            await state.refreshSessions()
-        }
+        await state.refreshSessions()
         guard sessionId == engineSessionId else { return }   // 中途被切走了
 
         // 3. **只走 `applyRunState` 这一个写入口。**
@@ -1276,7 +1293,10 @@ final class AppStore: ObservableObject {
 
         if !collected.isEmpty {
             var next = items
-            for item in collected { Self.upsert(item, into: &next, optimistic: &optimistic) }
+            for item in collected {
+                Self.upsert(item, into: &next,
+                            optimistic: &optimistic, loose: &optimisticLoose)
+            }
             items = next          // 一次赋值 = 一次通知
         }
         // 这一批判出来的阶段，一次写进去
@@ -1298,9 +1318,10 @@ final class AppStore: ObservableObject {
     /// 批量版：在本地副本上改，不碰 `@Published`
     private static func upsert(_ item: ChatItem,
                                 into list: inout [ChatItem],
-                                optimistic: inout [String: UUID]) {
+                                optimistic: inout [String: UUID],
+                                loose: inout [String: [UUID]]) {
         if case .msg(let m) = item, m.role == .me {
-            if let pid = optimistic.removeValue(forKey: m.text),
+            if let pid = Self.takeOptimistic(for: m, from: &optimistic, loose: &loose),
                let i = list.firstIndex(where: { $0.id == pid }) {
                 list.remove(at: i)
             }
@@ -1312,13 +1333,64 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 从待确认表里摘掉「引擎刚推回来的这条」对应的本地气泡，返回它的 id。
+    ///
+    /// **先按 rpcId 找，找不到才退回按文本排队。** 两步顺序不能反：
+    /// 按文本找会在同一天连说两句一样的话时配错对象（删了新的、留下旧的），
+    /// 那正是「把上句一起发出来」的来源
+    private static func takeOptimistic(for m: ChatMessage,
+                                       from map: inout [String: UUID],
+                                       loose: inout [String: [UUID]]) -> UUID? {
+        if let rid = m.rpcId, !rid.isEmpty, let pid = map.removeValue(forKey: rid) {
+            return pid
+        }
+        // 兜底：引擎没给 rpcId（老记录 / 别的来源）。按文本**先进先出**，
+        // 这样连说两句一样的话时，先回来的配先发出的那条
+        let key = Self.looseKey(m.text)
+        if var queue = loose[key], !queue.isEmpty {
+            let pid = queue.removeFirst()
+            if queue.isEmpty { loose.removeValue(forKey: key) } else { loose[key] = queue }
+            return pid
+        }
+        return nil
+    }
+
+    /// 兜底表的键。空文本（纯图片消息）单独归一组 —— 不然两张图会互相顶
+    private static func looseKey(_ text: String) -> String {
+        text.isEmpty ? "\u{0}image" : text
+    }
+
+    /// 登记一条「已经画上屏、等引擎确认」的气泡。
+    ///
+    /// 两本账都记：rpcId 那本精确、文本那本排队兜底
+    private func registerOptimistic(_ m: ChatMessage) {
+        if let rid = m.rpcId, !rid.isEmpty {
+            optimistic[rid] = m.id
+        }
+        let key = Self.looseKey(m.text)
+        optimisticLoose[key, default: []].append(m.id)
+    }
+
+    /// 撤销一条登记（插话失败、气泡要撤掉时用）。
+    /// 两本账都得清 —— 只清一本，另一本会留个孤儿 id 在那儿
+    private func forgetOptimistic(_ m: ChatMessage) {
+        if let rid = m.rpcId, !rid.isEmpty {
+            optimistic.removeValue(forKey: rid)
+        }
+        let key = Self.looseKey(m.text)
+        if var queue = optimisticLoose[key] {
+            queue.removeAll { $0 == m.id }
+            if queue.isEmpty { optimisticLoose.removeValue(forKey: key) } else { optimisticLoose[key] = queue }
+        }
+    }
+
     /// 按 id 就地替换，没有就追加。
     ///
     /// 引擎的 `user/message` 回来时，把同一句话的**乐观条目**摘掉 ——
     /// 不摘就是界面上两条一模一样的话
     private func upsert(_ item: ChatItem) {
         if case .msg(let m) = item, m.role == .me {
-            if let pid = optimistic.removeValue(forKey: m.text),
+            if let pid = Self.takeOptimistic(for: m, from: &optimistic, loose: &optimisticLoose),
                let i = items.firstIndex(where: { $0.id == pid }) {
                 items.remove(at: i)
             }
@@ -1475,6 +1547,11 @@ final class AppStore: ObservableObject {
         optimistic = optimistic.filter { entry in
             items.contains(where: { $0.id == entry.value })
         }
+        // loose 表是「同一句话排队」的那份，删消息后要一起把孤儿摘掉
+        optimisticLoose = optimisticLoose.compactMapValues { ids in
+            let alive = ids.filter { id in items.contains(where: { $0.id == id }) }
+            return alive.isEmpty ? nil : alive
+        }
         isEmptySession = items.isEmpty
         persistSession()
     }
@@ -1502,6 +1579,10 @@ final class AppStore: ObservableObject {
         items = keep
         optimistic = optimistic.filter { entry in
             keep.contains(where: { $0.id == entry.value })
+        }
+        optimisticLoose = optimisticLoose.compactMapValues { ids in
+            let alive = ids.filter { id in keep.contains(where: { $0.id == id }) }
+            return alive.isEmpty ? nil : alive
         }
         isEmptySession = keep.isEmpty
         chromeHidden = false
@@ -1633,8 +1714,8 @@ final class AppStore: ObservableObject {
     ///      一个写入点
     ///
     /// **先画气泡是有账要还的**：引擎收到 steer 之后会把这条当成
-    /// `user/message` 推回来，reducer 再画一条 `.me` —— 不登记 `optimistic`
-    /// 就会重复。所以这里跟 `send()` 一样先记 `optimistic[text] = mine.id`
+    /// `user/message` 推回来，reducer 再画一条 `.me` —— 不登记就会重复。
+    /// 登记走 rpcId（跟 `send()` 同一条规矩），不拿文本当键
     private func steerNow() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1651,15 +1732,18 @@ final class AppStore: ObservableObject {
         pendingImages = []
 
         // 先画出来：按了发送，屏幕上必须立刻有反应，不能等引擎回话
-        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures)
-        if !text.isEmpty { optimistic[text] = mine.id }
+        let reqId = EngineChatService.newRequestId()
+        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
+                               rpcId: reqId)
+        registerOptimistic(mine)
         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
             items.append(.msg(mine))
         }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let why = await EngineChatService.shared.steer(text: text, images: pictures)
+            let why = await EngineChatService.shared.steer(text: text, images: pictures,
+                                                           requestId: reqId)
             guard let why else {
                 // 进去了。给一句很轻的反馈 —— 主人得知道这句是插进去的，
                 // 不是排到下一轮去了
@@ -1678,7 +1762,7 @@ final class AppStore: ObservableObject {
             // 模型下一句不会理它。主人会以为她装没听见。
             // `roundKey(for:)` 是往回找最近一条 `.me`，删掉这条正好让这一轮
             // 的键回到上一条，轮次切分不受影响
-            if !text.isEmpty { optimistic.removeValue(forKey: text) }
+            forgetOptimistic(mine)
             withAnimation(.easeOut(duration: 0.18)) {
                 items.removeAll { item in
                     if case .msg(let m) = item { return m.id == mine.id }
@@ -1767,8 +1851,13 @@ final class AppStore: ObservableObject {
         collapseOnNewInputIfNeeded()
         // 图片在本地留一份，界面才画得出来。base64 就是原始字节
         let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
-        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures)
-        optimistic[text] = mine.id
+        // **先造 requestId，再用它登记。** 引擎会把同一个 id 放回
+        // `user/message` 的 `source.rpcId`，回来时靠它一对一配上 ——
+        // 用文本当键会在连说两句一样的话时配错对象
+        let reqId = EngineChatService.newRequestId()
+        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
+                               rpcId: reqId)
+        registerOptimistic(mine)
         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
             items.append(.msg(mine))
         }
@@ -1808,7 +1897,8 @@ final class AppStore: ObservableObject {
             do {
                 let stream = EngineChatService.shared.stream(text: text,
                                                              appSession: Self.appSessionKey(sessionId),
-                                                             images: images)
+                                                             images: images,
+                                                             requestId: reqId)
                 for try await piece in stream {
                     if Task.isCancelled { break }
                     // 正文不进这里 —— reducer 已经画好了。这里只借分片的节奏
