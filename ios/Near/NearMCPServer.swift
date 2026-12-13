@@ -313,43 +313,27 @@ final class NearMCPServer {
     /// 找 `phone_info` 可执行文件，PATH 里没有就回主人「命令不存在、工具列表无此项」，
     /// 还顺手猜是不是鸿蒙 ArkTS 的 deviceInfo 模块 —— 全错。**它手上就有这个工具。**
     ///
-    /// 所以这几句必须写死：
-    ///   1. 这是工具，不是命令，别去 shell 找
-    ///   2. 引擎给它的名字带前缀 `mcp__near-local__`
-    ///   3. PATH 里没有 ≠ 不存在
-    ///   4. 它跑在用户 iPhone 上的一个 Node 沙箱里，**碰不到手机硬件**，
-    ///      要硬件数据只能调这些工具
+    /// **刻意写得很短。** 这段话进每一轮请求的上下文（工具定义 + 系统提示都排在
+    /// 历史前面，改一个字就断缓存），所以只留模型**不看就会犯错**的三条：
+    ///   ① 是工具不是命令、别去 shell 找
+    ///   ② 公开名带 `mcp__near-local__` 前缀
+    ///   ③ 权限没给时该怎么跟用户说
     ///
-    /// 不写这些，它每次都会先绕一圈 shell 再回来跟主人道歉。
-    /// **注意作用范围**：这段话只进「用到这个 MCP server 的会话」的上下文，
-    /// 不是全局系统提示词 —— 跟以前误写 `workspace/AGENTS.md` 那次的污染
-    /// 不是一回事（那次连普通闲聊都被要求「提目标」）
+    /// 砍掉的：Node 沙箱跑在 App 里、碰不到 deviceInfo/getprop/IMEI 那段。
+    /// 那些它自己一探就明白，而且真探了也不会有后果 —— 不值得每轮付一次钱。
+    ///
+    /// **作用范围**：只进「用到这个 MCP server 的会话」，不是全局系统提示词
+    /// （以前误写 `workspace/AGENTS.md` 那次是全局的，连普通闲聊都被要求「提目标」）
     static var instructions: String {
         let full = """
-            This server gives you tools that reach the iPhone the app is running on. \
-            They run inside the native app, not in your sandbox.
+            You have tools that read this iPhone. They run in the app, not in your bash sandbox.
 
-            Read this before you answer anything about the device, the calendar, \
-            the clipboard, photos, music, or location:
-
-            1. These are TOOL CALLS, not shell commands. Do not run `bash`/`which`/`ls` \
-            looking for an executable with the same name. There is no `phone_info` binary \
-            and there never will be — the capability is the tool, nothing else.
-            2. Their model-facing names carry the prefix `mcp__near-local__`. For example \
-            the tool whose short name is `phone_info` is called \
-            `mcp__near-local__phone_info`. Use that full name.
-            3. "Not in PATH" proves nothing here. Your `PATH` is a stripped sandbox path \
-            (`/usr/bin:/bin`). Device facts are simply not visible from the shell.
-            4. You are a Node process inside the app's own sandbox. You cannot read \
-            `deviceInfo`, `batteryInfo`, `getprop`, IMEI, the serial number, or the \
-            screen resolution directly — no such API is injected, and guessing is worse \
-            than saying you do not know.
-            5. When a device question comes in, call the matching tool first and answer \
-            from its output. If the tool is missing from your list, say exactly that: \
-            "that tool is not registered" — not "the command does not exist".
-            6. These tools may need a one-time system permission. If a tool answers \
-            "no permission", tell the user to grant it in the app: Settings → 能力 → \
-            系统权限.
+            1. Call them as tools. There is no `phone_info` command and no device API in your \
+            shell — "not in PATH" proves nothing here.
+            2. Their model-facing names are `mcp__near-local__<name>` (e.g. \
+            `mcp__near-local__device_status`).
+            3. If one answers "no permission", tell the user to grant it in Settings → 能力 → \
+            系统权限. Do not retry until they say it is on.
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——

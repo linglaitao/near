@@ -218,9 +218,23 @@ const toolsPage = (() => {
 check('MCP initialize 带 instructions（唯一能单独喂模型的通道）',
       mcp.includes('result["instructions"] = Self.instructions') &&
       mcp.includes('static var instructions: String'));
-check('instructions 写明这是工具不是 shell 命令',
-      /TOOL CALLS, not shell commands/i.test(mcp) &&
-      mcp.includes('mcp__near-local__'));
+// 只查「三个要点在不在」，不查原句 —— 原句以后会改措辞，
+// 绑死原句等于每次改文案都要跟着改断言（那反过来会让人不愿意改文案）
+check('instructions 三个要点齐（工具不是命令 / 前缀 / 权限怎么说）',
+      /Call them as tools/.test(mcp) &&
+      mcp.includes('not in PATH') &&
+      mcp.includes('mcp__near-local__') &&
+      mcp.includes('no permission'));
+// **长度盯住**：这段话进每一轮请求，涨一倍就是账单涨一倍
+const instr = (() => {
+  const i = mcp.indexOf('static var instructions: String {');
+  const j = mcp.indexOf('let full = """', i);
+  const k = mcp.indexOf('"""', j + 13);
+  return j < 0 || k < 0 ? '' : mcp.slice(j + 13, k);
+})();
+check('instructions 足够短（不进上下文白烧钱）',
+      instr.length > 0 && Buffer.byteLength(instr.trim()) < 900,
+      '实际 ' + Buffer.byteLength(instr.trim()) + ' 字节');
 check('工具清单页显示公开名（模型实际用它调）',
       toolsPage.includes('static func publicName(') &&
       toolsPage.includes('模型用它调：'));
