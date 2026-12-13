@@ -22,6 +22,12 @@ const RENAMED = [
   ['URLsForDirectory', 'urls(for:'],
 ];
 
+// **Swift 里不能手调 CF 的内存管理函数。**
+// `CFRelease` / `CFRetain` 在 Swift 里被标成 unavailable：
+//   error: 'CFRelease' is unavailable: Core Foundation objects are automatically memory managed
+// 想显式管内存得用 `Unmanaged`，但在 ARC 环境里绝大多数时候根本不用管。
+const CF_MEMORY = ['CFRelease', 'CFRetain', 'CFAutorelease'];
+
 let bad = 0;
 for (const f of files) {
   const lines = readFileSync(DIR + '/' + f, 'utf8').split('\n');
@@ -33,6 +39,12 @@ for (const f of files) {
       // 已经改对的形态：同一行里有那个参数标签
       if (line.includes(swiftLabel)) continue;
       console.log('✗ ' + f + ':' + (i + 1) + ' —— ObjC 名不能直接用');
+      console.log('    ' + line.trim());
+      bad++;
+    }
+    for (const fn of CF_MEMORY) {
+      if (!new RegExp('(^|[^\\w])' + fn + '\\s*\\(').test(line)) continue;
+      console.log('✗ ' + f + ':' + (i + 1) + ' —— ' + fn + ' 在 Swift 里不可用（ARC 自动管）');
       console.log('    ' + line.trim());
       bad++;
     }

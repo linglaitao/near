@@ -1,6 +1,5 @@
 import Foundation
 import MachO
-import CoreFoundation
 
 // MARK: - 沙盒扩展可行性探针
 //
@@ -141,10 +140,10 @@ enum NearSandboxProbe {
         let copyValue = unsafeBitCast(copyPtr, to: CopyValueFn.self)
 
         guard let task = create(nil) else { return nil }
-        // `SecTaskRef` 是 CFType，得自己 release。
-        // 用 `CFRelease` 要 import CoreFoundation（Foundation 已经带了），
-        // 别再写 `Unmanaged` —— CFType 不是 Swift 对象，混着转会出麻烦
-        defer { CFRelease(task) }
+        // **不要 CFRelease。** Swift 里 Core Foundation 对象是自动内存管理的
+        // （`'CFRelease' is unavailable: Core Foundation objects are automatically
+        // memory managed` —— 编挂过一次）。`SecTaskRef` 用 CFTypeRef 接过来，
+        // 离开作用域自己就放了
 
         let key = "com.apple.security.application-groups" as CFString
         // 出错分支不关心：拿不到就是 nil，跟「没有」一样处理
