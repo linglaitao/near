@@ -1071,9 +1071,84 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// **`history` 参数已经删了**：以前每轮把前端的对话数组重发一遍，那是
     /// 前端自己维护的第二本账。引擎那边有 session，`session/prompt` 只送这一句，
     /// 上下文由引擎自己按日志拼 —— 前端再塞一份只会重复
+    /// 发一句，收这一轮的流。
+    ///
+    /// 真实在跑的是 `beginStream`：`stream()` 只是名字上的入口
+    /// （`AppStore` 那边认这个名字），逻辑一行没多
     func stream(text: String,
                 appSession: String,
                 images: [EngineImage] = []) -> AsyncThrowingStream<ChatService.Piece, any Error> {
+        beginStream(text: text, appSession: appSession, images: images)
+    }
+
+    /// **插话：把这句话塞进正在跑的那一轮。**
+    ///
+    /// 引擎侧真有这条（`dsh-api-session-controller/lib/index.js:868`）：
+    /// ```
+    /// if (request.mode === "steer") agent.steer(message);
+    /// else agent.followup(message);
+    /// ```
+    /// 也就是 `session/prompt` 的 `mode` 填 `steer` 就进当前轮。
+    ///
+    /// **限制（引擎自己写的，`index.js:943`）**：
+    /// ```
+    /// if (action.kind === "steer" && (target !== "next-turn" || agent.status !== "running"))
+    ///     throw new RemoteError("session/steer-unavailable", ...)
+    /// ```
+    /// 只有「这轮确实还在 running」才收得住。
+    ///
+    /// **这里不做「我先判它有没有在跑」的前置检查。** 试过一版，去问了
+    /// `EngineState.isRunning`，结果是两套判断打架：界面的 live 状态在 socket
+    /// 断开时会被 `forgetLiveRunning()` 清掉，那一刻引擎其实还在跑，而本地判
+    /// false —— 一句话白白退回输入框。**谁在跑，引擎比我们清楚**，
+    /// 让它回 `steer-unavailable` 才是唯一权威。
+    ///
+    /// **这条不另起读循环。** 正文和运行态都从当前那条唯一的
+    /// `session/observeEvent` 上来（见 `readLoop`）—— 再开一条去抢 socket，
+    /// 两边的 `receive()` 会把帧互相吞掉。所以这里只负责把 prompt 发出去，
+    /// 帧照旧由原来的循环接。
+    ///
+    /// 返回 nil = 发出去了；返回字符串 = 为什么没插上（原文给人看）。
+    /// 注意「发出去了」等于引擎收下了这条 prompt，**不等于它已经读了** ——
+    /// 正在生成的那一段跑完它才会看到，这是 steer 的语义，不是缺陷
+    func steer(text: String, images: [EngineImage] = []) async -> String? {
+        guard let t = target else { return "引擎没起来" }
+        guard let sid = sessionId, !sid.isEmpty else { return "还没有会话，这句话只能当新消息发" }
+
+        do {
+            _ = try await rpc("session/prompt", args: [
+                "request": [
+                    "kind": "user",
+                    "requestId": UUID().uuidString,
+                    "sessionId": sid,
+                    "mode": "steer",
+                    "content": Self.promptContent(text: text, images: images)
+                ]
+            ], base: t.base)
+            return nil
+        } catch {
+            let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+            // `session/steer-unavailable` 是「这轮刚好在收尾」，不是故障 ——
+            // 分开说，让调用方能决定退回普通发送
+            if msg.contains("steer-unavailable") {
+                return "这一轮刚好在收尾，插不进去了"
+            }
+            // 会话没了 / 鉴权过期：跟 `beginStream` 的收尾同一个道理 ——
+            // 不清掉陈旧状态的话，后面每一条都会走这条失败的路
+            if msg.contains("session/not-found") || msg.contains("unauthorized")
+                || msg.contains("Session not found") {
+                sessionId = nil
+                boundAuth = nil
+                authCookie = ""
+                return "会话失效了（\(msg)），下一句会重开会话"
+            }
+            return msg
+        }
+    }
+
+    private func beginStream(text: String,
+                             appSession: String,
+                             images: [EngineImage]) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
             // **这一轮 socket 的代数，装在盒子里。**
             // `onTermination` 那个闭包要用它判断「我关的是不是自己那条」，

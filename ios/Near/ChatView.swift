@@ -104,6 +104,9 @@ struct ChatView: View {
     @State private var renameDraft = ""
     /// 一句轻提示，两秒自己消失
     @State private var toastText: String? = nil
+    /// 排队等显示的提示。现在有十几处直接给 `toastText` 赋值的老代码，
+    /// 它们各起一个定时器会互相清掉；队列让"多条一起来"变成"一句一句放"
+    @State private var toastQueue: [String] = []
     /// 选文件 / 选照片
     @State private var showFilePicker = false
     @State private var showPhotoPicker = false
@@ -283,27 +286,35 @@ struct ChatView: View {
         // `@Published` 就是「在视图更新期间发布变更」，SwiftUI 会警告，
         // 而且这一轮 body 可能被丢弃再重算一遍 —— 弹一下、抖一下，
         // 后面接的又是两次 WebView 的 updateUIView
+        // 三条提示（审批 / 提问卡 / 插话）都进同一个 toast 通道。
+        //
+        // **不能各写各的 `toastText`。** 三条 onChange 各设一个"两秒后清空"的
+        // 定时器，撞在一起就是：后一条把前一条顶掉，而前一条的定时器照样在跑，
+        // 两秒后把后一条也清了 —— 屏幕上那句闪一下就没了，谁也不知道出了什么事。
+        // `pushToast` 统一管队列和定时器：排队、一次只显示一条
         .onChange(of: store.approvalNotice) { v in
             guard let v, !v.isEmpty else { return }
-            Task { @MainActor in
-                store.approvalNotice = nil
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
-            }
+            store.approvalNotice = nil
+            pushToast(v)
         }
         // 提问卡的收场同理：撤回了 / 超时了 / 没送回去，都要说一声
         .onChange(of: store.userQuestionNotice) { v in
             guard let v, !v.isEmpty else { return }
-            Task { @MainActor in
-                store.userQuestionNotice = nil
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = v }
-            }
+            store.userQuestionNotice = nil
+            pushToast(v)
+        }
+        // 插话成功：同一通道，内容轻 —— 它不是"出事了"，
+        // 只是告诉主人这句塞进当前轮了
+        .onChange(of: store.steerNotice) { v in
+            guard let v, !v.isEmpty else { return }
+            store.steerNotice = nil
+            pushToast(v)
         }
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
             GazeTracker.shared.uninstall()
-        }
-        .fullScreenCover(isPresented: $showMap) {
+        }        .fullScreenCover(isPresented: $showMap) {
             CyberMapView()
                 .environmentObject(store)
         }
@@ -351,9 +362,21 @@ struct ChatView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { toastText = nil }
+                            // 只有还是这一句才清：期间来了新的就别把新的吃掉
+                            guard toastText == t else { return }
+                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                                toastText = nil
+                            }
                         }
                     }
+            }
+        }
+        // 一句消失后接着放队列里的下一句。放在这儿而不是在 pushToast 里起定时器：
+        // 老的十几处直接给 `toastText` 赋值的地方也能自动接上队，不用一处一处改
+        .onChange(of: toastText) { v in
+            guard v == nil, !toastQueue.isEmpty else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                showNextToast()
             }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
@@ -392,6 +415,32 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 轻提示
+
+    /// 把提示塞进队列。**忙碌时不抢屏**：当前那句显示完，`onChange` 会叫下一句。
+    ///
+    /// 为什么不在这个函数里起定时器：老的十几处直接给 `toastText` 赋值，
+    /// 它们各自带一个 `onAppear` 的 1.8 秒定时器。两边都管定时器就会互相清掉 ——
+    /// 后一句刚显示就被前一句的定时器抹掉，屏幕上闪一下什么都不剩。
+    /// 现在只有一条规则：**谁写进 `toastText` 谁负责显示 1.8 秒，
+    /// 队列只负责「下一句什么时候轮到」**
+    @MainActor
+    private func pushToast(_ text: String) {
+        if toastText == nil && toastQueue.isEmpty {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = text }
+        } else {
+            toastQueue.append(text)
+        }
+    }
+
+    /// 从队里取下一句放出来
+    @MainActor
+    private func showNextToast() {
+        guard toastText == nil, !toastQueue.isEmpty else { return }
+        let next = toastQueue.removeFirst()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = next }
     }
 
     // MARK: - 键盘
@@ -2500,8 +2549,12 @@ struct ChatView: View {
             .buttonStyle(GlassPressStyle())
             .contentShape(Rectangle())
 
-            // 多行自适应：最多五行，再多就在里面滚
-            TextField("和她说点什么", text: $store.input, axis: .vertical)
+            // 多行自适应：最多五行，再多就在里面滚。
+            //
+            // **占位文字跟着忙不忙变。** 一轮在跑的时候回车不再是"发新消息"，
+            // 而是插进当前那一轮 —— 不写出来的话，主人会以为发送框坏了
+            TextField(store.busy ? "插一句进去（回车）" : "和她说点什么",
+                      text: $store.input, axis: .vertical)
                 .font(.system(.callout))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1...5)
@@ -2512,21 +2565,35 @@ struct ChatView: View {
                 .padding(.vertical, 4)
 
             Button {
+                // **忙的时候这颗按钮一分为二。**
+                //
+                // 以前 `busy` 一律变成「停止」—— 于是想插话的人只能先掐掉整轮
+                // 再重说。现在：框里有字就是「插话」，框里空着才是「停止」。
+                // 判据只看输入框有没有东西，不看别的 —— 这样点下去会做什么
+                // 永远跟屏幕上写着的一致
                 if store.busy {
-                    store.cancel()
+                    let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !store.pendingImages.isEmpty
+                    if hasDraft { sendWithAttachments() } else { store.cancel() }
                 } else {
                     sendWithAttachments()
                 }
             } label: {
+                let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !store.pendingImages.isEmpty
+                // 忙、且框里有字：这颗键是「插一句」，换成箭头；忙且空着才是停止
+                let showsSend = !store.busy || hasDraft
                 ZStack {
                     Circle()
-                        .fill(store.busy ? Palette.fail : (sendBlocked ? Palette.dotGray : Palette.iconDeep))
+                        .fill(showsSend
+                              ? (sendBlocked ? Palette.dotGray : Palette.iconDeep)
+                              : Palette.fail)
                         .frame(width: 34, height: 34)
                         .shadow(
-                            color: (store.busy ? Palette.fail : Palette.inkDeep).opacity(0.25),
+                            color: (showsSend ? Palette.inkDeep : Palette.fail).opacity(0.25),
                             radius: 6, x: 0, y: 4
                         )
-                    Image(systemName: store.busy ? Icon.stop : Icon.send)
+                    Image(systemName: showsSend ? Icon.send : Icon.stop)
                         .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(.white)
                 }
@@ -3508,24 +3575,8 @@ struct QuestionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if item.options.isEmpty {
-                // 没有选项：只能自己写
-                TextField("自己写一个答案", text: binding(for: item.id), axis: .vertical)
-                    .font(.system(.footnote))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1...3)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Palette.cardSoft)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Palette.line, lineWidth: 1)
-                    )
-            } else {
-                VStack(spacing: 8) {
+            VStack(spacing: 8) {
+                if !item.options.isEmpty {
                     ForEach(item.options) { opt in
                         optionRow(item: item, option: opt)
                     }
@@ -3535,9 +3586,48 @@ struct QuestionCard: View {
                     Text("可以多选")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                // **选项之外永远留一条自填。**
+                //
+                // 以前只在「一个选项都没有」时才给输入框 —— 于是给了三四个选项的题
+                // 就变成了硬选一：主人想说的那句不在列表里，就只能选个最接近的，
+                // 或者干脆撤回整张卡。模型拿到的答案就是错的，而它不知道。
+                //
+                // 引擎协议本身就是 `{selected: [...], custom?: "..."}` 两个字段并存
+                // （见 `引擎接口地图.md` 4.3），所以这不是"额外功能"，是本来就有的一半。
+                selfFillField(item)
             }
         }
+    }
+
+    /// 自填框。`selected` 和 `custom` 在协议里是两个独立字段，
+    /// 所以可以既选了选项、又补一句自己的话
+    private func selfFillField(_ item: Q.Item) -> some View {
+        let hasOptions = !item.options.isEmpty
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(hasOptions ? "或者自己写一句" : "答案")
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+
+            TextField(hasOptions ? "想说的不在上面？写在这儿" : "自己写一个答案",
+                      text: binding(for: item.id), axis: .vertical)
+                .font(.system(.footnote))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1...3)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Palette.cardSoft)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Palette.line, lineWidth: 1)
+                )
+        }
+        .padding(.top, hasOptions ? 2 : 0)
     }
 
     private func optionRow(item: Q.Item, option: Q.Option) -> some View {

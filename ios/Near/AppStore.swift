@@ -50,6 +50,11 @@ final class AppStore: ObservableObject {
     /// 引擎正在跑（或正等人类回答）。**从 `EngineRunState` 推出来**，
     /// 不再靠前端 setState("incoming"/"thinking"/"writing") 自己猜
     @Published var busy: Bool = false
+    /// 插话成功时闪一下的提示。为 nil 就不显示。
+    /// 单独一个字段而不是塞进 `appendNotice`：插话成功是好事，
+    /// 不该在消息流里留一条系统提示把对话打断
+    @Published var steerNotice: String?
+    private var steerNoticeTask: Task<Void, Never>?
     /// 给状态条用的短码：idle / running / waiting / fail。
     /// ChatView 判 `stateKey == "idle"` 决定要不要显示 `stateText`
     @Published var stateKey: String = "idle"
@@ -1616,17 +1621,95 @@ final class AppStore: ObservableObject {
 
     // MARK: - 发送
 
-    /// 发一条。
+    /// **插话：一轮正跑着的时候，把这句话塞进当前这一轮。**
+    ///
+    /// 三条必须先想清的事：
+    ///   1. **插话不是新消息。** 它进的是引擎那边的当前轮，本地照实画成一条
+    ///      「我说的话」挂在轮中间，不新起一轮
+    ///   2. **插不进去要退回。** 引擎刚收尾那一刻会回 `session/steer-unavailable` ——
+    ///      那时这句话不该丢，气泡也要撤掉
+    ///   3. **不碰 busy / runState。** 这一轮还在跑，插话不改变它的运行态；
+    ///      乱改会让界面上「正在跑」的圆脸提前停。`busy` 只有 `applyRunState`
+    ///      一个写入点
+    ///
+    /// **先画气泡是有账要还的**：引擎收到 steer 之后会把这条当成
+    /// `user/message` 推回来，reducer 再画一条 `.me` —— 不登记 `optimistic`
+    /// 就会重复。所以这里跟 `send()` 一样先记 `optimistic[text] = mine.id`
+    private func steerNow() {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // **调试指令不进插话。** 动作 / 表情 / 状态 / 情绪只喂给角色，
+        // 一轮在跑的时候说「表情 happy」也不该塞给模型，让它回一句"好的我笑了"
+        if handleDebugCommand(text) { return }
+
+        guard !text.isEmpty || !pendingImages.isEmpty else { return }
+        input = ""
+        debugNotice = nil
+
+        let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
+        let pictures = pendingImages
+        pendingImages = []
+
+        // 先画出来：按了发送，屏幕上必须立刻有反应，不能等引擎回话
+        let mine = ChatMessage(role: .me, text: text, images: outgoingPictures)
+        if !text.isEmpty { optimistic[text] = mine.id }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            items.append(.msg(mine))
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let why = await EngineChatService.shared.steer(text: text, images: pictures)
+            guard let why else {
+                // 进去了。给一句很轻的反馈 —— 主人得知道这句是插进去的，
+                // 不是排到下一轮去了
+                steerNotice = "插进去了"
+                steerNoticeTask?.cancel()
+                steerNoticeTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { self?.steerNotice = nil }
+                }
+                return
+            }
+            // **没插上：把刚画的那条撤掉。**
+            //
+            // 留着它比不留更糟 —— 屏幕上有一条"我说了"的气泡，可引擎根本没收，
+            // 模型下一句不会理它。主人会以为她装没听见。
+            // `roundKey(for:)` 是往回找最近一条 `.me`，删掉这条正好让这一轮
+            // 的键回到上一条，轮次切分不受影响
+            if !text.isEmpty { optimistic.removeValue(forKey: text) }
+            withAnimation(.easeOut(duration: 0.18)) {
+                items.removeAll { item in
+                    if case .msg(let m) = item { return m.id == mine.id }
+                    return false
+                }
+            }
+            appendNotice("插话没成：\(why)（这句没发出去，重新按发送就是新消息）")
+            // 文字退回输入框，别让主人重打
+            if input.isEmpty { input = text }
+            if pendingImages.isEmpty { pendingImages = pictures }
+        }
+    }
+
+    /// 发一条新消息（新起一轮）。
     ///
     /// **这里只发指令，不画正文**：
-    ///   · 自己那句 → 先画一条乐观条目（`.local`），引擎的 `user/message` 一到就顶掉
+    ///   · 自己那句 → 先画一条乐观条目，引擎的 `user/message` 一到就顶掉
     ///   · 她的正文 → 全靠引擎的 `assistant/attempt` 事件，reducer 拼出来
     ///   · 忙不忙 → 全靠 `turn/start` / `turn/end`，前端不猜
     ///
-    /// 为什么乐观条目可以留：主人按下发送，屏幕上立刻要有反应。但它必须
-    /// **可去重** —— `optimistic` 记着它的 id，引擎那条一到就删它，绝不留两条。
+    /// **忙的时候不走这儿，走 `steerNow()`** —— 见下面那条注释
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // **调试指令第一步就拦。**
+        //
+        // 必须在忙闲分叉之前：动作 / 表情 / 状态 / 情绪这些只喂给角色（本地演出），
+        // 不进对话。以前它在 `busy` 分叉之后就晚了 —— 一轮在跑的时候说「表情 happy」
+        // 会被当成插话发给模型，它还得回一句"好的我笑了"
+        if handleDebugCommand(text) { return }
+
         // 只发图、没打字也要能发出去。
         //
         // **`busy` 卡死时自动松开。** 真实踩到的：第一条跑完 `turn/end` 没上来，
@@ -1636,7 +1719,17 @@ final class AppStore: ObservableObject {
         if busy, !runState.isRunning, !runState.blocksInput {
             busy = false
         }
-        guard !text.isEmpty || !pendingImages.isEmpty, !busy else { return }
+        // **忙的时候不是「不能发」，是「插话」。**
+        //
+        // 以前这里是 `guard ... , !busy else { return }` —— 一轮在跑时按发送
+        // 什么都不发生，输入框里的字也留在原地，看着像卡了。而引擎本来就支持
+        // 把话塞进当前那一轮（`session/prompt` 的 `mode: "steer"`，
+        // 见 `EngineChatService.steer` 里的实测依据），这条路一直空着没人走
+        if busy {
+            steerNow()
+            return
+        }
+        guard !text.isEmpty || !pendingImages.isEmpty else { return }
         input = ""
         debugNotice = nil
         // **每发一条，用时清零。**
@@ -1646,10 +1739,6 @@ final class AppStore: ObservableObject {
         // 之后只跟引擎给的值走
         elapsed = 0
         elapsedKnown = false
-
-        // 调试指令先拦一道：动作 / 表情 / 状态 / 情绪，只喂给角色（本地演出），
-        // **不进对话、不改运行态、不发给引擎**（见 `handleDebugCommand`）
-        if handleDebugCommand(text) { return }
 
         // 发消息时把沉下去的底栏叫回来
         if chromeHidden { chromeHidden = false }

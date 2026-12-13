@@ -349,6 +349,67 @@ check('RichText 按文本缓存切块与解析',
 check('流式滚动不再每片开弹簧动画',
       /\.onChange\(of: streamTailLength\) \{ _ in\s*\n\s*proxy\.scrollTo\("bottom", anchor: \.bottom\)\s*\n\s*\}/.test(chat));
 
+console.log('\n— 提问卡（主人：选项之外没有自定义输入框）—');
+// **有选项时也得能自己写。** 引擎协议本身就是 {selected, custom?} 两个字段并存
+// （`引擎接口地图.md` 4.3），只给选项等于把协议砍掉一半
+check('有选项时也留自填框',
+      chat.includes('selfFillField(item)') &&
+      chat.includes('"想说的不在上面？写在这儿"'));
+check('无选项时仍有自填框（文案没被换掉）',
+      chat.includes('"自己写一个答案"'));
+
+console.log('\n— 插话（忙的时候能塞进当前这一轮）—');
+const svcSteer = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
+check('有 steer 通道（session/prompt 的 mode: steer）',
+      /func steer\(text: String/.test(svcSteer) && svcSteer.includes('"mode": "steer"'));
+// steer 绝不能另起读循环：socket 上只能有一条 receive 在跑，两条会互吞帧
+check('steer 不另起读循环', (() => {
+  const i = svcSteer.indexOf('func steer(text: String');
+  const j = svcSteer.indexOf('private func beginStream');
+  if (i < 0 || j < 0) return false;
+  return !svcSteer.slice(i, j).includes('readLoop');
+})());
+// 忙的时候必须分叉到插话，不能又被 !busy 挡掉
+check('忙时 send 走插话而不是静默 return',
+      /if busy \{\s*\n\s*steerNow\(\)\s*\n\s*return\s*\n\s*\}/.test(store));
+// 插不进去要退回输入框，不能把话吃掉
+check('插话失败把文字退回输入框',
+      /if input\.isEmpty \{ input = text \}/.test(store));
+check('输入框占位文字随忙闲变',
+      chat.includes('store.busy ? "插一句进去（回车）" : "和她说点什么"'));
+// 忙时那颗按钮：框里有字 = 插话，空着 = 停止
+check('忙时发送键一分为二（有草稿插话/空着停止）',
+      chat.includes('let hasDraft = !store.input.trimmingCharacters') &&
+      chat.includes('if hasDraft { sendWithAttachments() } else { store.cancel() }'));
+// 乐观气泡要登记 optimistic，否则引擎把 user/message 推回来会画两条
+check('插话也登记 optimistic（不重复画气泡）',
+      /optimistic\[text\] = mine\.id/.test(store));
+// 插不进去要把刚画的气泡撤掉，不能让屏幕留着一条引擎没收的话
+check('插话失败把气泡撤掉',
+      /items\.removeAll \{ item in\s*\n\s*if case \.msg\(let m\) = item \{ return m\.id == mine\.id \}/.test(store));
+// steer 里不许自己判 isRunning：界面状态会因 socket 断开而误判，谁是权威是引擎
+check('steer 不自己判 isRunning（交给引擎回 steer-unavailable）',
+      !/guard .*isRunning/.test(svcSteer.slice(
+        svcSteer.indexOf('func steer(text: String'),
+        svcSteer.indexOf('private func beginStream'))));
+// 调试指令必须在忙闲分叉之前拦，不然忙时说「表情 happy」会发给模型
+check('调试指令在忙闲分叉之前拦', (() => {
+  const body = store.slice(store.indexOf('func send()'), store.indexOf('func send()') + 2000);
+  const iDebug = body.indexOf('handleDebugCommand');
+  const iBusy = body.indexOf('if busy {');
+  return iDebug > -1 && iBusy > -1 && iDebug < iBusy;
+})());
+// 三条提示共用一个 toast 队列，不许各写各的 toastText + 各起定时器
+check('三条提示走同一个 toast 队列',
+      chat.includes('pushToast(v)') &&
+      /private func pushToast\(/.test(chat) &&
+      /private func showNextToast\(/.test(chat));
+check('toast 自动消失只在 toastText 还是自己那句时才清', (() => {
+  const i = chat.indexOf('DispatchQueue.main.asyncAfter(deadline: .now() + 1.8)');
+  if (i < 0) return false;
+  return chat.slice(i, i + 300).includes('guard toastText == t else { return }');
+})());
+
 console.log('\n— 工具行 —');
 check('只有一条工具时直接铺开，不套「跑了 1 个」',
       chat.includes('if g.lines.count == 1, let only = g.lines.first'));
