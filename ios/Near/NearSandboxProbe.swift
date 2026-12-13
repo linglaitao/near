@@ -1,5 +1,6 @@
 import Foundation
 import MachO
+import CoreFoundation
 
 // MARK: - 沙盒扩展可行性探针
 //
@@ -79,10 +80,7 @@ enum NearSandboxProbe {
         // SecTask 读的是审计令牌里那份（系统真认的）；
         // 全能签这类重签工具会把 entitlements 埋进 Mach-O 签名段，SecTask 读不到，
         // 得自己扫（WQManager 的 `readMachOAppGroups` 就是干这个的）
-        if let task = SecTaskCreateFromSelf(nil),
-           let value = SecTaskCopyValueForEntitlement(
-               task, "com.apple.security.application-groups" as CFString, nil),
-           let groups = value as? [String], !groups.isEmpty {
+        if let groups = secTaskAppGroups(), !groups.isEmpty {
             r.signedGroups = groups
             r.fromSecTask = true
         } else if let groups = machOAppGroups(), !groups.isEmpty {
@@ -117,6 +115,41 @@ enum NearSandboxProbe {
             dlclose(selfHandle)
         }
         return r
+    }
+
+    // MARK: - SecTask 读 entitlements
+    //
+    // **`SecTaskCreateFromSelf` / `SecTaskCopyValueForEntitlement` 是私有 API**，
+    // SDK 里没有声明 —— 直接调会报 `cannot find ... in scope`（编挂过一次）。
+    // 这里用 `dlsym` 从 `Security` 框架里取函数指针，自己声明签名。
+    //
+    // 拿到了就说明重签保留了 entitlements；拿不到就退回扫 Mach-O（下面那段）
+
+    private typealias SecTaskRef = CFTypeRef
+
+    private static func secTaskAppGroups() -> [String]? {
+        guard let sec = dlopen("/System/Library/Frameworks/Security.framework/Security",
+                               RTLD_NOW | RTLD_LOCAL) else { return nil }
+        defer { dlclose(sec) }
+
+        typealias CreateFromSelfFn = @convention(c) (UnsafeMutableRawPointer?) -> SecTaskRef?
+        typealias CopyValueFn = @convention(c) (SecTaskRef?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> CFTypeRef?
+
+        guard let createPtr = dlsym(sec, "SecTaskCreateFromSelf"),
+              let copyPtr = dlsym(sec, "SecTaskCopyValueForEntitlement") else { return nil }
+        let create = unsafeBitCast(createPtr, to: CreateFromSelfFn.self)
+        let copyValue = unsafeBitCast(copyPtr, to: CopyValueFn.self)
+
+        guard let task = create(nil) else { return nil }
+        // `SecTaskRef` 是 CFType，得自己 release。
+        // 用 `CFRelease` 要 import CoreFoundation（Foundation 已经带了），
+        // 别再写 `Unmanaged` —— CFType 不是 Swift 对象，混着转会出麻烦
+        defer { CFRelease(task) }
+
+        let key = "com.apple.security.application-groups" as CFString
+        // 出错分支不关心：拿不到就是 nil，跟「没有」一样处理
+        guard let value = copyValue(task, key, nil) else { return nil }
+        return value as? [String]
     }
 
     // MARK: - 从 Mach-O 扫 entitlements
