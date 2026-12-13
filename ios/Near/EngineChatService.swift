@@ -1610,7 +1610,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 不是同一条"。这里补上那条映射，发消息就落回同一条会话
     func bindEngineSession(_ engineSessionId: String, appSession: String) {
         guard !engineSessionId.isEmpty else { return }
-        // **换会话必须把旧会话的订阅状态一起作废。**
+        // **换会话必须把旧会话的订阅状态一起作废，而且要真的告诉服务端停。**
         //
         // `observeStreamId` / `followCursor` / `eventsStreamId` 全是这个**全局单例**
         // 上的单个字段，不是按会话分的。只改 `sessionId` 的话：
@@ -1622,15 +1622,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 现象就是主人说的：点会话列表切过去，只有历史，正文一条都不来；
         // 得切后台再回来（socket 断、重连路径重订）才恢复。
         //
-        // 鱼袋没这个坑是因为它**一条会话一个 `SessionModel` 实例**，
-        // `followTask` / `cursor` 都是实例属性，切会话就是换实例。
-        // 我们这边是单例，只能在换绑定时手动把这些状态清干净。
+        // **光把本地 id 置 nil 不算关。** 那条 `session/follow` 是 socket 上的
+        // 一条逻辑流，本地丢掉 id 之后它还在服务端跑着 —— 切几次会话就积几条，
+        // 它们的帧都会被 `readLoop` 当 `other-stream` 丢进未知缓冲。
+        // 引擎那侧停一条流的帧是 `{type:"cancel", streamId}`
+        // （`dsh-api-gateway/lib/index.js:467`）。
+        //
+        // 鱼袋没这坑是因为它**一条会话一个 `SessionModel` 实例**，
+        // `followTask` / `cursor` 都是实例属性，切会话就是换实例、顺手 cancel。
         if sessionId != engineSessionId {
-            observeStreamId = nil
+            cancelObserveStream()
             followCursor = -1
             // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
-            // （审批/提问是全种会话共用的），**不清**。清了要重开一条，
-            // 而旧那条还在 socket 上，就成了两条抢帧
+            // （审批/提问是全种会话共用的），**不清**
         }
         sessionId = engineSessionId
         let k = sessionKey(appSession)
@@ -1643,11 +1647,39 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 不清会串：`ensureSession` 第一句就是 `if let sessionId { return it }`，
     /// 上一条会话的 id 还留着的话，新会话的第一句话会直接灌进**上一条**引擎会话，
     /// 界面看着是新的，引擎里全堆在旧的里面
+    /// 关掉当前这条 `session/follow` 逻辑流。
+    ///
+    /// **两件事都要做：**
+    ///   ① 发 `{type:"cancel", streamId}` 让服务端停
+    ///      （`dsh-api-gateway/lib/index.js:467` 就是停一条流的帧）
+    ///   ② 把本地标记清掉，否则 `syncObserveStream` 的 `guard observeStreamId == nil`
+    ///      永远不会再补新会话的订阅
+    ///
+    /// 发的动作是异步的，而调用点（换绑定）是同步的 —— 所以 fire-and-forget，
+    /// 失败也不等：这条流反正要作废了，发不出去顶多让服务端多跑一条没人读的流，
+    /// **不能因为发不出去就卡住本地标记**（那才是真正会让正文永远不来的）。
+    private func cancelObserveStream() {
+        guard let sid = observeStreamId else { return }
+        observeStreamId = nil
+        let frame: [String: Any] = ["type": "cancel", "streamId": sid]
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sendFrame(frame)
+            } catch {
+                // 失败只记日志：标记已经清了，新会话的订阅会重新开
+                self.recordUnknown("observe/cancel",
+                                   raw: ["streamId": sid, "error": "\(error)"],
+                                   note: "旧会话的 follow 没停掉，不影响本地重订")
+            }
+        }
+    }
+
     func unbindEngineSession() {
         sessionId = nil
         // 同 `bindEngineSession`：换会话/新会话都要把订阅状态作废，
-        // 不然下一条会话的 `session/follow` 会被 `guard observeStreamId == nil` 挡掉
-        observeStreamId = nil
+        // 而且要让服务端真停那条流（只丢本地 id 它还在跑）
+        cancelObserveStream()
         followCursor = -1
         // UserDefaults 里那条映射也得清 —— 只清内存的话 `ensureSession` 会捡回来，
         // 捡回来那条可能是老版本建的、工作目录还绑在宿主 Documents 上，

@@ -50,7 +50,16 @@ def read_key() -> str:
     return ""
 
 
-def call(key: str, model: str, prompt: str) -> tuple[int, str]:
+def call(key: str, model: str, prompt: str, max_tokens: int = 20000) -> tuple[int, str]:
+    """发一次请求。
+
+    **`max_tokens` 必须给。** 不给的话模型会一路输出到自己的上限，
+    审一份两千行的文件时能写几十秒甚至几分钟，中途被读超时掐断 ——
+    现象就是「HTTP 0: TimeoutError」，看着像服务挂了，其实是我们没设边界。
+    （2026-12-13 连续三次超时，查下来服务正常、小请求 200。）
+
+    超时也要给够：这是个长输出请求，60 秒不够。
+    """
     body = json.dumps({
         "model": model,
         "messages": [
@@ -58,6 +67,7 @@ def call(key: str, model: str, prompt: str) -> tuple[int, str]:
             {"role": "user", "content": prompt},
         ],
         "temperature": 1,
+        "max_tokens": max_tokens,
     }).encode("utf-8")
     req = urllib.request.Request(
         ENDPOINT, data=body,
@@ -65,9 +75,14 @@ def call(key: str, model: str, prompt: str) -> tuple[int, str]:
                  "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return 200, data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        text = choice["message"].get("content") or ""
+        # 截断了要如实说，别让人以为审完了
+        if choice.get("finish_reason") == "length":
+            text += "\n\n（⚠️ 输出被 max_tokens 截断，这一轮只审到一半）"
+        return 200, text
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
     except Exception as e:  # noqa: BLE001
@@ -121,4 +136,14 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # **控制台是 GBK 的，模型的输出里什么符号都可能有。**
+    # 不改的话 `print(out)` 会在 `⚠`、各种 emoji、甚至某些中文引号上抛
+    # UnicodeEncodeError —— 那时审已经审完了，只是打不出来，
+    # 但退出码是 1、看上去像失败（踩过一次，白重跑一遍六分钟的请求）。
+    # 换成 backslashreplace，编不了的就写成转义，正文一个字不丢。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

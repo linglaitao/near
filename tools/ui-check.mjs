@@ -389,27 +389,32 @@ console.log('\n— 切会话（订阅必须跟着换）—');
 // 切会话只改 sessionId 的话，`syncObserveStream` 的 `guard observeStreamId == nil`
 // 一看「已经挂着」就跳过 → 新会话永远不订阅 → 只有历史、正文一条不来。
 // 这是 audit-msg 找出的最重一条。
-check('换会话时把 observeStreamId 作废', (() => {
-  const i = svcSrc3.indexOf('func bindEngineSession');
-  if (i < 0) return false;
-  let depth = 0, end = svcSrc3.length;
-  for (let k = svcSrc3.indexOf('{', i); k < svcSrc3.length; k++) {
-    if (svcSrc3[k] === '{') depth++;
-    else if (svcSrc3[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+//
+// **而且光置 nil 不够**：那条 follow 是 socket 上的逻辑流，本地丢 id 之后
+// 服务端还在跑，切几次积几条（Kimi 审出来的）。必须发 cancel 帧。
+const bodyOf = (src, marker) => {
+  const i = src.indexOf(marker);
+  if (i < 0) return '';
+  let depth = 0, end = src.length;
+  for (let k = src.indexOf('{', i); k < src.length; k++) {
+    if (src[k] === '{') depth++;
+    else if (src[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
   }
-  const body = svcSrc3.slice(i, end);
-  return body.includes('observeStreamId = nil') && body.includes('followCursor = -1');
+  return src.slice(i, end);
+};
+check('换会话时关掉旧订阅（要发 cancel，不只是置 nil）', (() => {
+  const body = bodyOf(svcSrc3, 'func bindEngineSession');
+  return body.includes('cancelObserveStream()') && body.includes('followCursor = -1');
 })());
-check('unbind 也要把订阅状态作废', (() => {
-  const i = svcSrc3.indexOf('func unbindEngineSession');
-  if (i < 0) return false;
-  let depth = 0, end = svcSrc3.length;
-  for (let k = svcSrc3.indexOf('{', i); k < svcSrc3.length; k++) {
-    if (svcSrc3[k] === '{') depth++;
-    else if (svcSrc3[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
-  }
-  const body = svcSrc3.slice(i, end);
-  return body.includes('observeStreamId = nil') && body.includes('followCursor = -1');
+check('unbind 也要关掉旧订阅', (() => {
+  const body = bodyOf(svcSrc3, 'func unbindEngineSession');
+  return body.includes('cancelObserveStream()') && body.includes('followCursor = -1');
+})());
+check('cancelObserveStream 发的是 {type:"cancel", streamId}', (() => {
+  const body = bodyOf(svcSrc3, 'private func cancelObserveStream');
+  return body.includes('"type": "cancel"') &&
+         body.includes('"streamId"') &&
+         body.includes('observeStreamId = nil');  // 发不出去也要把标记清掉
 })());
 // `takeOptimistic` 走 rpcId 命中时也得清 loose 那份，
 // 否则队列越堆越长，后来没 rpcId 的消息会配到早已删掉的 id

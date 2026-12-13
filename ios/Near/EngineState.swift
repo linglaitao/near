@@ -110,21 +110,19 @@ final class EngineState: ObservableObject {
     func refreshSessions(force: Bool = false) async {
         // 下拉刷新和 onAppear 很容易同时打进来，只让一次在飞。
         //
-        // **但 `force` 时不能直接丢弃。** 原来这里无条件
-        // `guard !loading else { return }` —— 进会话那一刻引擎刚推过
-        // `api-session/status`（`noteEngineActivity` 的 1.2 秒去抖），
-        // 那次刷新正在飞，于是进会话这次**一个请求都没发**，
-        // 回来读的还是内存里那份旧 `sessions`。
-        // 主人报「会话在跑，重进显示已完成」有一半是这个。
+        // **`force` 时不能丢弃，但也不能各自开一个。**
         //
-        // 改法照鱼袋（`AppModel.readSessionList`）：不丢弃，等前一次结束再跑，
-        // 保证读到的至少是「发起时刻之后」的结果。
-        // 等的对象是那个 **in-flight Task**，不是轮询 `loading` 布尔 ——
-        // 轮询标志会有「刚醒、标志还没落地」的缝
-        if let running = inflight {
+        // 第一版写成「等前一次的 Task，然后自己创建 job」—— 一 await 就交出
+        // 主线程，两个 force 调用**会一起醒来**，各自建 job、后者覆盖 `inflight`，
+        // 于是请求照样并发：先回来的把 `loading` 放开，晚回来的又覆盖 `sessions`。
+        // （Kimi 审出来的）
+        //
+        // 现在改成**串行排队**：`await inflight` 之后**重新检查**，
+        // 直到轮到自己时前面确实没人了才发。`while` 而不是 `if`，就是补那个缝
+        while let running = inflight {
             guard force else { return }
             _ = await running.value
-            // 前一次可能刚把 loading 放开，继续往下自己问一次
+            // 醒来后回到循环顶重新看 —— 别人可能又接了一次
         }
 
         guard let base = NearEngine.shared.baseUrl,
