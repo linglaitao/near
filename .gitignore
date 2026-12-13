@@ -26,3 +26,6 @@ tools/.near-diff.txt
 
 tools/.review-*.md
 tools/.mm-endpoint.txt
+
+tools/.ipa-plist.bin
+tools/.git-msg.txt
