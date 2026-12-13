@@ -58,8 +58,12 @@ enum NearSandboxProbe {
         var r = Report()
 
         // ① App Group。**这是唯一的硬门**：拿不到就什么都别提
+        //
+        // Swift 里这个 API 叫 `containerURL(forSecurityApplicationGroupIdentifier:)`，
+        // 不是 ObjC 那个 `containerURLForSecurityApplicationGroupIdentifier`
+        // （直接写 ObjC 名会编挂：has been renamed to ...）
         let fm = FileManager.default
-        if let url = fm.containerURLForSecurityApplicationGroupIdentifier(groupID) {
+        if let url = fm.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
             r.groupContainer = url.path
         }
 

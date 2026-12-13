@@ -16,6 +16,7 @@ const CHECKS = [
   ['顶层结构配平', 'tools/swift-indent-brace.mjs', null],
   ['两句话挤一行', 'tools/swift-oneline.mjs', null],
   ['continuation 缺 return', 'tools/swift-continuation-return.mjs', null],
+  ['ObjC 名直接用', 'tools/swift-objc-name.mjs', null],
   ['CGRect/CGSize 混用', 'tools/swift-types.mjs', null],
   ['调了但没定义', 'tools/swift-undef.mjs', null],
   ['跨 actor 读', 'tools/swift-actor.mjs', null],
