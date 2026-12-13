@@ -171,7 +171,11 @@ final class AppStore: ObservableObject {
         // 换会话 = 换一条日志，游标必须归零，否则兜底轮询拿旧位置去要新会话的记录
         seqCursor.reset()
         EngineChatService.shared.stopPollBackup()
+        // **两本账都要清。** 只清 `optimistic` 会留下 `optimisticLoose` 里的
+        // 旧 id —— 换会话后第一条没有 rpcId 的 me 消息会命中那条陈旧记录，
+        // 删除落空、屏幕上多一条一样的话
         optimistic.removeAll()
+        optimisticLoose.removeAll()
         sessionId = ""
         isEmptySession = true
         // **审批 / 提问卡片也要收掉**。
@@ -322,17 +326,20 @@ final class AppStore: ObservableObject {
         // 1. **先订阅。** 不看在不在跑 —— 快照和后续帧都走这条流
         EngineChatService.shared.ensureFollowing()
 
-        // 2. **无条件重读一次列表。**
+        // 2. **无条件重读一次列表，而且要 force。**
         //
         // 以前这里是 `if 列表里没有这条 { refreshSessions() }` —— 也就是
         // 「重进一个已有会话」永远不刷新，读的是内存里那份旧快照。
-        // 而 `running` 是写盘记录，工具正跑着时它还是 false。
-        // 两件事叠在一起就是主人报的：
+        //
+        // 而 `refreshSessions()` 自己还有 `guard !loading else { return }`：
+        // 进会话那一刻引擎刚推过 `api-session/status`（`noteEngineActivity`
+        // 的 1.2 秒去抖），那次刷新正在飞 → 进会话这次**一个请求都没发**。
+        // 两个条件叠在一起就是主人报的：
         //   **「会话在跑，重新进会话会直接显示已完成」**
         //
-        // 现在每次进会话都问一次。多一次一元 RPC，换来真状态
+        // 现在：force 会等前一次跑完再自己问一次，绝不丢弃
         let state = EngineState.shared
-        await state.refreshSessions()
+        await state.refreshSessions(force: true)
         guard sessionId == engineSessionId else { return }   // 中途被切走了
 
         // 3. **只走 `applyRunState` 这一个写入口。**
@@ -1337,11 +1344,26 @@ final class AppStore: ObservableObject {
     ///
     /// **先按 rpcId 找，找不到才退回按文本排队。** 两步顺序不能反：
     /// 按文本找会在同一天连说两句一样的话时配错对象（删了新的、留下旧的），
-    /// 那正是「把上句一起发出来」的来源
+    /// 那正是「把上句一起发出来」的来源。
+    ///
+    /// **两本账都要清。** 走 rpcId 命中时，`loose` 里同 id 那份也得摘掉 ——
+    /// 不摘的话队列会随会话越堆越长，而之后任何一条**没有 rpcId** 的 `.me`
+    /// （历史老记录、别的客户端发的、`source` 缺 rpcId）`removeFirst()` 会拿到
+    /// 一个早就删掉的 id：删除落空、reducer 那条被 append → 屏幕上两条一样的话。
+    /// 我第一版就漏了这一句。
     private static func takeOptimistic(for m: ChatMessage,
                                        from map: inout [String: UUID],
                                        loose: inout [String: [UUID]]) -> UUID? {
         if let rid = m.rpcId, !rid.isEmpty, let pid = map.removeValue(forKey: rid) {
+            // 把 loose 里这一条摘掉（它可能排在任何一个文本键下面）。
+            // **先收键再改**：边遍历字典边删会撞上
+            // 「Simultaneous accesses to ... but modification requires exclusive access」
+            let hitKeys = loose.filter { $0.value.contains(pid) }.map { $0.key }
+            for k in hitKeys {
+                guard var left = loose[k] else { continue }
+                left.removeAll { $0 == pid }
+                if left.isEmpty { loose.removeValue(forKey: k) } else { loose[k] = left }
+            }
             return pid
         }
         // 兜底：引擎没给 rpcId（老记录 / 别的来源）。按文本**先进先出**，
@@ -1559,6 +1581,12 @@ final class AppStore: ObservableObject {
     func clearMessages() {
         items = []
         optimistic.removeAll()
+        // **清空这一屏等于换了一条会话的账**：loose 那份也得跟着清，
+        // 而且游标要归零 —— `reducer.reset()` 已经把 `seenSeqs` 抹掉了，
+        // 引擎把同一批 user/message 再推一次时会被当新消息画出来（重复）。
+        // 兜底轮询还带着旧的最大 seq，不进位就永远取不到记录
+        optimisticLoose.removeAll()
+        seqCursor.reset()
         reducer.reset()
         isEmptySession = true
         applyRunState(.idle, elapsedMs: nil)
@@ -1589,6 +1617,11 @@ final class AppStore: ObservableObject {
         // 分叉出去就是一屏新的：引擎会话绑定摘掉，下一句话由引擎新开一条
         sessionId = ""
         EngineChatService.shared.unbindEngineSession()
+        // **游标也要归零。** `fork` 之后那条会话由引擎新开、seq 从 0 起，
+        // 兜底轮询带旧会话的最大 seq 当 `afterSeq` 会大于所有记录 ——
+        // 一旦 socket 半死就彻底静默，一条记录也补不回来。
+        // `resetEngineSession` 里是明确调了它的，这里漏了
+        seqCursor.reset()
         reducer.reset()
         applyRunState(.idle, elapsedMs: nil)
     }

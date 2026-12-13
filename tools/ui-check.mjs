@@ -341,25 +341,115 @@ check('live 判决盖掉列表快照',
 check('在跑就把正文订阅补上',
       /if running \{[\s\S]{0,400}ensureFollowing\(\)/.test(storeSrc));
 
-// **「会话在跑，退出重进显示已完成」那一条的两个根因。**
-// 一：`running` 是写盘快照（工具执行中还是 false），得和 `agentAvailable`
-//     （"owns a live Agent"）一起看
-// 二：重进已有会话时 `refreshSessions()` 原来**不跑**（只在列表里没这条时才跑），
-//     于是读的永远是内存里那份旧快照
-check('在不在跑要把 agentAvailable 一起看（不只看写盘快照）',
-      /var agentAvailable = false/.test(stateSrc) &&
-      /var looksRunning: Bool \{ running \|\| agentAvailable \}/.test(stateSrc) &&
-      /\.looksRunning \?\? false/.test(stateSrc));
+// **「在跑」只认 running。**
+//
+// 我一度把 agentAvailable 也并进来，理由是「它比 running 更像在干活」——
+// 错的，引擎源码（`dsh-api-session-controller/lib/index.js:2754-2756`）写得很清楚：
+//   agentAvailable: agents.get(id)?.session === session      ← 有没有活 Agent 实例
+//   running:        agents.get(id)?.status === "running"     ← 有没有在跑
+// 一条打开过的会话 agentAvailable 就是 true —— 拿它判「在跑」= 恒真 = 界面永远转圈。
+// 而 running 也不是「写盘快照」，`agent/status` 一变引擎就 emit（`:3895`）。
+check('在跑只认 running（agentAvailable 是「有活 Agent」，不是「在跑」）', (() => {
+  const code = stateSrc.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  const i = code.indexOf('var looksRunning');
+  if (i < 0) return false;
+  const body = code.slice(i, i + 120);
+  return body.includes('running') && !body.includes('agentAvailable');
+})());
+check('noteRunning 不做值相等短路（界面被拨错后还得能拨回来）', (() => {
+  const i = stateSrc.indexOf('func noteRunning');
+  if (i < 0) return false;
+  // 按花括号配平切出函数体 —— 靠找下一个 func 会被中间的注释和属性隔断
+  let depth = 0, end = stateSrc.length;
+  for (let k = stateSrc.indexOf('{', i); k < stateSrc.length; k++) {
+    if (stateSrc[k] === '{') depth++;
+    else if (stateSrc[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  // **剔掉注释再查**：说明「以前这么写过」的注释里就有那行短路，
+  // 直接搜字会把它当违规（同一类误判今晚栽过两次）
+  const body = stateSrc.slice(i, end).split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n');
+  return !/if liveRunning\[sessionId\] == running \{ return \}/.test(body) &&
+         body.includes('applyEngineRunning');
+})());
 check('进会话无条件重读列表（重进已有会话也要问）', (() => {
   const i = storeSrc.indexOf('func restoreRunningState');
   if (i < 0) return false;
   const body = storeSrc.slice(i, i + 1400);
   // 不许再有「列表里没有这条才刷新」那种前置条件
   if (/if state\.sessions\.first\(where: \{ \$0\.id == engineSessionId \}\) == nil \{/.test(body)) return false;
-  return /await state\.refreshSessions\(\)/.test(body) &&
-         /state\.isRunning\(sessionId: engineSessionId\)/.test(body);
+  // 必须 force —— 普通刷新会被在飞的那次挡掉
+  return /await state\.refreshSessions\(force: true\)/.test(body);
 })());
 check('会话列表的转圈也走 looksRunning', /s\.running = row\.looksRunning/.test(sessions));
+
+console.log('\n— 切会话（订阅必须跟着换）—');
+// **同一个 socket 上只能有一条正文订阅，而它是全局单例上的一个字段。**
+// 切会话只改 sessionId 的话，`syncObserveStream` 的 `guard observeStreamId == nil`
+// 一看「已经挂着」就跳过 → 新会话永远不订阅 → 只有历史、正文一条不来。
+// 这是 audit-msg 找出的最重一条。
+check('换会话时把 observeStreamId 作废', (() => {
+  const i = svcSrc3.indexOf('func bindEngineSession');
+  if (i < 0) return false;
+  let depth = 0, end = svcSrc3.length;
+  for (let k = svcSrc3.indexOf('{', i); k < svcSrc3.length; k++) {
+    if (svcSrc3[k] === '{') depth++;
+    else if (svcSrc3[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  const body = svcSrc3.slice(i, end);
+  return body.includes('observeStreamId = nil') && body.includes('followCursor = -1');
+})());
+check('unbind 也要把订阅状态作废', (() => {
+  const i = svcSrc3.indexOf('func unbindEngineSession');
+  if (i < 0) return false;
+  let depth = 0, end = svcSrc3.length;
+  for (let k = svcSrc3.indexOf('{', i); k < svcSrc3.length; k++) {
+    if (svcSrc3[k] === '{') depth++;
+    else if (svcSrc3[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  const body = svcSrc3.slice(i, end);
+  return body.includes('observeStreamId = nil') && body.includes('followCursor = -1');
+})());
+// `takeOptimistic` 走 rpcId 命中时也得清 loose 那份，
+// 否则队列越堆越长，后来没 rpcId 的消息会配到早已删掉的 id
+check('takeOptimistic 走 rpcId 时也清 loose',
+      /map\.removeValue\(forKey: rid\)/.test(store) &&
+      /loose\.removeValue\(forKey: k\)/.test(store));
+// 会话边界三处都要把两本账清干净
+check('resetEngineSession 清 loose',
+      (() => {
+        const i = store.indexOf('func resetEngineSession');
+        if (i < 0) return false;
+        let depth = 0, end = store.length;
+        for (let k = store.indexOf('{', i); k < store.length; k++) {
+          if (store[k] === '{') depth++;
+          else if (store[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+        }
+        return store.slice(i, end).includes('optimisticLoose.removeAll()');
+      })());
+check('clearMessages 清 loose 且把游标归零',
+      (() => {
+        const i = store.indexOf('func clearMessages');
+        if (i < 0) return false;
+        let depth = 0, end = store.length;
+        for (let k = store.indexOf('{', i); k < store.length; k++) {
+          if (store[k] === '{') depth++;
+          else if (store[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+        }
+        const body = store.slice(i, end);
+        return body.includes('optimisticLoose.removeAll()') && body.includes('seqCursor.reset()');
+      })());
+check('fork 把游标归零', (() => {
+  const i = store.indexOf('func fork(from');
+  if (i < 0) return false;
+  let depth = 0, end = store.length;
+  for (let k = store.indexOf('{', i); k < store.length; k++) {
+    if (store[k] === '{') depth++;
+    else if (store[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  return store.slice(i, end).includes('seqCursor.reset()');
+})());
 
 console.log('\n— 前端慢（O(n²) 那两处）—');
 check('RichText 按文本缓存切块与解析',
@@ -415,7 +505,15 @@ check('乐观气泡按 rpcId 去重（不拿文本当键）', (() => {
   if (/optimistic\[text\]/.test(code)) return false;
   const i = store.indexOf('private static func takeOptimistic');
   if (i < 0) return false;
-  const body = store.slice(i, i + 900);
+  // 按花括号配平切出整个函数体，别用固定长度窗口（注释一长就切不全）
+  let depth = 0, end = store.length;
+  for (let k = store.indexOf('{', i); k < store.length; k++) {
+    if (store[k] === '{') depth++;
+    else if (store[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  const body = store.slice(i, end).split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n');
   // rpcId 优先，文本排队兜底 —— 顺序反了就会配错
   const byId = body.indexOf('map.removeValue(forKey: rid)');
   const byText = body.indexOf('loose[key]');

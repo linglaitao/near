@@ -1610,6 +1610,28 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 不是同一条"。这里补上那条映射，发消息就落回同一条会话
     func bindEngineSession(_ engineSessionId: String, appSession: String) {
         guard !engineSessionId.isEmpty else { return }
+        // **换会话必须把旧会话的订阅状态一起作废。**
+        //
+        // `observeStreamId` / `followCursor` / `eventsStreamId` 全是这个**全局单例**
+        // 上的单个字段，不是按会话分的。只改 `sessionId` 的话：
+        //   · `syncObserveStream()` 开头 `guard observeStreamId == nil else { return }`
+        //     一看「已经挂着」就跳过 → 新会话的 `session/follow` **永远不开**
+        //   · `followCursor` 还留着旧会话的最大 seq → 新会话从 0 起的帧
+        //     全被 `seq <= followCursor` 当过期丢掉（连 unknownTypes 都不留痕）
+        //
+        // 现象就是主人说的：点会话列表切过去，只有历史，正文一条都不来；
+        // 得切后台再回来（socket 断、重连路径重订）才恢复。
+        //
+        // 鱼袋没这个坑是因为它**一条会话一个 `SessionModel` 实例**，
+        // `followTask` / `cursor` 都是实例属性，切会话就是换实例。
+        // 我们这边是单例，只能在换绑定时手动把这些状态清干净。
+        if sessionId != engineSessionId {
+            observeStreamId = nil
+            followCursor = -1
+            // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
+            // （审批/提问是全种会话共用的），**不清**。清了要重开一条，
+            // 而旧那条还在 socket 上，就成了两条抢帧
+        }
         sessionId = engineSessionId
         let k = sessionKey(appSession)
         boundSessionKey = k          // unbind 时照着这个删，不去翻整个 UserDefaults
@@ -1623,6 +1645,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 界面看着是新的，引擎里全堆在旧的里面
     func unbindEngineSession() {
         sessionId = nil
+        // 同 `bindEngineSession`：换会话/新会话都要把订阅状态作废，
+        // 不然下一条会话的 `session/follow` 会被 `guard observeStreamId == nil` 挡掉
+        observeStreamId = nil
+        followCursor = -1
         // UserDefaults 里那条映射也得清 —— 只清内存的话 `ensureSession` 会捡回来，
         // 捡回来那条可能是老版本建的、工作目录还绑在宿主 Documents 上，
         // 第一句话就撞 `working-directory: directory does not exist`

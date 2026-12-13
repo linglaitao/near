@@ -42,6 +42,12 @@ final class EngineState: ObservableObject {
 
     @Published private(set) var loading = false
 
+    /// 正在飞的那次 `session/list`。
+    ///
+    /// `refreshSessions(force:)` 靠它等前一次跑完再自己问 —— 等 Task 比轮询
+    /// `loading` 布尔靠谱：布尔在「Task 已经起、还没置 true」那段有缝
+    private var inflight: Task<Void, Never>?
+
     /// `session/list` 的**原始回包**（整个信封的字符串原文）。
     ///
     /// 留它是因为 items 里到底有哪些字段一开始谁也没验过：
@@ -97,11 +103,29 @@ final class EngineState: ObservableObject {
     /// 拉一次会话列表。
     ///
     /// 不抛错：失败落 `lastError`。界面只管读 `sessions` / `lastError` 两个状态，
-    /// 不用在每个调用点写 do/catch
-    func refreshSessions() async {
-        // 下拉刷新和 onAppear 很容易同时打进来，只让一次在飞，
-        // 后到的那次直接返回（前一次的结果马上就会到，不缺这次）
-        guard !loading else { return }
+    /// 不用在每个调用点写 do/catch。
+    ///
+    /// - Parameter force: **等前一次跑完再自己跑一次**，绝不丢弃。
+    ///   进会话对齐运行态（`restoreRunningState`）必须用 `force: true`。
+    func refreshSessions(force: Bool = false) async {
+        // 下拉刷新和 onAppear 很容易同时打进来，只让一次在飞。
+        //
+        // **但 `force` 时不能直接丢弃。** 原来这里无条件
+        // `guard !loading else { return }` —— 进会话那一刻引擎刚推过
+        // `api-session/status`（`noteEngineActivity` 的 1.2 秒去抖），
+        // 那次刷新正在飞，于是进会话这次**一个请求都没发**，
+        // 回来读的还是内存里那份旧 `sessions`。
+        // 主人报「会话在跑，重进显示已完成」有一半是这个。
+        //
+        // 改法照鱼袋（`AppModel.readSessionList`）：不丢弃，等前一次结束再跑，
+        // 保证读到的至少是「发起时刻之后」的结果。
+        // 等的对象是那个 **in-flight Task**，不是轮询 `loading` 布尔 ——
+        // 轮询标志会有「刚醒、标志还没落地」的缝
+        if let running = inflight {
+            guard force else { return }
+            _ = await running.value
+            // 前一次可能刚把 loading 放开，继续往下自己问一次
+        }
 
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else {
@@ -111,6 +135,17 @@ final class EngineState: ObservableObject {
             return
         }
 
+        let job = Task { await self.performRefresh(base: base, token: token) }
+        inflight = job
+        await job.value
+        // 只有还是自己那次才清 —— 后来的可能已经接了新的
+        if inflight == job { inflight = nil }
+    }
+
+    /// 真正干活的那一半。单独拆出来是为了让 `refreshSessions` 能把 Task 挂到
+    /// `inflight` 上（原来 `loading = true` 跟实际请求之间隔着一段 sync 代码，
+    /// force 的调用方没法可靠地等到它）
+    private func performRefresh(base: String, token: String) async {
         loading = true
         defer { loading = false }
 
@@ -123,22 +158,18 @@ final class EngineState: ObservableObject {
                                             args: ["_request": [String: Any]()])
             rawSessionListJSON = reply.text
             let parsed = try Self.parseSessions(reply.value)
-            // **列表那份 running 是写盘快照，工具正跑着时可能还是 false。**
+            // **列表这份 running 跟 `$events` 那条通知是同一个值**（引擎里都来自
+            // `agent.status === "running"`，见 `running` 字段那段注释），差的只是时效。
             //
-            // 两道更正：
-            //   ① 快照本身还有 `agentAvailable`（"owns a live Agent"），
-            //      它比 running 更接近「现在有没有人在干活」——
-            //      两个合成 `looksRunning`，不再只看 running
-            //   ② 手上已经有引擎当场推的判决（`liveRunning`）就盖上去 ——
-            //      不盖的话每次刷新都把它抹成 idle，界面看着「明明在跑却显示闲着」
+            // 所以：手上已经有当场推来的判决（`liveRunning`）就用它盖一遍 ——
+            // 不盖的话每次刷新都把它抹成列表那一刻的旧值，界面看着「在跑却显示闲着」
             sessions = parsed.rows.map { row in
                 var r = row
-                if let live = liveRunning[r.id] {
-                    r.running = live
-                    // 活判决盖过来时 agentAvailable 也要跟着对，不然
-                    // `looksRunning` 会把两个口径混在一起算
-                    r.agentAvailable = live
-                }
+                // 活判决盖过来时两样一起改：`agentAvailable` 保持它自己的语义
+                // （有没有活 Agent），`running` 才是「在跑」。
+                // 早先我把 live 同时写进 agentAvailable，那是拿「在跑」污染
+                // 「有没有 Agent」—— 两个字段本来就该各说各的
+                if let live = liveRunning[r.id] { r.running = live }
                 return r
             }
             sessionItemKeys = parsed.itemKeys
@@ -217,7 +248,16 @@ final class EngineState: ObservableObject {
     /// 收下引擎关于「这条会话在不在跑」的当场判决
     func noteRunning(sessionId: String, running: Bool) {
         guard !sessionId.isEmpty else { return }
-        if liveRunning[sessionId] == running { return }
+        // **不管值变没变，都要喂给界面。**
+        //
+        // 原来这里是 `if liveRunning[sessionId] == running { return }` ——
+        // 值没变就短路。可界面侧的 `busy` 会被**别的地方**改掉
+        // （`cancel()`、`finishRound()` 兜底、`send()` 里的自救），
+        // 而引擎那边 `running` 一直是 true 就没再推过 ——
+        // 于是界面永远停在 false，再也拨不回来。
+        //
+        // 引擎推一次 status 就是一次「现在的真相」，收到就转达，不替它省这一下。
+        // 鱼袋也不做这个短路（`AppModel.swift` 里无条件 `record(.status(...))`）
         liveRunning[sessionId] = running
         // 列表里那条也跟着改，界面不用等下一轮 list
         if let i = sessions.firstIndex(where: { $0.id == sessionId }) {
@@ -231,11 +271,10 @@ final class EngineState: ObservableObject {
         AppStore.shared?.applyEngineRunning(sessionId: sessionId, running: running)
     }
 
-    /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表快照。
+    /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表。
     ///
-    /// **快照要两个字段一起看**：`running` 是写盘记录（工具执行中常常还是 false），
-    /// `agentAvailable` 才是「现在有没有活 Agent」。只看 `running` 就会出现
-    /// 「后端在跑、前端显示已完成」那类误判
+    /// **两者是同一个值**（引擎里都来自 `agent.status === "running"`，
+    /// 见 `running` 字段那段注释），差的只是时效：`$events` 当场推、列表要问。
     func isRunning(sessionId: String) -> Bool {
         if let live = liveRunning[sessionId] { return live }
         return sessions.first(where: { $0.id == sessionId })?.looksRunning ?? false
@@ -440,19 +479,38 @@ struct EngineSessionRow: Identifiable, Equatable {
 
     /// 引擎说这条会话正在跑（`running: true`）。
     ///
-    /// **这一份是写盘快照，不是当场判决。** 工具正跑着、还没落盘的时候它
-    /// 常常还是 false —— 这就是「会话在跑，退出重进显示已完成」的一半原因
+    /// **这不是「写盘快照」，是引擎的实时记账。** 源头是
+    /// `dsh-api-session-controller/lib/index.js:2756`
+    /// 的 `running: agents.get(id)?.status === "running"`，
+    /// 而 `agent/status` 一变就 `emit("api-session/status", …)`（`:3895`）。
+    ///
+    /// 换句话说 `session/list` 拿到的这一项，跟 `$events` 上那条通知是**同一个值**，
+    /// 只是到达路径不同。我以前注释说它「工具跑着时可能还是 false」——**错的**，
+    /// 那句话让后面一系列判断都建立在错前提上。
+    ///
+    /// 真实差异只有时效：`$events` 当场推，`session/list` 要问一次。
+    /// 所以 `liveRunning` 优先、列表兜底，这个顺序是对的。
     var running = false
 
     /// 引擎说这条会话现在**握着一个活着的 Agent**（`agentAvailable`）。
     ///
-    /// 引擎里这个字段的说明是 "Whether this Session currently owns a live Agent"，
-    /// 它比 `running`（写盘快照）更接近「现在到底有没有人在干活」。
-    /// 两个都读、任一为真就算在跑 —— 只看 `running` 会在工具执行期间漏判
+    /// **这个字段不是「在跑」，别拿它判 running。**
+    /// 引擎那边是这么填的（`dsh-api-session-controller/lib/index.js:2754`）：
+    /// ```js
+    /// agentAvailable: this.ctx.agents.get(session.id)?.session === session,
+    /// running:        this.ctx.agents.get(session.id)?.status === "running",
+    /// ```
+    /// 前者只管「这个会话在内存里有没有 Agent 实例」—— 一条打开过的会话就是
+    /// true，跟本轮跑没跑完毫无关系。**拿它判「在跑」= 恒真 = 界面永远在转圈**。
+    ///
+    /// 我上午把它并进 `looksRunning` 就是犯了这个错，这里留着字段只作诊断用。
     var agentAvailable = false
 
-    /// 这条会话现在算不算在跑
-    var looksRunning: Bool { running || agentAvailable }
+    /// 这条会话现在算不算在跑。
+    ///
+    /// **只认 `running`**（引擎那边是 `status === "running"`）。
+    /// `agentAvailable` 一律不参与 —— 见上面那条注释。
+    var looksRunning: Bool { running }
 
     /// 列表按它排、界面上显示的时间也用它：有 lastPromptAt 就用它，否则用 updatedAt。
     /// 摘要缓存拿它当"版本号"—— 它一变就说明又有新消息，摘要必须重拉
