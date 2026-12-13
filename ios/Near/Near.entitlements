@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  **为什么只有这一项。**
+
+	  `worse_query` 那套沙盒扩展的第一步是
+	  `containerURLForSecurityApplicationGroupIdentifier(group)` ——
+	  拿不到 App Group 的容器路径，整条路直接 -1 就断了。
+
+	  所以能不能做沙盒扩展，先看这条权限装到手机上还在不在。
+	  自签工具（尤其「全能签」那种一键安装器的普通模式）会在重签时
+	  把 entitlements **静默剥掉**：ipa 里写着，装上去就没了，
+	  运行时不报错，只是 `containerURL...` 返回 nil。
+
+	  group 名照 Erosion 的习惯用 `group.<bundleid>.WQ` 这一族写法，
+	  但**换成 near 自己的 bundle id**：借用别人的 group 名没意义，
+	  签名时那个 id 必须出现在描述文件的 App Group 白名单里。
+	-->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.near.app.WQ</string>
+	</array>
+</dict>
+</plist>

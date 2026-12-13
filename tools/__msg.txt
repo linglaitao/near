@@ -1,0 +1,30 @@
+feat(ios): 沙盒扩展可行性探针（先量前提，不动手利用）
+
+主人要的是「读写别的 App 容器」（worse_query 那套）。**先量前提再写代码** ——
+这条路的第一道门不是代码，是签名：自签工具会静默剥掉 entitlements，
+ipa 里写着、装上去没了、运行时不报错只是 containerURL... 返回 nil。
+
+这一步只做三件事：
+1. ios/Near/Near.entitlements：声明 com.apple.security.application-groups，
+   group 名 group.com.near.app.WQ（跟 Erosion 同族写法，换成 near 自己的 bundle id）
+2. project.yml 加 CODE_SIGN_ENTITLEMENTS 指向它（不指就只是躺在那儿的死文件）
+3. NearSandboxProbe：量四个硬条件——
+   ① App Group 容器拿不拿得到（唯一的硬门）
+   ② libsystem_containermanager.dylib 能不能 dlopen
+   ③ 那八个 container_query_* 符号在不在
+   ④ sandbox_extension_consume 能不能从全局符号表取到
+
+**只探测，不利用。** 一次 container_query_create 都不调 ——
+探测阶段就去捅私有 API，等于还不知道路通不通就先动手。
+拿 token、consume extension 那些，等这边亮绿灯再做。
+
+结果摆在「设置 → 能力 → 系统权限」最下面一块，四个勾叉。
+绿了才往下走；App Group 那条红叉就说明得先解决签名（描述文件里加 App Group）。
+
+顺带修掉一处不可靠写法：取全局符号表原来用
+UnsafeMutableRawPointer(bitPattern: -2)，那是 RTLD_DEFAULT 的实现细节数值，
+换成 dlopen(nil, RTLD_LAZY)。
+
+自检加五条：entitlements 有 application-groups、project.yml 真的指向它、
+**两处 group 名必须一致**（改一处忘另一处会让探针永远报拿不到，人还以为是签名问题）、
+探针只 dlsym 不调私有 API、不硬编码句柄数值。配 probe5 反向测试验证过。

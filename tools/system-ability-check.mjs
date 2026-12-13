@@ -279,5 +279,44 @@ check('instructions 自留余量（引擎上限 32768，超了整条 server 连�
       /instructionBudget = (\d+)/.exec(mcp) &&
       Number(/instructionBudget = (\d+)/.exec(mcp)[1]) < 32768);
 
+// ---------- ⑫ 沙盒扩展探针的前提 ----------
+//
+// `worse_query` 第一步就是 `containerURLForSecurityApplicationGroupIdentifier`，
+// 拿不到 App Group 直接 -1。而**自签工具会静默剥掉 entitlements** ——
+// ipa 里写着、装上去没了、运行时不报错只是返回 nil。
+// 所以三件事必须在代码里对得上，缺一条这条路就是空谈：
+const probe = (() => {
+  const p = 'ios/Near/NearSandboxProbe.swift';
+  try { return readFileSync(p, 'utf8'); } catch { return ''; }
+})();
+const entPath = 'ios/Near/Near.entitlements';
+const ent = (() => { try { return readFileSync(entPath, 'utf8'); } catch { return ''; } })();
+const proj = readFileSync('ios/project.yml', 'utf8');
+
+check('entitlements 文件存在且声明了 App Group', ent.includes('application-groups'));
+check('project.yml 指向 entitlements（否则文件写了也不打包）',
+      /CODE_SIGN_ENTITLEMENTS:\s*Near\/Near\.entitlements/.test(proj));
+// **group 名必须两边一模一样**：改一处忘另一处，探针永远报"拿不到"，
+// 而人会以为是签名的问题，白查半天
+const entGroup = (/<string>(group\.[^<]+)<\/string>/.exec(ent) || [])[1];
+const probeGroup = (/"([^"]*group\.[^"]*)"/.exec(probe) || [])[1];
+check('entitlements 和探针里的 group 名一致',
+      !!entGroup && entGroup === probeGroup,
+      `文件里是 ${entGroup}，探针里是 ${probeGroup}`);
+// **探针只许 dlsym 查符号在不在，不许真调。** 判定：
+// 把 neededSymbols 那个字符串数组整段剔掉之后，代码里不许再出现
+// `container_query_xxx(` 这种带左括号的调用形态（dlsym 里是字符串，不带括号）
+const probeCode = (() => {
+  const src = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  return src.replace(/neededSymbols[\s\S]*?\]/, '');
+})();
+check('探针只探测不利用（只 dlsym 查符号，不调私有 API）',
+      !/container_query_\w+\s*\(/.test(probeCode) &&
+      !/sandbox_extension_consume\s*\(/.test(probeCode));
+check('探针用 dlopen(nil) 取全局符号表，不硬编码句柄数值', (() => {
+  const code = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  return code.includes('dlopen(nil, RTLD_LAZY)') && !code.includes('bitPattern:');
+})());
+
 console.log('\n' + (ok ? '全部通过' : '有失败项'));
 process.exit(ok ? 0 : 1);

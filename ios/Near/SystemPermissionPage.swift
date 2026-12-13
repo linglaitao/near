@@ -75,11 +75,98 @@ struct SystemPermissionPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
                 .padding(.top, 2)
+
+            sandboxCard
         }
         .task {
             // 进页面就把通知那一项查出来（其余的都能同步读）
             await readNotificationStatus()
         }
+    }
+
+    // MARK: 沙盒扩展可行性
+    //
+    // 这一块**不是权限**，是「往后做读写别的 App 容器，这条路还通不通」。
+    // 它读的是 `NearSandboxProbe` 量出来的三个硬条件：App Group 容器、
+    // dylib 能不能 dlopen、那九个私有符号在不在。
+    //
+    // 摆在这页是因为主人在这一页看权限；沙盒扩展能不能做，取决于
+    // **自签有没有剥掉 App Group** —— 这跟前几项一样，都是「系统给没给」。
+
+    private struct SandboxRow {
+        let ok: Bool
+        let title: String
+        let detail: String
+    }
+
+    private var sandboxCard: some View {
+        let r = NearSandboxProbe.measure()
+        let rows: [SandboxRow] = [
+            SandboxRow(ok: r.groupContainer != nil,
+                       title: "App Group 容器",
+                       detail: r.groupContainer ?? "拿不到 —— 自签时很可能被剥掉了"),
+            SandboxRow(ok: r.dylibLoaded,
+                       title: "containermanager",
+                       detail: r.dylibLoaded ? "能 dlopen" : "dlopen 失败"),
+            SandboxRow(ok: r.missingSymbols.isEmpty,
+                       title: "私有符号",
+                       detail: r.missingSymbols.isEmpty
+                           ? "九个都在"
+                           : "缺 \(r.missingSymbols.count) 个：\(r.missingSymbols.joined(separator: "、"))"),
+            SandboxRow(ok: r.canConsume,
+                       title: "sandbox_extension_consume",
+                       detail: r.canConsume ? "在" : "找不到")
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("读写别的 App 容器（实验性）")
+                .font(.system(.caption))
+                .tracking(0.6)
+                .foregroundStyle(Palette.dim)
+                .padding(.horizontal, 6)
+
+            VStack(spacing: 0) {
+                ForEach(Array(rows.indices), id: \.self) { i in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: rows[i].ok
+                              ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.system(.caption2))
+                            .foregroundStyle(rows[i].ok ? Palette.okText : Palette.failDeep)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rows[i].title)
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.ink)
+                            Text(rows[i].detail)
+                                .font(.system(.caption2))
+                                .foregroundStyle(Palette.dimFaint)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+
+                    if i < rows.count - 1 {
+                        Divider()
+                            .overlay(Palette.hairline.opacity(0.14))
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .contentCard(radius: 20)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            Text(r.looksViable
+                 ? "四个条件都在。真要用还得实测一次能不能拿到 token —— 这里只量了前提。"
+                 : "有红叉就走不通。App Group 那条最重要：自签工具会静默剥掉它，ipa 里写着、装上去没有。")
+                .font(.system(.caption2))
+                .foregroundStyle(r.looksViable ? Palette.okText : Palette.dimFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 22)
+        }
+        .padding(.top, 4)
     }
 
     // MARK: 一项

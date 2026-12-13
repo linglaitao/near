@@ -55,6 +55,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app
         INFOPLIST_FILE: Near/Info.plist
+        # App Group：自签时如果描述文件里没勾，重签会把它剥掉（不报错）。
+        # 装上后「设置 → 能力 → 系统权限」底部那行会如实说有没有
+        CODE_SIGN_ENTITLEMENTS: Near/Near.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_BITCODE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
