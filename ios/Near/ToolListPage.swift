@@ -100,34 +100,35 @@ struct ToolListPage: View {
 
             // 对不上就摆出来：差哪几条，一眼能看见。
             //
-            // **比对必须用公开名。** `tools/list` 回来的是
-            // `mcp__near-local__phone_info` 这种（引擎在 `dsh-mcp-client` 里
-            // 重命名过），拿裸名 `phone_info` 去比会一条都对不上 ——
-            // 那样这页会显示"全都丢了"，比不显示更误导
+            // **比对用裸名，不用公开名。** 这一点我搞错过一次，全页红叉：
+            // 自测是**直连我们自己 App 的 `/mcp`**（`NearMCPServer`），完全没经过
+            // 引擎。引擎那层 `mcp__<serverName>__<rawName>` 的重命名发生在它自己
+            // 拉完列表之后 —— 我们这儿拿回来的永远是不带前缀的裸名。
+            // 拿公开名去比裸名列表，就是一条都对不上，每条都标红。
+            //
+            // 所以这段能证明的是：**App 里的 MCP 端点活着，而且这 N 条它都列得出来**。
+            // 它证明不了的是：引擎有没有连上、有没有把这 N 条都注册进工具表 ——
+            // 那一步只看引擎自己的日志/模型实际能不能调，页面上不能假装能测到
             if let remote = remoteNames {
-                let wanted = local.map { (raw: $0.name, pub: Self.publicName($0.name)) }
                 let got = Set(remote)
-                // **算不准的那几条不参与比对。** `publicName` 对脏名字返回空串
-                // （这一支我们没有现成的 sha256，照引擎那套拼不出来）——
-                // 拿空串去比一定"缺"，那是假警报，会把真问题淹没
-                let unsure = wanted.filter { $0.pub.isEmpty }.map { $0.raw }
-                let missing = wanted.filter { !$0.pub.isEmpty && !got.contains($0.pub) }
-                    .map { $0.pub }
-                    .sorted()
+                let missing = local.map { $0.name }.filter { !got.contains($0) }.sorted()
                 if !missing.isEmpty {
-                    Text("引擎没收到：\(missing.joined(separator: "、"))")
+                    Text("这个端点没列出：\(missing.joined(separator: "、"))")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.failDeep)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if !unsure.isEmpty {
-                    Text("有 \(unsure.count) 条名字算不准，没法比对：\(unsure.joined(separator: "、"))")
-                        .font(.system(.caption2))
-                        .foregroundStyle(Palette.warn)
-                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("本地 \(wanted.count) 条，引擎那边一条不少。")
+                    // **说清这只是"到端点"为止。** 全绿不等于 AI 能用 ——
+                    // 引擎那一段没有接口能问，谁在这页上写「AI 能用」都是编的
+                    Text("端点自测通过：这 \(local.count) 条都在 App 的 /mcp 上列得出来。")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.okText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("注意：这只证明「App 里确实有」，不证明「引擎收到了」。"
+                         + "引擎那头只能从会话里实际调一次才算数。")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dimFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -257,13 +258,10 @@ struct ToolListPage: View {
 
     private func abilityRow(_ a: NearAbility) -> some View {
         let open = expanded.contains(a.name)
-        // 引擎那边的 tools/list 里有没有这个名字 —— 这是这一页唯一"实测"的列。
-        // 拿的是**公开名**，不是本地裸名；算不出公开名时这一列留空（不误报）
-        let pub = Self.publicName(a.name)
-        let delivered: Bool? = {
-            guard let remote = remoteNames, !pub.isEmpty else { return nil }
-            return remote.contains(pub)
-        }()
+        // 这个端点列没列出这条。**用裸名比** —— 自测直连 App 自己的 `/mcp`，
+        // 不经过引擎，拿回来的就是裸名（引擎的重命名在它自己那层做，
+        // 见 `dsh-mcp-client/lib/index.js:97`）
+        let delivered: Bool? = remoteNames.map { $0.contains(a.name) }
         return Button {
             if open { expanded.remove(a.name) } else { expanded.insert(a.name) }
         } label: {

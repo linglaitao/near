@@ -224,11 +224,28 @@ check('instructions 写明这是工具不是 shell 命令',
 check('工具清单页显示公开名（模型实际用它调）',
       toolsPage.includes('static func publicName(') &&
       toolsPage.includes('模型用它调：'));
-// 自测比对必须用公开名：拿裸名对 tools/list 会一条都对不上，
-// 那页会显示"全都丢了"，比不显示更误导
-check('工具清单页比对用公开名不是裸名',
-      toolsPage.includes('Self.publicName($0.name)') &&
-      toolsPage.includes('let pub = Self.publicName(a.name)'));
+// 自测比对必须用**裸名**：`NearMCPServer` 是 App 自己的端点，自测直连它，
+// 拿回来的名字没经过引擎那层 `mcp__<server>__<raw>` 重命名。
+// 这条曾经写反过一次 —— 拿公开名比裸名列表，结果整页全红，主人一头雾水。
+//
+// 判据：`if let remote = remoteNames {` 到那一段结束之间**不许出现 publicName**。
+// 别只搜某个具体表达式 —— 我当时写错的形态跟现在的正确写法长得不像，
+// 按表达式搜是抓不到的（第一版断言就是这么空转的）
+const compareBlock = (() => {
+  const i = toolsPage.indexOf('if let remote = remoteNames {');
+  if (i < 0) return '';
+  // 从那个 `{` 往后按花括号配平切出整块
+  let depth = 0, end = toolsPage.length;
+  for (let k = toolsPage.indexOf('{', i); k < toolsPage.length; k++) {
+    if (toolsPage[k] === '{') depth++;
+    else if (toolsPage[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  return toolsPage.slice(i, end);
+})();
+check('工具清单页比对用裸名（自测直连 App 端点，不经引擎重命名）',
+      compareBlock.length > 0 &&
+      !compareBlock.includes('publicName') &&
+      compareBlock.includes('got.contains($0)'));
 
 // ---------- ⑪ ForEach 的 id 不许指向元组元素 ----------
 //
