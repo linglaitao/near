@@ -2288,15 +2288,27 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     private func syncObserveStream() {
         guard socket != nil, socket?.state == .running else { return }
-        guard observeStreamId == nil else { return }     // 已经在挂着了
+        // **用 Task 句柄互斥，不用「标记是不是 nil」。**
+        //
+        // 这里的判断在同步段，进了 `Task { }` 之后不再复查 —— 而它有两个
+        // 并发入口：`restoreRunningState`（进会话）和 `applyEngineRunning`
+        // （收到 `api-session/status` running 帧）。进会话那一刻 running 帧
+        // 本来就会一起到，两个都通过判断 → 同一 socket 上开出**两条**
+        // `session/follow`：两条都发 500 条快照，历史段被喂两遍
+        // （`seenSeqs` 只挡带 seq 的落盘事件，活字不带 seq，直接串字/翻倍）。
+        //
+        // 鱼袋 `SessionModel.start()` 第一句就是 `guard followTask == nil` ——
+        // 拿任务句柄做闸门，句柄没有「置了还没落地」的窗口（Kimi/分身都点到这）
+        guard observeTask == nil else { return }
         guard let t = target, let sid = sessionId, !sid.isEmpty else { return }
-        Task { [weak self] in
+        observeTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                // 只清自己那一次 —— 期间可能已经被 cancel 换过
+                self.onMain { [weak self] in self?.observeTask = nil }
+            }
             do {
                 try await self.observe(t, sessionId: sid)
-                if self.eventsStreamId == nil {
-                    try await self.openEventStream()
-                }
             } catch {
                 self.recordUnknown("observe/resubscribe",
                                    raw: ["error": "\(error)"],
@@ -2304,6 +2316,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             }
         }
     }
+
+    /// 正在开的那条 follow 订阅。**互斥靠它，不靠 `observeStreamId`** ——
+    /// 后者要等 `sendFrame` 成功才落地，中间有一整段异步窗口
+    private var observeTask: Task<Void, Never>?
 
     /// 引擎停了 / 出错了。把通道收干净，别留着一条半死的 socket
     func disconnect() {
@@ -2315,6 +2331,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         questionTimer = nil
         idlePump?.cancel()
         idlePump = nil
+        observeTask?.cancel()
+        observeTask = nil
+        // **兜底轮询也得停。** 原来这里漏了它 —— 引擎被停/重启时 phase 变 idle
+        // → 走进来，而 `session/wait` 那条循环还在跑，每 1.5 秒一次全失败，
+        // 每次 `recordUnknown("wait/retry")`。100 格未知缓冲被它刷满，
+        // 真正的问题（为什么空白）就被淹掉了 —— 这是「查不出原因」的元凶之一。
+        // 鱼袋的 `stop()` 也是把等待声明逐个 cancel 的
+        stopPollBackup()
         onMain { [weak self] in
             self?.approval = nil
             self?.approvalNotice = nil
@@ -2362,8 +2386,18 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 再 `openSocket` —— 那里面自己会握一次新手，cookie 一定是活的
             stopIdlePump()
             try await openSocket(t)
+            // **两条流开成功了几条要记账，别一律报 connected。**
+            //
+            // `openSocket` 不验证升级结果（它注释里写了理由：`resume()` 后
+            // state 立刻是 .running，真信号是第一条 send 抛错）。所以这里的
+            // `sendFrame` 就是**唯一能发现「socket 其实是死的」的地方**。
+            // 原来两条都 catch 成 recordUnknown 然后照样 `setConnection(.connected)`——
+            // 界面显示连着、发送按钮可用，可 `session/prompt` 写进死连接、静默失败，
+            // 而 `reconnectTask` 已经清掉了不会再试。表现就是「发出去石沉大海」。
+            var opened = 0
             do {
                 try await openEventStream()
+                opened += 1
             } catch {
                 recordUnknown("$events/open", raw: ["error": "\(error)"], note: "重连时事件流没开起来")
             }
@@ -2376,10 +2410,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             if let sid = sessionId, !sid.isEmpty {
                 do {
                     try await observe(t, sessionId: sid)
+                    opened += 1
                 } catch {
                     recordUnknown("observe/reopen", raw: ["error": "\(error)"],
                                   note: "重连时正文订阅没开起来")
                 }
+            }
+            if opened == 0 {
+                // 一条都没开成：socket 是死的。**别报 connected** ——
+                // 报 false 让 `scheduleReconnect` 继续退避重试，
+                // 界面上是「重连中」而不是骗人的「已连接」
+                return false
             }
             setConnection(.connected)
             return true
@@ -2463,7 +2504,22 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 工具行也顺手走一遍，不然后台跑的命令在界面上是一条都没有
     private func handleBackgroundItem(_ obj: [String: Any]) {
         let kind = obj["type"] as? String ?? ""
-        if kind == "end" { return }
+        // **`end` 意味着这条订阅在服务端已经结束了，本地标记必须跟着清。**
+        //
+        // 这条是「后端在跑、界面空着、退出会话重进也不恢复」的直接来源：
+        //   · `readLoop` 那条路收到 end 会 `observeStreamId = nil`（有处理）
+        //   · 空闲泵这条路原来直接 `return`，标记留着一具尸体
+        //   · 而 `syncObserveStream` 开头的 `guard observeStreamId == nil`
+        //     正是靠这个标记判「已经挂着」→ 永远不放行
+        //   · `ensureFollowing()` 的两个调用点（进会话 / running 帧）全被挡掉
+        // 于是只能等 socket 整个断掉（切后台被杀 / 重启引擎）才自己好。
+        if kind == "end" {
+            if let sid = obj["streamId"] as? String, sid == observeStreamId {
+                observeStreamId = nil
+                clearLiveAttempt()
+            }
+            return
+        }
         if kind == "error" { return }
         guard kind == "item", let value = obj["value"] as? [String: Any] else { return }
         guard (value["type"] as? String) == "event",
@@ -2702,6 +2758,28 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private func interrupt() async {
         guard let t = target, let sid = sessionId else { return }
         _ = try? await rpc("session/cancel", args: ["request": ["sessionId": sid]], base: t.base)
+    }
+
+    /// **主人按「停止」时真正用的那条。** 跟 `interrupt()` 的区别：
+    /// 它**把失败原因带回来**，界面能说一句「没停掉」。
+    ///
+    /// 为什么必须区分：`interrupt()` 是 `_ = try?`，失败一个字都不留 ——
+    /// 界面已经显示「已停」，引擎那侧还在跑工具、还在改文件，
+    /// 主人以为停了，实际没有。这是最容易被当成「她装没听见」的一类。
+    ///
+    /// - Returns: nil = 引擎确认收到了；字符串 = 为什么没停掉（原文给人看）
+    func cancelTurn() async -> String? {
+        guard let t = target else { return "引擎没起来" }
+        guard let sid = sessionId, !sid.isEmpty else { return "还没有会话" }
+        do {
+            _ = try await rpc("session/cancel",
+                              args: ["request": ["sessionId": sid]],
+                              base: t.base)
+            return nil
+        } catch {
+            let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+            return msg
+        }
     }
 
     // MARK: - 收帧

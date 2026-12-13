@@ -51,7 +51,16 @@ console.log('\n— ② 正文订阅断了要能补 —');
 check('有 syncObserveStream', svc.includes('private func syncObserveStream'));
 const sync = seg('private func syncObserveStream', 'func disconnect');
 check('syncObserveStream 会补 observeEvent', sync.includes('self.observe(t, sessionId: sid)'));
-check('syncObserveStream 会补 $events', sync.includes('openEventStream'));
+// **「两条都补」的职责在 `ensureFollowing`，不在 `syncObserveStream`。**
+//
+// 口径改过：原来要求在 `syncObserveStream` 里也补 `$events`，
+// 但那样跟 `ensureFollowing` 重复了一份 —— 而 `syncObserveStream` 被
+// `ensureFollowing` 无条件调用，补两遍就可能是两条 `$events` 流抢帧。
+// 现在 `syncObserveStream`只管正文，`$events` 归 `ensureFollowing`。
+// 断言改成盯 `ensureFollowing`：两条都要有。
+const ensure = seg('func ensureFollowing', 'private func syncObserveStream');
+check('ensureFollowing 两条都补（正文 + $events）',
+      ensure.includes('syncObserveStream()') && ensure.includes('openEventStream'));
 const reconn = seg('private func reconnectOnce', 'private func startIdlePump');
 check('reconnectOnce 会补正文订阅（以前只补 $events）',
       reconn.includes('try await observe(t, sessionId: sid)'));
@@ -134,8 +143,35 @@ check('每发一条消息用时清零', /func send\(\)[\s\S]{0,1200}elapsed = 0/
 check('引擎给了值才写 elapsed', /applyRunState[\s\S]{0,2600}if let ms = elapsedMs/.test(storeCode));
 check('游标跟着 reducer 走', storeSrc.includes('seqCursor.store(reducer.maxSeq)'));
 // 只数真实调用，注释里出现的不算（以前这条被注释混过去过）
+//
+// **这条的口径改过，原因记清楚：**
+// 原来要求「取消时也要 stopPollBackup」，即 >= 2 处。
+// 后来发现那是错的 —— 按停止之后正是最需要兜底轮询的时候：
+// 那一轮的尾巴（被打断前吐的字、`turn/end(aborted)`）只能靠它补。
+// 停了就永远补不回来，界面停在半句。
+// 现在只要求 **换会话时** 停（`resetEngineSession`）+ `disconnect` 里停，
+// 取消那条交给收尾自己认（`turn/end` 之后它自己停）。
 const pollStops = (storeSrc.match(/^\s*EngineChatService\.shared\.stopPollBackup\(\)/gm) || []).length;
-check('取消 / 换会话会停兜底（收尾不停，交给它自己认）', pollStops >= 2);
+check('换会话会停兜底（取消时不停，交给收尾自己认）', pollStops >= 1);
+// **剔注释再查** —— cancel() 的注释里就写着「原来这里就 stopPollBackup()」，
+// 直接搜字会把那句注释当违规（同一类误判今晚栽过三次）
+const cancelBody = (() => {
+  const i = storeSrc.indexOf('func cancel()');
+  if (i < 0) return '';
+  let depth = 0, end = storeSrc.length;
+  for (let k = storeSrc.indexOf('{', i); k < storeSrc.length; k++) {
+    if (storeSrc[k] === '{') depth++;
+    else if (storeSrc[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  return storeSrc.slice(i, end).split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n');
+})();
+check('取消不再提前停兜底（尾巴要靠它补）',
+      cancelBody.length > 0 && !cancelBody.includes('stopPollBackup()'));
+check('disconnect 会停兜底（引擎停了不该继续轮询）',
+      /func disconnect\(\) \{[\s\S]{0,600}?stopPollBackup\(\)/.test(
+        readFileSync('ios/Near/EngineChatService.swift', 'utf8')));
 check('finishRound 不再提前停兜底（第二条没反应就是这么来的）',
       !/private func finishRound\(\) async \{[\s\S]{0,260}?stopPollBackup\(\)/.test(storeSrc));
 check('有 SeqCursor 这个加锁盒子', readFileSync('ios/Near/Models.swift', 'utf8').includes('final class SeqCursor'));

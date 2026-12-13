@@ -51,6 +51,23 @@ struct RootView: View {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     drainBus()
                 }
+                // **回前台还要把「跟引擎的连接」重新对齐。**
+                //
+                // 后台期间 iOS 会把进程挂起、socket 被系统或引擎单方面 FIN 掉，
+                // 而挂起时那条重连 Task 也跟着停了。回前台如果什么都不做：
+                //   · 通道是死的，但 `connection` 还写着「已连接」
+                //   · 引擎那边可能已经跑完一轮，界面还停在「思考中」
+                // 表现就是主人说的：切出去回个微信，回来她就不说话了。
+                //
+                // 两件事按顺序做：**先连（它自己会重开订阅），再问状态**。
+                // 反过来的话问状态用的是死通道，问了也白问（栽过一次）
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    EngineChatService.shared.connect()
+                    if !store.sessionId.isEmpty {
+                        await store.restoreRunningState(store.sessionId)
+                    }
+                }
             }
         }
         .onAppear {

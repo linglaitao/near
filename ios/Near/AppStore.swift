@@ -1870,10 +1870,18 @@ final class AppStore: ObservableObject {
         }
 
         // 引擎活着但通道断了（重连中 / 连接失败）：别假装能发。
-        // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人
+        // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人。
+        //
+        // **但断线时点发送，先给它一次自救机会。**
+        // `scheduleReconnect` 最多试 5 次，打完就 `.offline` 且不再自启 ——
+        // 而 `.offline.blocksSending` 为真，用户从此点发送只会看到一句灰提示，
+        // 永远回不来。网络抖一下（尤其从后台回来）就踩上。
+        // 现在：断着就顺手 `retryConnect()`，然后照实说「在重连，等两秒再发」，
+        // 而不是让那句话烂在框里
         let link = EngineChatService.shared.connection
         if link.blocksSending {
-            appendNotice("跟引擎的通道断着（\(link.label)）。\(link.detail)。")
+            EngineChatService.shared.retryConnect()
+            appendNotice("通道断着（\(link.label)），正在重连。等两秒再发一次；一直不行就去「设置 → 引擎」看一眼。")
             return
         }
 
@@ -2100,16 +2108,29 @@ final class AppStore: ObservableObject {
     func cancel() {
         streamTask?.cancel()
         streamTask = nil
-        EngineChatService.shared.stopPollBackup()
         // **不摘事件回调**：按了停止，引擎随后还会推 `turn/end(aborted)`
         // 和被打断的正文尾巴，摘掉的话这些全丢，界面停在半截
-        // 停止是**主人的动作**，不用等引擎回 `turn/end`：先把界面收回来。
-        // 引擎那边随后会推 `turn/end(aborted)`，reducer 收到也只是再置一次 idle
+        //
+        // **不提前停兜底轮询。** 原来这里就 `stopPollBackup()` 了 ——
+        // 而按停止之后正是最需要它的时候：那一轮的尾巴（被打断前吐的字、
+        // `turn/end(aborted)`）只能靠它补。停了就永远补不回来，
+        // 界面看着像「停在半句」。收尾那条线自己会在 `turn/end` 之后停。
+        //
+        // 停止是**主人的动作**，不用等引擎回 `turn/end`：先把界面收回来，
+        // 但**要确认引擎真收到**。原来 `interrupt()` 是 `_ = try?`，
+        // 失败一个字都不留：界面显示已停，引擎还在跑工具改文件。
         applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         // 被打断时那条还没吐字的空气泡留在列表里很难看，收掉
         if let last = items.last, case .msg(let m) = last,
            m.role == .her, m.text.isEmpty, m.thinking.isEmpty {
             items.removeLast()
+        }
+        // 发中断，失败要说出来
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let why = await EngineChatService.shared.cancelTurn() {
+                appendNotice("停止没送出去：\(why)。引擎那边可能还在跑，稍等一下再看。")
+            }
         }
     }
 

@@ -482,6 +482,39 @@ check('fork 把游标归零', (() => {
   return store.slice(i, end).includes('seqCursor.reset()');
 })());
 
+console.log('\n— 审计修的四条（主人点名的 1/3/5/6）—');
+const reducerSrc = readFileSync('ios/Near/EngineEventReducer.swift', 'utf8');
+
+// ① 重试不该把同一段拼两遍。判据：merge 的兜底必须是「取新的」，
+//    不能是 old + new —— 后者在引擎 llm-retry 时会输出两份
+check('merge 互不为前缀时取新的（重试不拼两遍）', (() => {
+  const body = bodyOf(reducerSrc, 'static func merge(');
+  if (!body) return false;
+  return !/return old \+ new/.test(body) &&
+         /互不为前缀|重试/.test(body);
+})());
+
+// ② 纯图片 / 纯附件消息不许整条消失
+check('认不出的 part 给占位，别吞掉整条消息',
+      reducerSrc.includes('unknownParts') &&
+      reducerSrc.includes('【附件】'));
+
+// ③ 取消要确认引擎真收到（原来 _ = try? 全吞）
+check('cancel 会说出「停止没送出去」', (() => {
+  const body = bodyOf(storeSrc, 'func cancel()');
+  return body.includes('cancelTurn()') && body.includes('停止没送出去');
+})());
+check('cancelTurn 把失败原因带回来',
+      /func cancelTurn\(\) async -> String\?/.test(svcSrc3));
+
+// ④ 后台回前台要重连 + 重对齐状态
+check('回前台会 connect 并重对齐运行态', (() => {
+  const rv = readFileSync('ios/Near/RootView.swift', 'utf8');
+  const body = bodyOf(rv, 'onChange(of: phase)');
+  return body.includes('EngineChatService.shared.connect()') &&
+         body.includes('restoreRunningState');
+})());
+
 console.log('\n— 前端慢（O(n²) 那两处）—');
 check('RichText 按文本缓存切块与解析',
       /private func refreshCacheIfNeeded\(\)[\s\S]{0,600}cacheBlocks = blocks/.test(chat));

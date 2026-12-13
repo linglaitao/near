@@ -374,6 +374,16 @@ final class EngineEventReducer {
         let content = event.data["content"] as? [[String: Any]] ?? []
         var parts: [String] = []
         var images: [Data] = []
+        // **认不出来的 part 也要留个占位，别让整条消息消失。**
+        //
+        // 以前 default 直接 continue，最后 `guard !text.isEmpty || !images.isEmpty`
+        // 把整条丢掉 —— 主人发过的纯图片 / 纯文件消息，重进会话就看不见了。
+        // 不是图没渲染，是**这条消息不存在**。
+        //
+        // 引擎的 part 类型不止 text / image（还有 attachment 引用、file 等，
+        // `MessageSourceMap` 一族里就能看到十几种 kind）。认不出具体是什么，
+        // 至少要说「这里有个东西我画不出来」，而不是装作没有
+        var unknownParts = 0
         for part in content {
             switch part["type"] as? String {
             case "text":
@@ -387,10 +397,16 @@ final class EngineEventReducer {
                     parts.append("【图片】")
                 }
             default:
+                unknownParts += 1
                 continue
             }
         }
-        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        // 一个能显示的字都没有、但有认不出的 part：给一句占位，
+        // 让这条消息至少在列表里存在
+        if text.isEmpty && images.isEmpty && unknownParts > 0 {
+            text = unknownParts == 1 ? "【附件】" : "【附件 ×\(unknownParts)】"
+        }
         guard !text.isEmpty || !images.isEmpty else { return nil }
         return ChatMessage(role: .me, text: text, images: images,
                            origin: .history, rpcId: rpcId)
@@ -730,13 +746,35 @@ final class EngineEventReducer {
         return ""
     }
 
-    /// 两份同源文本怎么合：前缀关系判累积/增量（见 `appendAttempt` 的注释）
+    /// 两份同源文本怎么合。
+    ///
+    /// 判据是「新这份跟旧的那份什么关系」：
+    ///   ① **旧的整个是新的一份的开头** → 新的是累积版，替换（流式最常见）
+    ///   ② **新的整个是旧的一份的开头** → 旧的更全，留着（乱序到达）
+    ///   ③ **两者互不为前缀** → 两种可能，要分开：
+    ///      · 旧的是新的**后半段连续内容**（`new` 里能找到整段 `old`）
+    ///        → 这是重试，新版本包含旧内容，取新的
+    ///      · 其余 → **这是重试产出的一段完全不同的文字，取新的**
+    ///
+    /// ③ 原来写的是 `old + new` —— 直接把两段拼起来。
+    /// 引擎的 provider 出错会自己重试（`llm-retry`：先发一个 kind=error 的
+    /// finish 分片，等一会儿再发一次），重试产出的是**另一段文字**，
+    /// 于是屏幕上同一段回答连着出现两遍。这是「重试」这条路上最脏的数据。
+    ///
+    /// **为什么取新的而不是旧的**：重试就是「上一遍不要了」。用户要看的是
+    /// 最终那份；两段都留反而更乱。同时也避免无限增长 ——
+    /// 一个坏 provider 连重试五次，旧写法会拼出五份。
+    ///
+    /// ⚠️ 这条只在「同一条 step 又来一份完整文本」时被调（`appendAttempt` /
+    /// `appendWholeMessage`）。它们各自的 `text` 是**把整条 stream 拼完**的
+    /// 一整份，不是单片增量 —— 所以「互不为前缀」在这里只可能是重试。
     static func merge(_ old: String, _ new: String) -> String {
         guard !new.isEmpty else { return old }
         guard !old.isEmpty else { return new }
         if new.hasPrefix(old) { return new }
         if old.hasPrefix(new) { return old }
-        return old + new
+        // 互不为前缀 = 重试产出的新版本。取新的
+        return new
     }
 
     /// "turn-step"。没有 turn/step 的老格式退化成一条
