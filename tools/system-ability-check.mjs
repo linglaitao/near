@@ -303,6 +303,20 @@ const probeGroup = (/"([^"]*group\.[^"]*)"/.exec(probe) || [])[1];
 check('entitlements 和探针里的 group 名一致',
       !!entGroup && entGroup === probeGroup,
       `文件里是 ${entGroup}，探针里是 ${probeGroup}`);
+// **硬门必须是「签名里有没有 group」，不是「容器能不能打开」。**
+//
+// 我第一版就判错在这儿：拿 containerURL != nil 当死条件。WQManager 自己
+// （WorseQuerySwift.swift:41-51）写得很清楚 —— 容器打不开也照样往下走，
+// worse_query 会自己给 Library/Caches 建符号链接。所以：
+//   · looksViable 里不许出现 groupContainer（那是「能打开」的容器路径）
+//   · 必须看 signedGroups 非空
+check('可行性判据看签名里的 group，不看容器能不能打开', (() => {
+  const code = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  const i = code.indexOf('var looksViable');
+  if (i < 0) return false;
+  const body = code.slice(i, i + 200);
+  return /signedGroups\.isEmpty/.test(body) && !/groupContainer/.test(body);
+})());
 // **探针只许 dlsym 查符号在不在，不许真调。** 判定：
 // 把 neededSymbols 那个字符串数组整段剔掉之后，代码里不许再出现
 // `container_query_xxx(` 这种带左括号的调用形态（dlsym 里是字符串，不带括号）
@@ -315,7 +329,10 @@ check('探针只探测不利用（只 dlsym 查符号，不调私有 API）',
       !/sandbox_extension_consume\s*\(/.test(probeCode));
 check('探针用 dlopen(nil) 取全局符号表，不硬编码句柄数值', (() => {
   const code = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
-  return code.includes('dlopen(nil, RTLD_LAZY)') && !code.includes('bitPattern:');
+  // `bitPattern` 在 Mach-O 解析里是正常用法（cpu_type 那些要按位转），
+  // 只拦**喂给 dlsym 的句柄**被写成裸数字那种
+  const badHandle = /dlsym\(\s*UnsafeMutableRawPointer\(\s*bitPattern:/.test(code);
+  return code.includes('dlopen(nil, RTLD_LAZY)') && !badHandle;
 })());
 
 console.log('\n' + (ok ? '全部通过' : '有失败项'));

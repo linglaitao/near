@@ -102,21 +102,41 @@ struct SystemPermissionPage: View {
     private var sandboxCard: some View {
         let r = NearSandboxProbe.measure()
         let rows: [SandboxRow] = [
-            SandboxRow(ok: r.groupContainer != nil,
-                       title: "App Group 容器",
-                       detail: r.groupContainer ?? "拿不到 —— 自签时很可能被剥掉了"),
+            // **硬门是「签名里有没有 group」，不是「容器能不能打开」。**
+            // 这一点我第一版判错过：容器可以根本不存在，
+            // worse_query 会自己给 Library/Caches 建符号链接
+            SandboxRow(ok: !r.signedGroups.isEmpty,
+                       title: "签名里的 App Group",
+                       detail: r.signedGroups.isEmpty
+                           ? "一个都没有 —— 重签把 entitlements 剥掉了"
+                           : "\(r.signedGroups.count) 个（\(r.fromSecTask ? "SecTask 读到" : "从 Mach-O 签名段扫出")）："
+                             + r.signedGroups.joined(separator: "、")),
+            SandboxRow(ok: r.hasOurGroup,
+                       title: "near 要用的那个",
+                       detail: r.hasOurGroup
+                           ? NearSandboxProbe.groupID
+                           : "\(NearSandboxProbe.groupID) 不在签名名单里"),
             SandboxRow(ok: r.dylibLoaded,
                        title: "containermanager",
                        detail: r.dylibLoaded ? "能 dlopen" : "dlopen 失败"),
             SandboxRow(ok: r.missingSymbols.isEmpty,
                        title: "私有符号",
                        detail: r.missingSymbols.isEmpty
-                           ? "九个都在"
+                           ? "八个都在"
                            : "缺 \(r.missingSymbols.count) 个：\(r.missingSymbols.joined(separator: "、"))"),
             SandboxRow(ok: r.canConsume,
                        title: "sandbox_extension_consume",
                        detail: r.canConsume ? "在" : "找不到")
         ]
+        // 容器能不能直接打开只是「省一步」：
+        // 打不开不影响做，`worse_query` 自己会建那个符号链接
+        let containerNote: String = {
+            guard !r.signedGroups.isEmpty else { return "" }
+            let open = r.groupContainers.count
+            return open > 0
+                ? "其中 \(open) 个容器能直接打开（省一步；打不开也不要紧）。"
+                : "容器现在都打不开 —— **这不要紧**，worse_query 会自己给 Library/Caches 建符号链接。"
+        }()
         return VStack(alignment: .leading, spacing: 8) {
             Text("读写别的 App 容器（实验性）")
                 .font(.system(.caption))
@@ -157,9 +177,16 @@ struct SystemPermissionPage: View {
             .contentCard(radius: 20)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
+            Text(containerNote)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 22)
+
             Text(r.looksViable
-                 ? "四个条件都在。真要用还得实测一次能不能拿到 token —— 这里只量了前提。"
-                 : "有红叉就走不通。App Group 那条最重要：自签工具会静默剥掉它，ipa 里写着、装上去没有。")
+                 ? "前提都在。真用还得实测一次能不能拿到 token —— 这里只量了前提，没调任何私有 API。"
+                 : "有红叉就走不通。第一条最重要：签名里没有 App Group，做什么都没用 —— 得去描述文件里加。")
                 .font(.system(.caption2))
                 .foregroundStyle(r.looksViable ? Palette.okText : Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
