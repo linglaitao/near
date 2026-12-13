@@ -31,6 +31,14 @@ struct SystemPermissionPage: View {
     /// 通知的授权是异步查的，只能自己存一份；`nil` = 还没查出来
     @State private var notifyAllowed: Bool?
     @State private var notifyChecked = false
+    /// 实测一次的结果。`nil` = 还没测过
+    @State private var probeResult: String?
+    /// 实测用的路径（主人可改）。
+    ///
+    /// **默认空着，不是填 `/var/mobile/Containers/Data/Application`。**
+    /// 那个目录本身是能打开的（沙盒允许列自己的），拿它测会一路报「通了」——
+    /// 假绿。默认空着 → 点按钮时先提示「填别的 App 的容器路径」
+    @State private var probePath: String = ""
 
     var body: some View {
         VStack(spacing: 18) {
@@ -102,6 +110,14 @@ struct SystemPermissionPage: View {
     private var sandboxCard: some View {
         let r = NearSandboxProbe.measure()
         let rows: [SandboxRow] = [
+            // **系统版本排第一。** 它是「前提」，比签名更前置：
+            // 封掉的 build 上后面五项全绿也没用，而以前这页不显示版本，
+            // 人会照着全绿去查签名 —— 方向从第一步就错
+            SandboxRow(ok: !r.osPatched,
+                       title: "系统版本",
+                       detail: r.osPatched
+                           ? "\(r.osLabel) —— 这套办法在这个版本上已被苹果封堵"
+                           : "\(r.osLabel) —— 这个版本还能用"),
             // **硬门是「签名里有没有 group」，不是「容器能不能打开」。**
             // 这一点我第一版判错过：容器可以根本不存在，
             // worse_query 会自己给 Library/Caches 建符号链接
@@ -184,14 +200,77 @@ struct SystemPermissionPage: View {
                 .multilineTextAlignment(.leading)
                 .padding(.horizontal, 22)
 
+            // **红的时候说清「第一条断在哪儿」**，不要泛泛说「有红叉就不可行」。
+            // 六项红叉并列，人不知道先修哪个；按依赖顺序只报第一条断掉的，
+            // 那才是一件当场能动手的事
             Text(r.looksViable
-                 ? "前提都在。真用还得实测一次能不能拿到 token —— 这里只量了前提，没调任何私有 API。"
-                 : "有红叉就走不通。第一条最重要：签名里没有 App Group，做什么都没用 —— 得去描述文件里加。")
+                 ? "前提都在。点下面的「实测一次」才知道到底通不通 —— 它会真申请一次扩展，"
+                    + "并在申请前后各 open 一次目标路径做对比（只看打不打得开，不读不写）。"
+                 : "走不通，卡在：\(r.blocker)")
                 .font(.system(.caption2))
                 .foregroundStyle(r.looksViable ? Palette.okText : Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
                 .padding(.horizontal, 22)
+
+            // **实测一次。**
+            //
+            // 这一整块以前只「量前提」，唯一能回答「到底行不行」的动作根本不存在 ——
+            // 主人只能靠猜。这个按钮会真申请一次扩展，并在**申请前后各 open 一次**
+            // 目标路径做对比。
+            //
+            // **为什么要基线**：交换前就打得开的路径（自己容器、公开目录），
+            // 拿到 token 之后再打开**什么也证明不了** ——
+            // 「本来就能开」和「破开沙盒了」在 fd 上长得一模一样。
+            // 所以这里必须填**别的 App 的容器**，不能填 near 自己的东西
+            //
+            // **只读**：只 `open(O_RDONLY|O_NOFOLLOW)`，不往里写、不删文件。
+            // 但它会临时把自己的 `Library/Caches` 换成软链再换回来（改名，不删内容），
+            // 中途被杀的话下次启动会自动收拾
+            if #available(iOS 16.0, *) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("别的 App 的容器路径（不要填 near 自己的）", text: $probePath)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(Palette.wash))
+                    HStack(spacing: 10) {
+                        Button {
+                            Haptics.select()
+                            // **空路径直接说清楚，别让它进去报个看不懂的错。**
+                            // 默认故意空着（填 `/var/mobile/Containers/Data/Application`
+                            // 会一路假绿），所以「没填」是常见状态
+                            let p = probePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !p.isEmpty else {
+                                probeResult = "先填一条别的 App 的容器路径 —— "
+                                    + "填 near 自己的、或者 /var/mobile/Containers/Data/Application "
+                                    + "这种本来就能开的，测出来一律是假绿"
+                                return
+                            }
+                            probeResult = NearWorseQuery.grantAccess(path: p).text
+                        } label: {
+                            Text("实测一次")
+                                .font(.system(.caption2, weight: .medium))
+                                .foregroundStyle(Palette.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(Palette.wash))
+                        }
+                        .buttonStyle(.plain)
+                        if let probeResult {
+                            Text(probeResult)
+                                .font(.system(.caption2))
+                                .foregroundStyle(Palette.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 4)
+            }
         }
         .padding(.top, 4)
     }

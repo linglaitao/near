@@ -52,9 +52,20 @@ final class Notifier {
         return ok
     }
 
-    /// 走一遍：没权限就拉倒，别在这儿弹窗求人
-    func post(title: String, body: String, id: String = UUID().uuidString) {
-        guard authorized else { return }
+    /// 走一遍。**返回到底发没发出去**，别让调用方猜。
+    ///
+    /// 以前是 `guard authorized else { return }` —— 而 `authorized` 是启动时
+    /// `requestAuthorization()` 那个 fire-and-forget 的结果，冷启动后极短
+    /// 窗口内它还是 `false`。那时候通知静默不发，`notify` 工具却照回
+    /// 「交给系统了」，模型于是很确定地告诉主人「设好了」，手机一声没响。
+    ///
+    /// 现在把它拆成两件事：`authorized` 只知道「上次查到的状态」，
+    /// 真要发就当场查一次（`checkAuthorization()` 有缓存效果，不贵）
+    @discardableResult
+    func post(title: String, body: String, id: String = UUID().uuidString) async -> Bool {
+        // 当场读一次真值：`authorized` 那个缓存可能是启动那会儿的旧值
+        let ok = await checkAuthorization()
+        guard ok else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -62,7 +73,9 @@ final class Notifier {
         let req = UNNotificationRequest(identifier: id,
                                         content: content,
                                         trigger: nil)   // nil = 立刻
-        center.add(req, withCompletionHandler: nil)
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            center.add(req) { err in c.resume(returning: err == nil) }
+        }
     }
 
     /// 她说完了。只有在后台才推，前台有界面看
@@ -72,20 +85,24 @@ final class Notifier {
         // 没有会话名时拿**应用名**兜底，所以这里跟着 Info.plist 走，
         // 不写死名字 —— 改一次应用名，通知标题自动跟上
         let fallback = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Near"
-        post(title: session.isEmpty ? fallback : session,
-             body: String(t.prefix(80)),
-             id: "near.reply.\(session)")
+        Task {
+            await post(title: session.isEmpty ? fallback : session,
+                       body: String(t.prefix(80)),
+                       id: "near.reply.\(session)")
+        }
     }
 
     func failed(_ why: String) {
         guard !AppVisibility.isForeground else { return }
-        post(title: "这轮没弄成", body: String(why.prefix(120)), id: "near.fail")
+        Task { await post(title: "这轮没弄成", body: String(why.prefix(120)), id: "near.fail") }
     }
 
     /// 引擎起来了。这个只在值得说的时候说 —— 自动启的那次不吵人
     func engineReady(version: String) {
         guard !AppVisibility.isForeground else { return }
-        post(title: "引擎起来了", body: "版本 \(version)，点进去就能用。", id: "near.engine")
+        Task {
+            await post(title: "引擎起来了", body: "版本 \(version)，点进去就能用。", id: "near.engine")
+        }
     }
 }
 

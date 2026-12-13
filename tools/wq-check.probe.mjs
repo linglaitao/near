@@ -1,0 +1,92 @@
+// 反向验证：wq-check 那几条回滚判据真咬得住吗。
+//
+// 栽过太多次同类：判据写松了，代码坏了它还是绿的。
+// 这里把三处关键代码逐个改坏，检查必须变红。
+//
+// 用法：node tools/wq-check.probe.mjs
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const WQ = 'ios/Near/NearWorseQuery.swift';
+const APP = 'ios/Near/NearApp.swift';
+const original = readFileSync(WQ, 'utf8');
+const appOriginal = readFileSync(APP, 'utf8');
+const root = join(tmpdir(), 'near-wq-probe-' + process.pid);
+
+let ok = true;
+function runCase(name, mutate) {
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(join(root, 'ios/Near'), { recursive: true });
+  mkdirSync(join(root, 'tools'), { recursive: true });
+  writeFileSync(join(root, WQ), original);
+  writeFileSync(join(root, APP), appOriginal);
+  writeFileSync(join(root, 'tools/wq-check.mjs'), readFileSync('tools/wq-check.mjs', 'utf8'));
+  const m = mutate();
+  if (!m) {
+    console.log('SKIP ' + name + '（锚点没找到）');
+    ok = false;
+    return;
+  }
+  writeFileSync(join(root, WQ), m);
+  const r = spawnSync(process.execPath, ['tools/wq-check.mjs'], { cwd: root, encoding: 'utf8' });
+  const red = r.status !== 0;
+  console.log((red ? 'PASS ' : 'FAIL ') + name + (red ? ' → 检查变红 ✓' : ' → 仍然全绿，没咬住'));
+  if (!red) ok = false;
+}
+
+runCase('Caches 交换删掉（退回「什么都没破开」那版）', () => {
+  const from = 'try fm.createSymbolicLink(atPath: caches.path, withDestinationPath: target)';
+  if (!original.includes(from)) return null;
+  return original.replace(from, '// 交换删掉了');
+});
+
+runCase('交换前直接删除（原版 clean_symlink 那个错）', () => {
+  const from = 'try fm.moveItem(at: caches, to: preserved)';
+  if (!original.includes(from)) return null;
+  return original.replace(from, 'try fm.removeItem(at: caches)');
+});
+
+runCase('换不回来时静默（去掉 -7）', () => {
+  if (!original.includes('code: -7')) return null;
+  return original.replace('code: -7', 'code: -4').replace(/Caches 没换回来/g, '交换失败');
+});
+
+runCase('marker 去掉（被杀后没人知道有残留）', () => {
+  if (!original.includes('.wq-caches-swap.plist')) return null;
+  return original.replace(/\.wq-caches-swap\.plist/g, '.tmp-marker');
+});
+
+// M4 挑出来的那条：`lastDenied = h` 紧接 `lastDenied = 0`，
+// 末尾 `if lastDenied > 0` 永远不成立 —— 写了行永远走不到的路
+runCase('tokenButDenied 分支把 lastDenied 清零（死路回来了）', () => {
+  const from = 'case .tokenButDenied(let h):\n                lastDenied = h';
+  if (!original.includes(from)) return null;
+  return original.replace(from, from + '\n                lastDenied = 0');
+});
+
+// 先 return 再换回：已 consume 的 handle 会漏
+runCase('把换回挪到 outcome 判断之后（handle 漏掉）', () => {
+  const from = 'let back = restore(caches: caches, preserved: preserved)\n            if case .tokenButDenied(let h) = outcome, back.ok';
+  if (!original.includes(from)) return null;
+  return original.replace(from, 'let back = Step.done\n            if case .tokenButDenied(let h) = outcome, back.ok');
+});
+
+// 纠账冲突时退回「直接删」（数据会永久没）
+runCase('纠账时退回直接删除（会丢数据）', () => {
+  const from = 'let side = caches.deletingLastPathComponent()\n                    .appendingPathComponent(".wq-caches-conflict-';
+  if (!original.includes(from)) return null;
+  return original.replace(from, 'let side = caches\n                    .appendingPathComponent(".unused-');
+});
+
+// **基线去掉**：退回「交换前就能开也报 granted」那版假绿
+runCase('基线去掉（假绿回来了）', () => {
+  const from = 'let baseline = opens(path)';
+  if (!original.includes(from)) return null;
+  return original.replace(from, 'let baseline = false');
+});
+
+rmSync(root, { recursive: true, force: true });
+console.log(ok ? '\n反向验证全部咬住' : '\n有判据没咬住');
+process.exit(ok ? 0 : 1);

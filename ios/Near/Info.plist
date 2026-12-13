@@ -60,7 +60,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>本机引擎、局域网服务和攻击可视化探测要用到本地网络。不连就不工作。</string>
+	<string>Near uses the local network to reach the on-device engine and to run network checks you ask for. Without it the engine will not work.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo to send to Near</string>
 	<key>NSPhotoLibraryUsageDescription</key>
@@ -75,6 +75,8 @@
 	<string>Let Near read and add reminders when you ask</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Let Near know where it is when you ask</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save a photo you made in Near back to your library</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Let Near search and play songs from your music library when you ask</string>
 	<key>DSKey</key>

@@ -27,6 +27,19 @@ struct NearApp: App {
             _ = NearSpeaker.shared
         }
 
+        // **沙盒读写那套，启动时先收拾上一轮的残留。**
+        //
+        // worse_query 的做法是把自己的 `Library/Caches` 换成指向目标路径的软链，
+        // 拿完 token 再换回来。而 iOS 说杀就杀 —— 上一轮要是正好在「换出去」的
+        // 状态被杀，下次启动 Caches 还是条指向别人容器的链，near 自己的缓存
+        // 全写到别人那儿去。marker 文件在就说明「上次没换回来」。
+        //
+        // 放 init 里同步做：**必须在任何人开始写 Caches 之前**，
+        // 引擎解包、WebView 缓存都会碰它
+        if let fixed = NearWorseQuery.recoverIfNeeded() {
+            NSLog("[near-wq] \(fixed)")
+        }
+
         // 引擎在后台自己装、自己起，起不来也不拦着 App 用云端 API。
         // 但别在 init 里就动手：首帧还没出来就去解 46 MB 的运行时包，
         // 文件 IO 会跟首屏抢盘，冷启动肉眼可见地顿一下。挪到首帧之后

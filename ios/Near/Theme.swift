@@ -13,11 +13,12 @@ extension Color {
 }
 
 enum Palette {
-    static let bg = Color(hex: 0xF7F8FA)
+    // `bg` 删了：全项目 0 引用，真正在用的底色是 `AppBackground`（写死 0xF6F7F9）。
+    // 两个底色并存最坑 —— 谁按 `Palette.bg` 算对比度，跟屏幕上看到的不是一回事
     static let card = Color.white
     static let ink = Color(hex: 0x14181D)
     static let inkSoft = Color(hex: 0x3B424B)
-    static let inkNav = Color(hex: 0x15181D)
+    // `inkNav` 删了：0 引用
     static let dim = Color(hex: 0x6C737C)         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
     static let dimSoft = Color(hex: 0x6B7380)
     static let dimFaint = Color(hex: 0x697382)
@@ -25,7 +26,21 @@ enum Palette {
     static let line = Color(hex: 0xEDEFF2)
     static let fail = Color(hex: 0xD33834)
     static let failSoft = Color(hex: 0xA46056)
-    static let blue = Color(hex: 0x2F7CF6)
+    /// **强调色。不是蓝的。**
+    ///
+    /// 主人明令：「那种蓝色有 ai 味，不要蓝色」。以前这格是 `0x2F7CF6`
+    /// （标准 iOS 蓝），全项目 40 多处调用全在用它 —— 选中态勾、选中描边、
+    /// 链接、重试按钮、开关 tint、头像光晕。黑气泡 + 蓝勾 + 蓝描边同屏，
+    /// 比全蓝更割裂。
+    ///
+    /// 现在直接改成近黑（跟主人气泡同一体系）。**改的是定义行**，所以
+    /// 40 多个调用点一次跟着变 —— 不用一个个改，也就不存在改漏。
+    ///
+    /// 名字保留 `blue` 是**故意的**：它被 40 多处引用，改名要动 40 个文件位置，
+    /// 手改出错的风险比名字不贴切更贵。**值才是主人看见的东西**。
+    /// 下一轮若要正名，全局替换 `Palette.blue` → `Palette.accent` 即可，那时
+    /// 值已经对了，改名就是纯机械动作
+    static let blue = Color(hex: 0x0E1218)
     /// **主人那句话的气泡：黑色。**
     ///
     /// 以前是 `0x8FCCFF → 0x63B4F7` 的蓝色渐变。主人要黑的。
@@ -35,9 +50,10 @@ enum Palette {
     static let meBottom = Color(hex: 0x0B0D10)
     /// 黑底上的字。纯白（21:1），不用带灰度 —— 黑底上最常见的问题是字发灰
     static let onMe = Color(hex: 0xF7F8FA)
-    static let herBubble = Color(hex: 0xF0F2F5, alpha: 0.86)
+    // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
+    // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
     static let green = Color(hex: 0x34C759)
-    static let shadow = Color(hex: 0x183050)
+    static let shadow = Color(hex: 0x16181C)
 
     // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
     // 想统一调一次改不动。语义一样就并成一个名字。
@@ -58,15 +74,16 @@ enum Palette {
     static let knobOff = Color(hex: 0xCDD3DB)      // 开关关态
     static let cardSoft = Color(hex: 0xF8FAFD)     // 浅卡片
     static let veil = Color(hex: 0xF4F8FD)         // 玻璃上那层薄白
-    static let orbTop = Color(hex: 0xE9F2FD)       // 球面渐变上
-    static let orbBottom = Color(hex: 0xF8FBFF)    // 球面渐变下
-    static let link = Color(hex: 0x2579A7)         // 链接 / 强调
+    static let orbTop = Color(hex: 0xF1F2F4)       // 球面渐变上（原来偏冷蓝，跟着去蓝）
+    static let orbBottom = Color(hex: 0xFBFBFC)    // 球面渐变下
+    static let link = Color(hex: 0x1E2836)         // 链接 / 强调（同上，去蓝，走墨色）
 
     // 收尾这一轮把最后散落的十几个也收进来，省得下次又满地找
     static let wash = Color(hex: 0xF4F6F9)         // 浅背景洗色
-    static let borderCool = Color(hex: 0xE1EAF5)   // 冷色描边
+    static let borderCool = Color(hex: 0xE6EBF1)   // 冷色描边（已并入 borderSoft 同一个值）
     static let borderSoft = Color(hex: 0xE6EBF1)   // 进度条底 / 软描边
-    static let glowBlue = Color(hex: 0x58A8F0)     // 蓝光晕
+    // `glowBlue` 删了：0 引用。留着"防重生"是自我安慰 ——
+    // 真有人要光晕会自己写，不会来这儿找；而它的名字会让人以为还有一条蓝色在生效
     static let inkDeep = Color(hex: 0x0A1423)      // 近黑（重阴影 / 深字）
     static let hintGray = Color(hex: 0x667483)     // 提示灰
     static let warn = Color(hex: 0xBE851C)         // 进行中
@@ -128,7 +145,13 @@ struct GlassSurface: View {
     var border: Bool = false
     /// 要不要开触摸跟踪。装饰玻璃（页面底、被盖住的背景）关掉能省一大笔：
     /// `.interactive()` 会逐帧跟踪手指，一屏四五块白烧
-    var interactive: Bool = true
+    /// **默认 false：装饰玻璃不该逐帧跟踪手指。**
+    ///
+    /// `.interactive()` 会让这块玻璃持续跟手（每帧重算材质），而绝大多数
+    /// 玻璃只是「面板底 / 顶栏按钮组底」这种纯装饰。以前默认 `true`，
+    /// 一屏四五块全在烧；真正需要按压反馈的只有按钮 label 那几块，
+    /// 那些调用点显式写 `interactive: true` 就行
+    var interactive: Bool = false
     /// 玻璃形变：给同一个 id 的两块玻璃，会在 GlassEffectContainer 里互相长过去
     var glassID: String? = nil
     var glassNS: Namespace.ID? = nil
@@ -226,6 +249,44 @@ extension View {
     }
 }
 
+// MARK: - 动画（Reduce Motion 统一入口）
+//
+// **为什么要一层包装**：全项目 30+ 处 `.spring(...)`，一处都没读
+// `accessibilityReduceMotion` —— 系统里开了「减弱动态效果」的人，
+// 这个 App 照旧弹弹簧。iOS 无障碍审核会挑这个，而且这不是「观感偏好」，
+// 是有些人会晕。
+//
+// 用法：`withAnimation(Motion.select) { ... }`，或者
+// `.animation(Motion.open, value: x)`。**读一次环境变量，别在每个调用点
+// 各读一遍** —— 那会 30 份重复代码，改一次要改 30 处
+
+/// 一个动画档位。`reduce == true` 时换成「几乎不动的线性」，
+/// 而不是简单地传 `nil` —— `nil` 会让状态切换瞬间硬跳，看着像卡了一下
+enum Motion {
+
+    /// 读系统设置。**视图里要传 `.environment(\.accessibilityReduceMotion)`**
+    /// 的值得进来；不传就用 `UIAccessibility.isReduceMotionEnabled` 兜底
+    static var reduceMotion: Bool {
+        UIAccessibility.isReduceMotionEnabled
+    }
+
+    /// 选一个动画：正常走弹簧，减弱动态时走极短的线性
+    static func spring(response: Double, dampingFraction: Double) -> Animation {
+        if reduceMotion {
+            // 0.01 秒：肉眼是「直接到位」，但仍然走一次过渡，
+            // 不会让 SwiftUI 跳过插值导致内容闪
+            return .linear(duration: 0.01)
+        }
+        return .spring(response: response, dampingFraction: dampingFraction)
+    }
+
+    /// 常用几档，省得每处都写字面量（数值跟原来那些保持一致）
+    static var select: Animation { spring(response: 0.2, dampingFraction: 0.86) }
+    static var open: Animation { spring(response: 0.32, dampingFraction: 0.82) }
+    static var close: Animation { spring(response: 0.24, dampingFraction: 0.86) }
+    static var press: Animation { spring(response: 0.22, dampingFraction: 0.86) }
+}
+
 /// 老系统的模糊底
 struct UIBlurEffectView: UIViewRepresentable {
     var style: UIBlurEffect.Style
@@ -261,7 +322,7 @@ struct GlassPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
             .brightness(configuration.isPressed ? 0.09 : 0)
             .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 0.66), value: configuration.isPressed)
+            .animation(Motion.spring(response: 0.24, dampingFraction: 0.66), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed { Haptics.soft() }
             }
@@ -275,7 +336,7 @@ struct RowPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .brightness(configuration.isPressed ? -0.055 : 0)
-            .animation(.spring(response: 0.13, dampingFraction: 0.86), value: configuration.isPressed)
+            .animation(Motion.spring(response: 0.13, dampingFraction: 0.86), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed { Haptics.select() }
             }
@@ -349,16 +410,15 @@ struct SolidCard: View {
 
 // MARK: - 尺寸
 
+/// **只留一个真在用的。**
+///
+/// 原来这里有九个常量，其中八个零引用 —— 包括 `screenW = 390` / `screenH = 844`
+/// 这种**把设备尺寸写死**的。那个最危险：现在没人用所以没出事，
+/// 哪天有人顺手拿它当真实尺寸，iPad、SE、Pro Max 上直接错。
+/// 真尺寸一律走 `Screen.width` / `Screen.height`（运行时读），
+/// **不留一个假的在旁边**
 enum Metrics {
-    static let screenW: CGFloat = 390
-    static let screenH: CGFloat = 844
-    static let navH: CGFloat = 46
-    static let faceSize: CGFloat = 132
     static let dockH: CGFloat = 56
-    static let dockInset: CGFloat = 44
-    static let composeH: CGFloat = 50
-    static let tabH: CGFloat = 44
-    static let pagePadding: CGFloat = 16
 }
 
 // MARK: - 常用修饰
@@ -393,7 +453,7 @@ struct NearSwitch: View {
                 .padding(.horizontal, 2)
         }
         .frame(width: 46, height: 28)
-        .animation(.spring(response: 0.2, dampingFraction: 0.86), value: on)
+        .animation(Motion.spring(response: 0.2, dampingFraction: 0.86), value: on)
         // 视觉是 46×28，但这块要能点。往里塞 8pt 纵向内边距，
         // 命中区才够 44 —— 不然手指老是点空
         .padding(.vertical, 8)
@@ -431,7 +491,7 @@ struct NearSegment: View {
                         }
                     )
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.spring(response: 0.15, dampingFraction: 0.86)) { pick = idx } }
+                    .onTapGesture { withAnimation(Motion.spring(response: 0.15, dampingFraction: 0.86)) { pick = idx } }
             }
         }
         .padding(3)
@@ -482,18 +542,11 @@ enum Icon {
     static let her = "face.smiling"
     static let look = "circle.dashed"
     static let more = "gearshape"
-    static let back = "chevron.left"
-    static let forward = "chevron.right"
-    static let plus = "plus"
     static let camera = "camera"
     static let photo = "photo"
     static let file = "folder"
-    static let quote = "quote.opening"
-    static let command = "command"
     static let model = "cpu"
-    static let plan = "list.bullet.rectangle"
     static let think = "lightbulb"
-    static let team = "person.2"
     static let shield = "shield"
     static let send = "arrowtriangle.right.fill"
     static let stop = "square.fill"
@@ -501,3 +554,6 @@ enum Icon {
     static let newChat = "square.and.pencil"
     static let pin = "pin.fill"
 }
+// 这里原来还有 `back` / `forward` / `plus` / `quote` / `command` / `plan` / `team`
+// 七个——**全项目 0 引用**（调用点各自直接写了 SF Symbol 名）。
+// 留着不是"备用"，是让下一个人以为界面上有这些图标

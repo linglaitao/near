@@ -281,7 +281,7 @@ struct CyberMapView: View {
                 ConsentOverlay(
                     onAgree: {
                         consentGiven = true
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) { showConsent = false }
+                        withAnimation(Motion.spring(response: 0.22, dampingFraction: 0.86)) { showConsent = false }
                     },
                     onLeave: { dismiss() }
                 )

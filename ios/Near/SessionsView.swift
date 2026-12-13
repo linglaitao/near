@@ -21,7 +21,12 @@ struct SessionsView: View {
     /// 模式从引擎 `agentPresets/list` 里取默认那套 —— **引擎给几套就是几套**
     @State private var pickedWS = "引擎没给"
     @State private var pickedPreset = ""
-    @State private var newModel = "flash"
+    /// 新会话面板选中的模型（`EngineModelEntry.id`，也就是 `provider/model`）。
+    ///
+    /// **空串 = 还没定**，面板一打开就跟着引擎清单的默认项补上（见 `newSessionSheet`
+    /// 的 `onAppear`）。以前这里写死 `"flash"`，而清单是引擎给的 ——
+    /// 两边对不上就一条都不高亮，看着像「没选」
+    @State private var newModel = ""
     @State private var wsExpanded = false
     @State private var modeExpanded = false
     /// 列表先只露前几条，剩下的靠这个开关展开
@@ -178,7 +183,7 @@ struct SessionsView: View {
 
                 HStack(spacing: 2) {
                     Button {
-                        withAnimation(.spring(response: 0.16, dampingFraction: 0.86)) { showMenu.toggle() }
+                        withAnimation(Motion.spring(response: 0.16, dampingFraction: 0.86)) { showMenu.toggle() }
                     } label: {
                         Image(systemName: Icon.filter)
                             .font(.system(.callout, weight: .medium))
@@ -189,7 +194,7 @@ struct SessionsView: View {
                     .buttonStyle(RowPressStyle())
 
                     Button {
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
+                        withAnimation(Motion.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
                     } label: {
                         Image(systemName: Icon.newChat)
                             .font(.system(.callout, weight: .medium))
@@ -204,7 +209,8 @@ struct SessionsView: View {
                 .padding(.trailing, 14)
             }
         }
-        .frame(height: 56)
+        // minHeight 而不是 height：大号字下顶栏那两行会被 56 挤扁
+        .frame(minHeight: 56)
         .padding(.top, Screen.top + 6)
     }
 
@@ -313,7 +319,7 @@ struct SessionsView: View {
                     if visibleSessions.count > Self.collapsedCount {
                         Button {
                             Haptics.select()
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                 showAll.toggle()
                             }
                         } label: {
@@ -441,7 +447,7 @@ struct SessionsView: View {
                           action: @escaping () -> Void) -> some View {
         Button {
             action()
-            withAnimation(.spring(response: 0.16, dampingFraction: 0.86)) { showMenu = false }
+            withAnimation(Motion.spring(response: 0.16, dampingFraction: 0.86)) { showMenu = false }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: checked ? "checkmark" : "square.dashed")
@@ -470,7 +476,7 @@ struct SessionsView: View {
             Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
+                    withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
                 }
 
             VStack(spacing: 12) {
@@ -485,9 +491,36 @@ struct SessionsView: View {
                     .padding(.bottom, 2)
 
                 VStack(spacing: 0) {
-                    modelRow("DeepSeek V4.1 Flash", sub: "快，日常够用", id: "flash")
-                    Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
-                    modelRow("DeepSeek V4", sub: "想得更久，写长东西用", id: "v4")
+                    // **模型行按引擎的真清单画，不再写死两条。**
+                    //
+                    // 以前这里是硬编码的 "DeepSeek V4.1 Flash" / "DeepSeek V4"，
+                    // `newModel` 只在 `643/649` 用来画选中态，`开始` 按钮压根没把它
+                    // 传出去 —— **看着能选、选了没用**。跟权限档那一类同一个毛病。
+                    //
+                    // 现在：清单来自 `store.modelCatalog`（引擎 `session/modelCatalog`），
+                    // 空就照实说；选中项跟着 `开始` 一起落到 `settings/update`
+                    if store.modelCatalog.isEmpty {
+                        HStack {
+                            Text("引擎没给模型清单，这一项暂时选不了")
+                                .font(.system(.footnote))
+                                .foregroundStyle(Palette.inkSoft)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                    } else {
+                        ForEach(Array(store.modelCatalog.prefix(4).enumerated()),
+                                id: \.element.id) { i, m in
+                            if i > 0 {
+                                Divider().overlay(Palette.hairline.opacity(0.12))
+                                    .padding(.leading, 16)
+                            }
+                            modelRow(m.name,
+                                     sub: m.description ?? (m.groupName.isEmpty
+                                                            ? m.provider : m.groupName),
+                                     entry: m)
+                        }
+                    }
                     Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                     Button {
                         openSettings("model")
@@ -578,13 +611,27 @@ struct SessionsView: View {
                 .background(cardBG)
 
                 VStack(spacing: 0) {
+                    // **这一行以前是写死的「完全权限 + 勾」。**
+                    //
+                    // 问题有两个：① 它是个静态文字，不是选择器，看着像定死了；
+                    // ② 它跟引擎的真值无关 —— 引擎的 `defaultPreset` 是「只读」时
+                    // 这儿照样写「完全权限」。**假信息比空着更糟**。
+                    //
+                    // 现在读 `store.currentMode.shortName`（空会话页读的是引擎的
+                    // `defaultPreset`，见 `refreshPermissionMode`），读到什么写什么；
+                    // 读不到就照实说「档位未读到」，不冒充
                     HStack(spacing: 12) {
                         Image(systemName: "shield")
                             .font(.system(.body))
                             .foregroundStyle(Palette.inkSoft)
-                        Text("完全权限")
-                            .font(.system(.callout))
-                            .foregroundStyle(Palette.inkSoft)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.currentMode.shortName)
+                                .font(.system(.callout))
+                                .foregroundStyle(Palette.inkSoft)
+                            Text("新会话的权限档 · 跟引擎默认走")
+                                .font(.system(.caption))
+                                .foregroundStyle(Palette.tagText)
+                        }
                         Spacer()
                         Image(systemName: "checkmark")
                             .font(.system(.footnote, weight: .bold))
@@ -603,16 +650,27 @@ struct SessionsView: View {
                     // `EnginePresets.choose` 只记「下一轮用哪个」，
                     // `ensureSession` 建会话时读它
                     if !pickedPreset.isEmpty { store.chooseAgentPreset(pickedPreset) }
+                    // **模型也得真的落下去。**
+                    //
+                    // 以前这一行不存在：`newModel` 只用来画选中态，选了等于没选
+                    // （假选择器）。现在照聊天页那条路走 `selectModel` ——
+                    // 它写的是 `settings/update("agent-default-model", {provider, model})`，
+                    // 也就是「新会话默认用哪个模型」，跟这个面板的语义正好对上
+                    let picked = store.modelCatalog.first { $0.id == newModel }
                     store.requestWorkspace(pickedWS)
                     store.startNewSession()
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
+                    if let picked {
+                        Task { @MainActor in await store.selectModel(picked) }
+                    }
+                    withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) { showNew = false }
                     close()
                 } label: {
                     Text("开始")
                         .font(.system(.callout, weight: .medium))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 52)
+                        // 固定 52 在超大字号下会裁掉「开始」两个字的下半截
+                        .frame(minHeight: 52)
                         .background(Capsule().fill(Palette.iconDeep))
                 }
                 .buttonStyle(RowPressStyle())
@@ -623,6 +681,17 @@ struct SessionsView: View {
             .padding(.horizontal, 16)
             .background(GlassSurface(radius: 26, strength: 1.15))
             .transition(.move(edge: .bottom))
+            // **选中项一打开就跟引擎清单对齐。**
+            //
+            // `newModel` 初值是空串，第一次打开面板时清单可能已经有了。
+            // 不补这一句就一条都不高亮 —— 看着像「没选模型」，
+            // 而主人一点「开始」又会用上个会话的默认模型
+            .onAppear {
+                guard newModel.isEmpty else { return }
+                newModel = store.modelCatalog.first { $0.modelId == store.currentModelId
+                                                       && $0.provider == store.currentProvider }?.id
+                    ?? store.modelCatalog.first?.id ?? ""
+            }
         }
     }
 
@@ -632,21 +701,23 @@ struct SessionsView: View {
             .fill(.regularMaterial)
     }
 
-    private func modelRow(_ title: String, sub: String, id: String) -> some View {
-        Button {
-            newModel = id
+    private func modelRow(_ title: String, sub: String, entry: EngineModelEntry) -> some View {
+        let on = newModel == entry.id
+        return Button {
+            Haptics.select()
+            newModel = entry.id
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(.callout))
-                        .foregroundStyle(newModel == id ? Palette.blue : Palette.inkSoft)
+                        .foregroundStyle(on ? Palette.blue : Palette.inkSoft)
                     Text(sub)
                         .font(.system(.caption))
                         .foregroundStyle(Palette.tagText)
                 }
                 Spacer()
-                if newModel == id {
+                if on {
                     Image(systemName: "checkmark")
                         .font(.system(.footnote, weight: .bold))
                         .foregroundStyle(Palette.blue)
@@ -662,7 +733,7 @@ struct SessionsView: View {
     private func expandRow(icon: String, title: String, value: String,
                            expanded: Binding<Bool>) -> some View {
         Button {
-            withAnimation(.spring(response: 0.2, dampingFraction: 0.82)) { expanded.wrappedValue.toggle() }
+            withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.82)) { expanded.wrappedValue.toggle() }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)

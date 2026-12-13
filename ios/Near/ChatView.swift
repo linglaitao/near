@@ -276,8 +276,9 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .onChange(of: showModePanel) { v in
-            store.sheetOpen = v || showPlus || showWorkspacePicker
+        .onChange(of: showModePanel) { _ in
+            // 原来这里写 `store.sheetOpen`（「底栏让位」的开关）。
+            // 底栏已经交给系统 `TabView`，那个字段全项目没人读，已删
         }
         // 审批怎么收场的（超时 / 送不回去）要当场说出来 ——
         // 卡片一收就没下文的话，用户只会觉得「刚那下点了没用」
@@ -364,7 +365,7 @@ struct ChatView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
                             // 只有还是这一句才清：期间来了新的就别把新的吃掉
                             guard toastText == t else { return }
-                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                            withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) {
                                 toastText = nil
                             }
                         }
@@ -379,9 +380,9 @@ struct ChatView: View {
                 showNextToast()
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
-        .onChange(of: showWorkspacePicker) { v in
-            store.sheetOpen = v || showPlus || showModePanel
+        .animation(Motion.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
+        .onChange(of: showWorkspacePicker) { _ in
+            // 同上：原来写 `store.sheetOpen`，那个字段已删
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -429,7 +430,7 @@ struct ChatView: View {
     @MainActor
     private func pushToast(_ text: String) {
         if toastText == nil && toastQueue.isEmpty {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = text }
+            withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) { toastText = text }
         } else {
             toastQueue.append(text)
         }
@@ -440,7 +441,7 @@ struct ChatView: View {
     private func showNextToast() {
         guard toastText == nil, !toastQueue.isEmpty else { return }
         let next = toastQueue.removeFirst()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { toastText = next }
+        withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) { toastText = next }
     }
 
     // MARK: - 键盘
@@ -565,8 +566,8 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             composer
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
+        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
+        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
     }
 
     private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
@@ -709,7 +710,7 @@ struct ChatView: View {
         // 全身形态贴顶站，键盘弹起来也够不着她，留着
         .opacity(isCharacterCovered ? 0 : 1)
         .allowsHitTesting(kbHeight == 0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: isCharacterCovered)
+        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: isCharacterCovered)
     }
 
     /// 圆脸那行小字：她**正在干什么**。
@@ -767,11 +768,11 @@ struct ChatView: View {
         guard !store.isEmptySession else { return }
         // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
         if delta < -6, y < -60, !store.chromeHidden {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+            withAnimation(Motion.spring(response: 0.42, dampingFraction: 0.82)) {
                 store.chromeHidden = true
             }
         } else if delta > 6, store.chromeHidden {
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+            withAnimation(Motion.spring(response: 0.45, dampingFraction: 0.72)) {
                 store.chromeHidden = false
             }
         }
@@ -977,10 +978,14 @@ struct ChatView: View {
                                       answer: answer,
                                       steps: steps,
                                       running: running,
-                                      // **只有跑着的/最后一轮才给用时**：
+                                      // **只有真在跑的那一轮才给用时**：
                                       // 历史轮拿不到自己的耗时，给 nil 就不显示，
-                                      // 别拿本轮的秒表冒充（审计第 7 条）
-                                      seconds: running || isLastSeg ? store.elapsed : nil)))
+                                      // 别拿本轮的秒表冒充（审计第 7 条）。
+                                      // 这里以前是 `running || isLastSeg` —— 重进一个旧会话、
+                                      // 引擎没在跑时，最后一段仍会拿到 `store.elapsed`
+                                      // （那是这次进 App 后最近一轮的用时，可能是几分钟前
+                                      // 另一轮的），摘要写着「用时 41 秒」而数字是假的
+                                      seconds: running ? store.elapsed : nil)))
         }
         return out
     }
@@ -1088,7 +1093,7 @@ struct ChatView: View {
                     // **但只盯「条数」，不盯「字数」** —— 这是对的：新气泡出现才需要
                     // 那一下弹，流式涨字不该触发整块的入场动画。
                     // 稳住这个值不动，等于整个列表在流式期间不做布局动画
-                    .animation(.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
+                    .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
                     // 顶部那片留白：
                     //   空会话 —— 给角色让出大半屏
@@ -1114,7 +1119,7 @@ struct ChatView: View {
             //   · 底部 0.95 → 1 让滚到最底的最后一条发虚，而底下早就让了 `composerGap`
             // 遮罩整个摘掉：字的完整度优先，边缘让位交给 padding
             .onChange(of: store.items.count) { _ in
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
@@ -1329,7 +1334,7 @@ struct ChatView: View {
                     // 拿历史当上下文分出来的是半截 —— 两个手势都不该出现在这儿
                     if m.origin == .local {
                         Button {
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.82)) {
                                 store.fork(from: m.id)
                             }
                         } label: {
@@ -1358,7 +1363,7 @@ struct ChatView: View {
                         Divider()
 
                         Button(role: .destructive) {
-                            withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                            withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) {
                                 store.deleteMessage(m.id)
                             }
                         } label: {
@@ -1421,7 +1426,7 @@ struct ChatView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
                         UIPasteboard.general.string = t.text
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
                             toastText = "复制了"
                         }
                     } label: {
@@ -1816,7 +1821,7 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.tap()
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                     // 点一下就是翻转。**读实时的值，不用闭包捕获的 `open`** ——
                     // 捕获的是这一帧的快照，连点两下时第二下还按旧值判断，
                     // 表现就是"点两下才收得起来"
@@ -1934,9 +1939,21 @@ struct ChatView: View {
                             .foregroundStyle(Palette.faint)
                     }
                 }
+                // **命中区补到 44。**
+                //
+                // 视觉上这行只有 caption2 那么高（约 16-20pt），
+                // 而它是**工具失败后唯一能点开看报错的地方** ——
+                // 手指点不中就等于看不到失败原因
+                .frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel({
+                let state = line.style == .failed ? "失败" : (line.style == .running ? "在跑" : "完成")
+                let detail = parts.detail.isEmpty ? "" : "，\(parts.detail)"
+                return "工具 \(parts.name) \(state)\(detail)"
+            }())
+            .accessibilityHint(hasDetail ? "点两下看完整输出" : "")
         }
         .opacity(line.style == .done ? 0.8 : 1)
     }
@@ -2126,7 +2143,7 @@ struct ChatView: View {
                 // 点它打开 `modePanel`（那里列 preset 清单，和对话框同一个来源
                 // `store.agentPresets`）
                 pill(icon: "square.grid.2x2", text: store.agentPresetName) {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
+                    withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = true }
                 }
             }
 
@@ -2151,9 +2168,12 @@ struct ChatView: View {
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 11)
+            // 视觉高度约 42，差 2pt 到 44 —— 补上，手指容错更宽
+            .frame(minHeight: 44)
             .background(GlassSurface(radius: 21, strength: 0.9))
         }
         .buttonStyle(GlassPressStyle())
+        .accessibilityLabel(text)
     }
 
     // MARK: - 顶栏
@@ -2247,6 +2267,9 @@ struct ChatView: View {
                 }
                 .buttonStyle(GlassPressStyle())
                 .offset(y: 3)
+                // **地图那个按钮以前没有 label。** VoiceOver 会把
+                // `globe.asia.australia.fill` 念成一串英文词
+                .accessibilityLabel("打开攻击可视化")
             }
             .padding(.horizontal, 18)
         }
@@ -2282,7 +2305,7 @@ struct ChatView: View {
         // 自己再撑满的话整块会被算成全屏
         .offset(y: store.chromeHidden ? 140 : 0)
         .opacity(store.chromeHidden ? 0 : 1)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
+        .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
         .animation(.easeOut(duration: 0.2), value: kbHeight > 0)
     }
 
@@ -2375,14 +2398,23 @@ struct ChatView: View {
     @ViewBuilder
     private var connectionHint: some View {
         let link = store.engineConnection
-        if link.blocksSending {
+        // **「停止没送出去」也要说出来。**
+        //
+        // 那条以前是 `_ = try?`，失败一个字不留：界面显示已停，引擎还在跑工具
+        // 改文件 —— 主人以为停了，实际没有。现在 `EngineChatService` 会把原因
+        // 写进 `lastCancelFailure`，这里跟断线提示同一条位置摆出来
+        let cancelFail = store.cancelFailure
+        if link.blocksSending || cancelFail != nil {
             HStack(spacing: 6) {
-                Image(systemName: link == .offline
-                      ? "bolt.horizontal.circle"
-                      : "arrow.triangle.2.circlepath")
+                Image(systemName: link.blocksSending
+                      ? (link == .offline ? "bolt.horizontal.circle"
+                                          : "arrow.triangle.2.circlepath")
+                      : "exclamationmark.circle")
                     .font(.system(.caption2, weight: .semibold))
 
-                Text(link == .offline ? "已断开 · \(link.detail)" : "\(link.label)…")
+                Text(link.blocksSending
+                     ? (link == .offline ? "已断开 · \(link.detail)" : "\(link.label)…")
+                     : "停止没送出去：\(cancelFail ?? "")。引擎那边可能还在跑。")
                     .font(.system(.caption2))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -2396,10 +2428,16 @@ struct ChatView: View {
                     .font(.system(.caption2, weight: .semibold))
                     .foregroundStyle(Palette.blue)
                     .buttonStyle(.plain)
+                    // 命中区补到 44：`.caption2` 只有 17pt 高，
+                    // 而这是断线之后唯一能自救的按钮
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(link == .offline ? Palette.failDeep : Palette.warn)
+            .foregroundStyle(link.blocksSending
+                             ? (link == .offline ? Palette.failDeep : Palette.warn)
+                             : Palette.failDeep)
             .padding(.horizontal, 17)
             .padding(.bottom, 6)
             .transition(.opacity)
@@ -2519,24 +2557,31 @@ struct ChatView: View {
                 // 面板永远关不掉。这就是「点加号不能收起」。
                 // 顺手把展开的子面板一起收：下次点开是干净的
                 Haptics.select()
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                withAnimation(Motion.spring(response: 0.32, dampingFraction: 0.82)) {
                     if showPlus {
                         showPlus = false
                         expandModels = false
                         expandModes = false
+                        // **「思考程度」那块也得收。**
+                        // 漏了这一句的后果：上次展开着「思考程度」关掉面板，
+                        // 下次打开它一上来就是展开的，而模型/权限是折的 ——
+                        // 跟「一次只调一样」的互斥设计自相矛盾，看着像面板记错了状态
+                        expandEffort = false
                     } else {
                         // 开面板先收键盘：不然面板被键盘顶着，一半在屏幕外
                         inputFocused = false
                         showPlus = true
                     }
                 }
-                store.sheetOpen = showPlus
             } label: {
                 ZStack {
                     // 以前这层玻璃挂了 allowsHitTesting(false)，触摸永远到不了玻璃上，
                     // .interactive() 就收不到按压 —— 看着像死的。现在让它吃触摸，
                     // 顺便把命中区补到 44（视觉还是个小圆）
-                    GlassSurface(radius: 22, thin: false,
+                    //
+                    // **`interactive: true` 得显式写。** 默认值已改成 false
+                    // （装饰玻璃不该逐帧跟手），加号这颗是真要按压反馈的
+                    GlassSurface(radius: 22, thin: false, interactive: true,
                                  glassID: "plusMorph", glassNS: plusNS)
                         .frame(width: 44, height: 44)
                     Image(systemName: showPlus ? "xmark" : "plus")
@@ -2603,12 +2648,24 @@ struct ChatView: View {
             .buttonStyle(GlassPressStyle())
             // 通道断着就按不动 —— 按了也发不出去
             .disabled(sendBlocked)
+            // **这颗按钮的 label 必须跟着实况走。**
+            //
+            // 它是全项目唯一「点下去会做什么是变的」按钮（发新消息 / 插话 / 停止），
+            // 而 VoiceOver 不认识那三个 SF Symbol 名 —— 会念成
+            // "arrow.up" 或者干脆什么都不念。变化的东西不给标签，
+            // 盲操作就是纯猜
+            .accessibilityLabel({
+                if !store.busy { return "发送" }
+                let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !store.pendingImages.isEmpty
+                return hasDraft ? "插一句进当前这轮" : "停止这一轮"
+            }())
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 8)
         .frame(minHeight: 50)
-        .animation(.spring(response: 0.2, dampingFraction: 0.86), value: store.busy)
+        .animation(Motion.spring(response: 0.2, dampingFraction: 0.86), value: store.busy)
         // 椭圆胶囊，跟底栏一个厚度
         .background(
             GlassSurface(radius: 25, thin: false, glow: inputFocused,
@@ -2624,7 +2681,7 @@ struct ChatView: View {
             Color.black.opacity(0.22)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
+                    withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                 }
 
             VStack(spacing: 0) {
@@ -2637,7 +2694,7 @@ struct ChatView: View {
                 ForEach(store.workspaces) { ws in
                     Button {
                         store.requestWorkspace(ws.name)
-                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
+                        withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                     } label: {
                         HStack(spacing: 10) {
                             Text(ws.name)
@@ -2659,7 +2716,7 @@ struct ChatView: View {
 
                 Button {
                     openSettings("home")
-                    withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
+                    withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) { showWorkspacePicker = false }
                 } label: {
                     Text("＋ 添加工作区")
                         .font(.system(.callout))
@@ -2842,12 +2899,12 @@ struct ChatView: View {
             Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                         showPlus = false
                         expandModels = false
                         expandModes = false
+                        expandEffort = false    // 三块一起收，别漏
                     }
-                    store.sheetOpen = false
                 }
 
             VStack(spacing: 14) {                Capsule()
@@ -2858,17 +2915,14 @@ struct ChatView: View {
                 HStack(spacing: 10) {
                     sheetTile(icon: Icon.camera, name: "相机") {
                         showPlus = false
-                        store.sheetOpen = false
                         showCamera = true
                     }
                     sheetTile(icon: Icon.photo, name: "照片") {
                         showPlus = false
-                        store.sheetOpen = false
                         showPhotoPicker = true
                     }
                     sheetTile(icon: Icon.file, name: "文件") {
                         showPlus = false
-                        store.sheetOpen = false
                         showFilePicker = true
                     }
                 }
@@ -2880,7 +2934,7 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     Button {
                         Haptics.select()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandModels.toggle()
                             // **三块展开互斥。**
                             //
@@ -2943,7 +2997,7 @@ struct ChatView: View {
                                             Button {
                                                 Haptics.select()
                                                 Task { @MainActor in await store.selectModel(m) }
-                                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                                withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                                     expandModels = false
                                                 }
                                             } label: {
@@ -2962,7 +3016,7 @@ struct ChatView: View {
                                         Button {
                                             Haptics.select()
                                             ChatService.shared.setModel(m.id)
-                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                                 expandModels = false
                                             }
                                         } label: {
@@ -2992,7 +3046,7 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     Button {
                         Haptics.tap()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandEffort.toggle()
                             // 同 `expandModels`：互斥，只留一块展开
                             if expandEffort { expandModels = false; expandModes = false }
@@ -3029,7 +3083,7 @@ struct ChatView: View {
                                 Button {
                                     Haptics.select()
                                     Task { @MainActor in await store.setReasoningEffort(opt) }
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                    withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                         expandEffort = false
                                     }
                                 } label: {
@@ -3065,7 +3119,7 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     Button {
                         Haptics.select()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
                             expandModes.toggle()
                             // 同 `expandModels`：互斥，只留一块展开
                             if expandModes { expandModels = false; expandEffort = false }
@@ -3108,12 +3162,12 @@ struct ChatView: View {
                                         Button {
                                             Haptics.select()
                                             store.currentMode = m
-                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                                 expandModes = false
                                             }
                                         } label: {
                                             plusOption(name: m.shortName,
-                                                       sub: m.desc ?? m.value,
+                                                       sub: Self.modeSubtitle(m, current: store.currentMode),
                                                        on: store.currentMode.value == m.value)
                                         }
                                         .buttonStyle(RowPressStyle())
@@ -3181,7 +3235,11 @@ struct ChatView: View {
                     .foregroundStyle(Palette.inkSoft)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 84)
+            // **用 minHeight 不用 height。** 固定 84 在大号字（辅助功能里
+            // 把字体调到最大）下会把「相机 / 照片 / 文件」这两行字裁掉 ——
+            // 图标 + 两行 caption 撑不到 84，但字一大就超。
+            // minHeight 保留原来的观感，又让它能长
+            .frame(minHeight: 84)
             .contentCard(radius: 18)
         }
         .buttonStyle(GlassPressStyle())
@@ -3214,49 +3272,18 @@ struct ChatView: View {
         .contentShape(Rectangle())
     }
 
-    /// 点了还没接上的东西：关面板 + 说一句，别让人干瞪眼
-    private func tip(_ text: String) {
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) { showPlus = false }
-        store.sheetOpen = false
-        store.isEmptySession = false
-        store.items.append(.msg(ChatMessage(role: .her, text: text)))
-    }
+    // `tip(_:)` 和 `sheetRow(...)` 都删了。
+    //
+    // `tip` 是「点了还没接上的东西：关面板 + 说一句」—— 现在加号面板里每一项
+    // 都真的接上了（模型走 `session/modelCatalog`、权限走 `settings/update`、
+    // 工作区走引擎的 listing），没有「还没接上」的项了，零调用。
+    // `sheetRow` 是那一版的配套行样式，同样零调用。
+    // 两个都留着只会让下一个人以为还有一条活的路径
 
-    private func sheetRow(icon: String, title: String, value: String? = nil,
-                          action: (() -> Void)? = nil) -> some View {
-        Button {
-            action?()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(.body, weight: .regular))
-                    .foregroundStyle(Palette.inkSoft)
-                    .frame(width: 21)
-                Text(title)
-                    .font(.system(.callout))
-                    .foregroundStyle(Palette.inkSoft)
-                Spacer()
-                if let v = value {
-                    Text(v)
-                        .font(.system(.subheadline))
-                        .foregroundStyle(Palette.placeholder)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.system(.caption, weight: .semibold))
-                    .foregroundStyle(Palette.chevron)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GlassPressStyle())
-    }
-
-    // switchRow 删了。
+    // switchRow 也删了。
     //
     // 它原来只服务加号面板里那个假的「思考」开关：绑本地 UserDefaults 的
-    // `think` 键，没人读、引擎也不认识，点了什么都不会发生。
-    // 现在那个开关撤了，这函数就没人调了 —— 留着是死代码
+    // `think` 键，没人读、引擎也不认识，点了什么都不会发生
 
     // MARK: - 模式面板
 
@@ -3270,7 +3297,7 @@ struct ChatView: View {
                 HStack {
                     Spacer()
                     Button {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = false }
+                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) { showModePanel = false }
                     } label: {
                         ZStack {
                             Circle().fill(Color.white).frame(width: 38, height: 38)
@@ -3286,7 +3313,8 @@ struct ChatView: View {
                     .padding(.trailing, 16)
                 }
             }
-            .frame(height: 64)
+            // 同上：64 固定高在超大字号下会把「模式」标题挤扁
+            .frame(minHeight: 64)
             .padding(.top, Screen.top + 6)
 
             ScrollView {
@@ -3310,7 +3338,7 @@ struct ChatView: View {
                         ForEach(store.agentPresets) { preset in
                             Button {
                                 store.chooseAgentPreset(preset.id)
-                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
                                     showModePanel = false
                                 }
                             } label: {
@@ -3908,9 +3936,18 @@ struct RichText: View {
     /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
     /// 整屏都是 `|---|` 和 `**星号**`。现在按行切：连续的 | 行归表格，
     /// 其余归正文，各走各的
-    private var blocks: [(table: Bool, body: String)] {
-        if cacheKey == text { return cacheBlocks }
-        var out: [(Bool, String)] = []
+    ///
+    /// **切块逻辑必须是纯静态函数。** 以前它写在这个计算属性里、又在命中缓存时
+    /// 返回 `cacheBlocks`，于是 `refreshCacheIfNeeded` 里那句
+    /// `cacheKey = text` 先把键改成新值、下一行 `cacheBlocks = blocks` 就直接
+    /// 命中捷径返回**还没填过的空数组** —— 缓存永远是空，整段正文一块都不渲染。
+    /// 抽出去之后，谁调都只算不算读缓存，这条路自己就断了
+    private static func splitBlocks(_ text: String) -> [(table: Bool, body: String)] {
+        // **元组标签必须跟返回类型一致。** 这里以前写 `[(Bool, String)]` ——
+        // 无标签元组数组往有标签的转，靠的是 Swift 的隐式转换，
+        // 换个上下文（比如后来有人在中间插一层 map / 泛型）就编不过，
+        // 而云端排队二十分钟才发现。标签写全，不当它自动转
+        var out: [(table: Bool, body: String)] = []
         var buf: [String] = []
         var inTable = false
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -3918,15 +3955,20 @@ struct RichText: View {
             let isTable = MarkdownTableModel.looksLikeRow(line)
             if isTable != inTable {
                 if !buf.isEmpty {
-                    out.append((inTable, buf.joined(separator: "\n")))
+                    out.append((table: inTable, body: buf.joined(separator: "\n")))
                     buf = []
                 }
                 inTable = isTable
             }
             buf.append(line)
         }
-        if !buf.isEmpty { out.append((inTable, buf.joined(separator: "\n"))) }
+        if !buf.isEmpty { out.append((table: inTable, body: buf.joined(separator: "\n"))) }
         return out
+    }
+
+    private var blocks: [(table: Bool, body: String)] {
+        if cacheKey == text { return cacheBlocks }
+        return Self.splitBlocks(text)
     }
 
     /// 把切好的块写进缓存。**在 `body` 里调**（`body` 是 `@MainActor`），
@@ -3937,14 +3979,21 @@ struct RichText: View {
     /// 下一轮又写 —— 无限递归
     private func refreshCacheIfNeeded() {
         guard cacheKey != text else { return }
-        cacheKey = text
-        cacheBlocks = blocks
+        // **先算、先存，最后才改键。**
+        //
+        // 顺序写反过一次：先把 `cacheKey` 改成新文本，`cacheBlocks = blocks`
+        // 里的 `blocks` 就命中「键已经相等」的捷径，把旧（空）缓存原样还回来。
+        // 结果是长回复整段不渲染 —— 气泡壳在、字一个没有，
+        // 而自检只查了「有没有 cache 字段」，全绿。**空转的检查最坑**
+        let fresh = Self.splitBlocks(text)
         // 只留还在用的那几块：长会话里每轮都换文本，不清理会一路涨到几十兆
         var keep: [String: AttributedString] = [:]
-        for b in cacheBlocks where !b.table {
+        for b in fresh where !b.table {
             if let hit = cacheText[b.body] { keep[b.body] = hit } else { keep[b.body] = Self.parse(b.body) }
         }
+        cacheBlocks = fresh
         cacheText = keep
+        cacheKey = text          // 键最后改：它一旦相等，上面的捷径就成立
     }
 
     /// 纯函数，不碰状态。`refreshCacheIfNeeded` 和兜底路径都用它
@@ -4430,7 +4479,7 @@ private struct ToolInspector: View {
 
             if rows.count > 8 {
                 Button {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
                         expanded.wrappedValue.toggle()
                     }
                 } label: {

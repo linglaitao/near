@@ -23,7 +23,7 @@ struct RootView: View {
                     .zIndex(5)
             }
         }
-        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
+        .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
         .preferredColorScheme(.light)
         // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
         .onChange(of: tab) { newValue in
@@ -216,7 +216,7 @@ struct RootView: View {
     }
 
     private func closeSessions() {
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
             store.showSessions = false
         }
     }

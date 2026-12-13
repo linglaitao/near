@@ -124,6 +124,12 @@ final class EngineHistory {
 struct EngineHistoryPage {
     /// 从旧到新，直接喂给 `ChatView`
     var items: [ChatItem] = []
+    /// 这一页的原始 records。**给主 reducer 重放用。**
+    ///
+    /// 历史和实时必须落进同一本 `seenSeqs`：`session/follow` 的首帧快照
+    /// 会把同一段日志再喂一遍，两份各用独立实例的话，同一条 `user/message`
+    /// 会被建成两个 UUID 不同的气泡 —— 那就是「退出会话重进，自己那句两条」
+    var records: [[String: Any]] = []
     /// 本页最小事件的 seq。往更早翻页时原样传回去（`beforeSeq` 是排他的）
     var oldestSeq: Int?
     /// 引擎明确说还有没有更早的
@@ -146,6 +152,8 @@ enum HistoryParser {
 
     static func parse(records: [[String: Any]]) -> EngineHistoryPage {
         var page = EngineHistoryPage()
+        // 原始 records 一并带出去：`loadHistoryPage(reset:)` 要拿它喂主 reducer
+        page.records = records
         let reducer = EngineEventReducer()
 
         for record in records {

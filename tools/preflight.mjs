@@ -24,6 +24,9 @@ const CHECKS = [
   ['界面与摸头契约', 'tools/ui-check.mjs', null],
   ['能力表登记与权限', 'tools/system-ability-check.mjs', null],
   ['断流回归', 'tools/stream-check.mjs', null],
+  ['重复消息回归', 'tools/dup-message-check.mjs', null],
+  ['假成功回归', 'tools/success-lie-check.mjs', null],
+  ['沙盒能力（worse_query）', 'tools/wq-check.mjs', null],
   ['错误原因字段名', 'tools/finish-reason-check.mjs', null]
 ];
 

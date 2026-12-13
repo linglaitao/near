@@ -176,5 +176,16 @@ check('finishRound 不再提前停兜底（第二条没反应就是这么来的�
       !/private func finishRound\(\) async \{[\s\S]{0,260}?stopPollBackup\(\)/.test(storeSrc));
 check('有 SeqCursor 这个加锁盒子', readFileSync('ios/Near/Models.swift', 'utf8').includes('final class SeqCursor'));
 
+// ---------- streaming 锁必须有出口 ----------
+//
+// `streaming` 只有 `onTermination` 一个地方置回 false，而它要 continuation
+// 先 finish；`readLoop` 的 receive 没有空闲超时。三个条件凑成一个没有出口
+// 的死锁：界面「已连接」、发消息没反应、点重连也被拦。
+console.log('\n— streaming 锁不能锁死 —');
+check('connect() 遇到残留 streaming 会验 socket 后清掉',
+      /if streaming \{[\s\S]{0,400}?s\.state == \.running \{ return \}[\s\S]{0,400}?streaming = false/.test(svc));
+check('retryConnect 先清 streaming（主人动作优先于守卫）',
+      /func retryConnect\(\) \{[\s\S]{0,200}?streaming = false/.test(svc));
+
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

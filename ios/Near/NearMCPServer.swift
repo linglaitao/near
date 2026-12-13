@@ -325,15 +325,21 @@ final class NearMCPServer {
     /// **作用范围**：只进「用到这个 MCP server 的会话」，不是全局系统提示词
     /// （以前误写 `workspace/AGENTS.md` 那次是全局的，连普通闲聊都被要求「提目标」）
     static var instructions: String {
+        // **每一句都要挣自己的位置。** 这段话进每一轮请求的上下文，
+        // 而且排在历史前面 —— 改一个字就断缓存。所以上限 900 字节
+        // （`system-ability-check` 会守着），只留不写就必犯错的东西
         let full = """
-            You have tools that read this iPhone. They run in the app, not in your bash sandbox.
+            These tools read this iPhone. They run in the app, not in your bash sandbox.
 
-            1. Call them as tools. There is no `phone_info` command and no device API in your \
-            shell — "not in PATH" proves nothing here.
-            2. Their model-facing names are `mcp__near-local__<name>` (e.g. \
-            `mcp__near-local__device_status`).
-            3. If one answers "no permission", tell the user to grant it in Settings → 能力 → \
-            系统权限. Do not retry until they say it is on.
+            1. Call them as tools: `mcp__near-local__<name>`. There is no `phone_info` command, \
+            and "not in PATH" proves nothing here.
+            2. **Call the tool directly — never hand-roll an HTTP client.** Writing a script and \
+            POSTing `/mcp` yourself costs two extra model turns per call; the endpoint answers \
+            in ~10 ms, so the round-trips are the whole delay.
+            3. **One call per intent, not per item.** Need several things at once? \
+            `character_apply` does them in a single call.
+            4. On "no permission": tell the user to grant it in Settings → 能力 → 系统权限, \
+            and don't retry until they say it's on.
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——
@@ -371,6 +377,19 @@ final class NearMCPServer {
 /// 以前是「清单在这儿、实现在那儿」，加一个工具要改两处。
 enum NearMCPTools {
 
+    /// 单次工具调用的超时。
+    ///
+    /// **以前这里是无限等。** `done` 交出去之后这个函数就不管了：没有 Task
+    /// 超时、没有计时器。后果：
+    ///   · 引擎侧先超时 → 模型收到「工具失败」，而 App 侧几十秒后又把结果
+    ///     done 回去，落到已经 close 的 conn 上静默丢掉
+    ///   · 用户看到工具行永远转圈，一整个 NWConnection 被占着
+    ///
+    /// 已知会慢的两条：`location_current`（等授权 45 秒 + 室内再等 10 秒）、
+    /// `photo_latest`（`isNetworkAccessAllowed` 开了，iCloud 原图可能几十秒）。
+    /// 20 秒是个折中：够绝大多数工具跑完，也不至于让模型干等。
+    static let callTimeout: TimeInterval = 20
+
     static func run(_ name: String,
                     args: [String: Any],
                     done: @escaping (String, Bool) -> Void) {
@@ -380,11 +399,20 @@ enum NearMCPTools {
             return
         }
         // 能力摸的全是 UI 那边的对象，统一跳主线程
-        // `done` 包成 `NearReply`：它是引用类型，能被逃逸闭包捕获
+        // `done` 包成 `NearReply`：它是引用类型，能被逃逸闭包捕获，
+        // 而且里面已经做成了**一次性**，所以超时抢答和真结果不会双回
         let a = NearArgs(args)
         let reply = NearReply(done)
+        let deadline = name
         Task { @MainActor in
             ability.run(a, reply)
+        }
+        // 抢答器：到点还没回过就替它回一条超时
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(callTimeout * 1_000_000_000))
+            guard reply.isPending else { return }
+            reply("超时：\(deadline) 没在 \(Int(callTimeout)) 秒内返回。"
+                + "它可能还在后台跑（比如等系统授权），但这轮先别等它了。", true)
         }
     }
 }

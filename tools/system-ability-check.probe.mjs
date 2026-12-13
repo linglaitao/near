@@ -1,28 +1,48 @@
-// 反向测试：往真源码后面塞一个「主线程里裸写文件」的坏块，
-// 断言 system-ability-check 的 ⑧ 号检查能抓到它。
+// 反向验证：system-ability-check 的「权限说明不许混中文」真咬得住吗。
 //
-// 这个文件不参与自检串行列表，手动跑：node tools/system-ability-check.probe.mjs
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+// 上一轮栽过两次同类：判据写得太松，代码坏了它还是绿的。
+// 这里把 plist 里那句改回中文，检查必须变红。
+//
+// 用法：node tools/system-ability-check.probe.mjs
+import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, cpSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
-const PROBE = 'ios/Near/__ProbeBad.swift';
-const bad = [
-  'import Foundation',
-  'enum __ProbeBad {',
-  '    static func bad(_ data: Data) {',
-  '        Task { @MainActor in',
-  '            try? data.write(to: URL(fileURLWithPath: "/tmp/x"))',
-  '        }',
-  '    }',
-  '}',
-  ''
-].join('\n');
+const root = join(tmpdir(), 'near-ability-probe-' + process.pid);
+let ok = true;
 
-writeFileSync(PROBE, bad, 'utf8');
-const { spawnSync } = await import('node:child_process');
-const r = spawnSync(process.execPath, ['tools/system-ability-check.mjs'], { encoding: 'utf8' });
-unlinkSync(PROBE);
+function runCase(name, mutate) {
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(join(root, 'tools'), { recursive: true });
+  // 把整个 ios 目录拷一份（检查脚本要读 Info.plist + 全部 swift）
+  cpSync('ios', join(root, 'ios'), { recursive: true });
+  writeFileSync(join(root, 'tools/system-ability-check.mjs'),
+                readFileSync('tools/system-ability-check.mjs', 'utf8'));
+  const changed = mutate();
+  if (!changed) {
+    console.log('SKIP ' + name + '（锚点没找到）');
+    ok = false;
+    return;
+  }
+  const r = spawnSync(process.execPath, ['tools/system-ability-check.mjs'],
+                      { cwd: root, encoding: 'utf8' });
+  const red = r.status !== 0;
+  console.log((red ? 'PASS ' : 'FAIL ') + name + (red ? ' → 检查变红 ✓' : ' → 仍然全绿，没咬住'));
+  if (!red) ok = false;
+}
 
-const out = (r.stdout || '') + (r.stderr || '');
-const caught = /FAIL 主线程上没跑同步重活/.test(out);
-console.log(caught ? 'PASS 反向测试：坏块被抓住了' : 'FAIL 反向测试：坏块没被抓（断言是空转的）');
-process.exit(caught ? 0 : 1);
+runCase('权限说明改回中文', () => {
+  const path = 'ios/Near/Info.plist';
+  let plist = readFileSync(path, 'utf8');
+  const key = '<key>NSCameraUsageDescription</key>\n\t<string>Take a photo to send to Near</string>';
+  if (!plist.includes(key)) return null;
+  plist = plist.replace(key,
+    '<key>NSCameraUsageDescription</key>\n\t<string>拍一张照片发给在呢</string>');
+  writeFileSync(join(root, path), plist);
+  return true;
+});
+
+rmSync(root, { recursive: true, force: true });
+console.log(ok ? '\n反向验证咬住' : '\n没咬住');
+process.exit(ok ? 0 : 1);

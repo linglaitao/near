@@ -11,7 +11,7 @@
 //        不是 agent preset（`agentPresets/list`，引擎声明几套就几套）
 //
 // 用法：node tools/ui-check.mjs
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const js = readFileSync('ios/Resources/web/live2d.js', 'utf8');
 const store = readFileSync('ios/Near/AppStore.swift', 'utf8');
@@ -86,6 +86,36 @@ check('加号面板那行的标题写「权限设置」（别写「模式」，�
 check('SessionsView 新会话对话框读 store.agentPresets',
       sessions.includes('private var presets: [AgentPreset] { store.agentPresets }'));
 check('SessionsView 不再用 pickedMode', !sessions.includes('pickedMode'));
+
+// **假选择器：看着能选、选了没传出去。**
+// 新会话面板以前是硬编码两条模型 + 一行「完全权限」静态文字，
+// 主人点了「DeepSeek V4」也没用 —— `开始` 压根没读 `newModel`。
+// 判据不是「有没有 modelRow」，而是「选中的值有没有真的交给引擎」
+//
+// **别用固定长度切**：`newSessionSheet` 好几千字，窗口短了会切到一半、
+// 把后面的判据全判成 FAIL（这一版先栽了一次）。解剖到函数尾：按大括号配平
+const newSheet = (() => {
+  const i = sessions.indexOf('private var newSessionSheet');
+  if (i < 0) return '';
+  let depth = 0, started = false;
+  for (let k = i; k < sessions.length; k++) {
+    const c = sessions[k];
+    if (c === '{') { depth++; started = true; }
+    else if (c === '}') { depth--; if (started && depth === 0) return sessions.slice(i, k + 1); }
+  }
+  return sessions.slice(i);
+})();
+check('新会话面板的模型行读引擎真清单（不再写死两条）',
+      !/modelRow\("DeepSeek V4\.1 Flash"/.test(newSheet)
+      && !/modelRow\("DeepSeek V4"/.test(newSheet),
+      '又写死模型名了 —— 引擎换模型就全错');
+check('「开始」把选中的模型真的发出去',
+      /store\.modelCatalog\.first \{ \$0\.id == newModel \}/.test(newSheet)
+      && /selectModel\(picked\)/.test(newSheet),
+      '选了不传 = 看着能选、选了没用');
+check('新会话面板的权限档读引擎真值（不再写死「完全权限」）',
+      !/Text\("完全权限"\)/.test(newSheet) && /store\.currentMode\.shortName/.test(newSheet),
+      '写死的「完全权限」在引擎是只读时就是假信息');
 check('AppStore 暴露 agentPresets / agentPresetName / agentPresetId',
       store.includes('var agentPresets: [AgentPreset]') &&
       store.includes('var agentPresetName: String') &&
@@ -329,6 +359,77 @@ check('她的台词「在呢」还在（不是应用名）',
 check('模型行显示引擎真在用的那个名字',
       /engineMode \? store\.modelTitle : ChatService\.shared\.displayName/.test(chat));
 
+console.log('\n— 不要蓝色（主人明令：那种蓝有 ai 味）—');
+// **这条是值级判据，不是名字级判据。**
+// `Palette.blue` 这个名字被 40 多处引用（改名代价比名字不贴切更贵），
+// 所以真正要守的是**它的值不许回到蓝**。同批的冷蓝（link / orb / borderCool /
+// glowBlue）一起守 —— 主人看的是色，不是变量名
+const themeSrc = readFileSync('ios/Near/Theme.swift', 'utf8');
+// 只认 Palette 那一段（MapPalette 是深色独立界面，不在此列）
+const paletteBlock = (() => {
+  const i = themeSrc.indexOf('enum Palette {');
+  const j = themeSrc.indexOf('enum MapPalette');
+  return i < 0 ? '' : themeSrc.slice(i, j > i ? j : undefined);
+})();
+// 蓝的特征：B 明显高过 R（> 0x40 的差），且 B 本身偏亮
+function isBluish(hex) {
+  const r = (hex >> 16) & 0xFF, g = (hex >> 8) & 0xFF, b = hex & 0xFF;
+  return b > 0x80 && (b - r) > 0x40 && (b - g) > 0x30;
+}
+const badColors = [];
+for (const m of paletteBlock.matchAll(/static let (\w+)\s*=\s*Color\(hex:\s*0x([0-9A-Fa-f]{6})/g)) {
+  const hex = parseInt(m[2], 16);
+  if (isBluish(hex)) badColors.push(`${m[1]} 0x${m[2]}`);
+}
+check('Palette 里没有偏蓝的色值',
+      badColors.length === 0,
+      '仍是蓝：' + badColors.join(', ') + '（主人明令不要蓝色）');
+// 强调色的具体落点：它现在是近黑，与主人气泡同一体系
+check('强调色（Palette.blue）是近黑，不是蓝',
+      /static let blue = Color\(hex: 0x0[0-9A-Fa-f]{5}\)/.test(paletteBlock));
+
+console.log('\n— 减弱动态效果（Reduce Motion）—');
+// 系统里开了「减弱动态效果」的人，弹簧动画会让人晕。iOS 无障碍审核也查这个。
+// 判据不是「有没有 Motion 这个 enum」，而是「有没有人在用它」——
+// 声明了不接，跟没有一样（这一夜栽过两次同类：白名单声明完没用它）
+check('有 Motion 这个统一入口',
+      /enum Motion \{/.test(themeSrc) && /static func spring\(response/.test(themeSrc));
+check('Motion 真的读了 UIAccessibility.isReduceMotionEnabled',
+      /UIAccessibility\.isReduceMotionEnabled/.test(themeSrc));
+// 全项目不许再有裸 .spring（Motion 定义内部那一处除外）
+const bareSpring = [];
+for (const f of readdirSync('ios/Near').filter((n) => n.endsWith('.swift'))) {
+  const src = readFileSync('ios/Near/' + f, 'utf8');
+  src.split('\n').forEach((line, i) => {
+    if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;          // 剥注释
+    // 匹配裸 .spring(response: 数字 ...)，排除 Motion.spring 与函数定义里的形参
+    if (/(?<!Motion)(?<!return )\.spring\(response: [\d.]+/.test(line)) {
+      bareSpring.push(`${f}:${i + 1}`);
+    }
+  });
+}
+check('全项目动画都走 Motion（不再有裸 .spring）',
+      bareSpring.length === 0,
+      '还在弹簧里硬写：' + bareSpring.slice(0, 6).join(', ')
+        + '（reduce motion 时不会降级）');
+
+console.log('\n— 死色 / 假尺寸不许复活 —');
+// 这四个色是清掉的（0 引用、且值跟屏幕不一致），别再加回去
+for (const dead of ['bg', 'inkNav', 'herBubble', 'glowBlue']) {
+  check(`Palette.${dead} 没有再出现`, !new RegExp('static let ' + dead + ' =').test(paletteBlock),
+        `又加回来了 —— 它 0 引用，且值跟屏幕上看到的不一致`);
+}
+// **把设备尺寸写死的常量最危险**：现在没人用所以没事，
+// 哪天有人拿它当真尺寸，iPad / SE / Pro Max 上直接错
+check('Metrics 里没有写死的设备尺寸',
+      !/static let screenW/.test(themeSrc) && !/static let screenH/.test(themeSrc),
+      'screenW/screenH 写死 390×844 —— 真尺寸要走 Screen.width/height 运行时读');
+// 死 Icon 也不许回来
+for (const dead of ['back', 'forward', 'plus', 'quote', 'command', 'plan', 'team']) {
+  check(`Icon.${dead} 没再出现`, !new RegExp('static let ' + dead + ' = "').test(themeSrc),
+        '它 0 引用，调用点各自直接写 SF Symbol 名了');
+}
+
 console.log('\n— 引擎说在跑就是在跑（退出重进也要对）—');
 const svcSrc3 = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
 const stateSrc = readFileSync('ios/Near/EngineState.swift', 'utf8');
@@ -518,6 +619,32 @@ check('回前台会 connect 并重对齐运行态', (() => {
 console.log('\n— 前端慢（O(n²) 那两处）—');
 check('RichText 按文本缓存切块与解析',
       /private func refreshCacheIfNeeded\(\)[\s\S]{0,600}cacheBlocks = blocks/.test(chat));
+// **顺序判据。** 上一版这条检查是绿的，而代码是坏的：
+// `refreshCacheIfNeeded` 里先写 `cacheKey = text`，下一行 `cacheBlocks = blocks`
+// 就命中「键已经相等」的捷径、把还没填过的空缓存原样还回来 —— 长回复整段
+// 一个字都不渲染。只查「有没有赋值」等于没查，必须查**赋值在改键之前**
+const refreshBody = (() => {
+  const i = chat.indexOf('private func refreshCacheIfNeeded()');
+  if (i < 0) return '';
+  let depth = 0, end = chat.length;
+  for (let k = chat.indexOf('{', i); k < chat.length; k++) {
+    if (chat[k] === '{') depth++;
+    else if (chat[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  return chat.slice(i, end)
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))   // 剥注释：解释里有这些名字
+    .join('\n');
+})();
+const keyAt = refreshBody.indexOf('cacheKey = text');
+// 切块要么走纯函数（推荐），要么直接赋 cacheBlocks —— 两条都算「先算」
+const calcAt = Math.max(refreshBody.indexOf('cacheBlocks = fresh'),
+                        refreshBody.indexOf('cacheBlocks = blocks'));
+check('切块是纯静态函数（不自己读缓存，断掉「自己读自己」的路）',
+      /private static func splitBlocks\(_ text: String\)/.test(chat));
+check('缓存的键在算完之后才改（反过来就是整段正文不渲染）',
+      refreshBody.length > 0 && calcAt >= 0 && keyAt > calcAt,
+      'cacheKey 在 cacheBlocks 之前赋值 —— blocks 会命中捷径返回空缓存');
 check('流式滚动不再每片开弹簧动画',
       /\.onChange\(of: streamTailLength\) \{ _ in\s*\n\s*proxy\.scrollTo\("bottom", anchor: \.bottom\)\s*\n\s*\}/.test(chat));
 

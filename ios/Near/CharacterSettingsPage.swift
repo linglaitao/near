@@ -48,7 +48,7 @@ struct CharacterSettingsPage: View {
                                                 style: isFacePreview ? .circular : .continuous))
                 }
                 .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
-                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: isFacePreview)
+                .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: isFacePreview)
 
                 NearSegment(
                     options: ["圆圈", "全身"],

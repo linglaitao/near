@@ -107,6 +107,20 @@ for (const [label, marker, keys] of need) {
   check('Info.plist 有 ' + label + ' 的权限说明', miss.length === 0, '缺：' + miss.join(', '));
 }
 
+// **所有 UsageDescription 都不许混中文。**
+//
+// 系统弹的授权框是给用户看的，而这个 App 的界面文案已经全改英语了
+// （`CFBundleDisplayName = Near`、Siri 意图名、相机/相册说明都是英语）。
+// `NSLocalNetworkUsageDescription` 原来是一整句中文，混在一堆英语里很割裂。
+// 这里按「有没有汉字」判，不按具体的哪一句 —— 以后新增能力也自动被守住
+const cnUsage = [];
+for (const m of plist.matchAll(/<key>(NS\w+UsageDescription)<\/key>\s*\n\s*<string>([^<]*)<\/string>/g)) {
+  if (/[\u4e00-\u9fff]/.test(m[2])) cnUsage.push(m[1]);
+}
+check('所有权限说明都是英语（不混中文）',
+      cnUsage.length === 0,
+      '还是中文：' + cnUsage.join(', ') + '（界面文案已经全英语了）');
+
 // ---------- ⑤ 不许无条件回报成功 ----------
 // 「授权失败也 done(..., false)」是这一层最坑的错：模型以为做成了，接着错下去。
 // 每个权限闸门后面必须跟着 done(..., true)
@@ -235,6 +249,28 @@ const instr = (() => {
 check('instructions 足够短（不进上下文白烧钱）',
       instr.length > 0 && Buffer.byteLength(instr.trim()) < 900,
       '实际 ' + Buffer.byteLength(instr.trim()) + ' 字节');
+
+// **instructions 必须写「直接调工具、别自己写 HTTP 客户端」。**
+// 主人的原话：「ai 调用系统 api 好慢」。实测端点是几十毫秒级 ——
+// 慢的是模型每调一次都去写 .mjs、跑 node、读回，白白多花两轮推理。
+// 这段话是唯一能让它一步直接调的地方，删了就退回三轮
+check('instructions 讲了「直接调工具，别自己写 HTTP」',
+      /never hand-roll an HTTP client/i.test(instr) ||
+      /directly.*never.*HTTP/i.test(instr),
+      '没有这句，模型会写脚本 POST /mcp，每次多两轮推理');
+check('instructions 讲了「一次意图一次调用，不要一项一次」',
+      /per intent, not per item/i.test(instr),
+      '没有这句，模型会一个表情一次调用，20 个就是 20 轮');
+
+// **批次入口必须真的在表里。** instructions 里点了名，表里没有等于骗模型
+check('character_apply 在能力表里（instructions 点了它的名）',
+      /name: "character_apply"/.test(all) &&
+      /characterApply/.test(builtinsBlock),
+      'instructions 说「用 character_apply」，表里没有 → 模型照着调会回「没有这个工具」');
+check('character_apply 支持四样参数（expression/motion/emotion/state）',
+      ['expression', 'motion', 'emotion', 'state'].every((k) =>
+        new RegExp('NearParam\\("' + k + '"').test(all)),
+      '缺一样就摆不全');
 check('工具清单页显示公开名（模型实际用它调）',
       toolsPage.includes('static func publicName(') &&
       toolsPage.includes('模型用它调：'));
@@ -333,6 +369,28 @@ check('探针用 dlopen(nil) 取全局符号表，不硬编码句柄数值', (()
   // 只拦**喂给 dlsym 的句柄**被写成裸数字那种
   const badHandle = /dlsym\(\s*UnsafeMutableRawPointer\(\s*bitPattern:/.test(code);
   return code.includes('dlopen(nil, RTLD_LAZY)') && !badHandle;
+})());
+
+// **探针不许在封堵的系统上还报「前提都在」。**
+//
+// 这是最坑的一类错：签名 / 符号 / consume 全齐，但苹果早就把这个洞堵了。
+// 老版 `looksViable` 只看那三项 → 封堵的 build 上也全绿，
+// 人照着结论去查签名，方向从第一步就错。
+check('探针判定里带了系统版本门（封堵版本不许绿）', (() => {
+  const code = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  // looksViable 必须把 osPatched 算进去
+  const viable = code.slice(code.indexOf('var looksViable'), code.indexOf('var looksViable') + 400);
+  return viable.includes('osPatched');
+})(), 'looksViable 没算系统版本 —— 封堵的 build 上会假绿');
+check('版本封堵边界照 Erosion 那份（26.7.3+ / 27.3 beta2+ / 27.4+ / 28+）', (() => {
+  const code = probe.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  return code.includes('isPatched(version:') &&
+         code.includes('24C503') &&                       // 27.3 beta1 放行的 build 前缀
+         /minorVersion == 7 && version\.patchVersion >= 3/.test(code);   // 26.7.3
+})());
+check('探针页把「第一条断在哪儿」说出来（不是一个 blocker 字符串都列）', (() => {
+  const page = readFileSync('ios/Near/SystemPermissionPage.swift', 'utf8');
+  return /r\.blocker/.test(page);
 })());
 
 console.log('\n' + (ok ? '全部通过' : '有失败项'));

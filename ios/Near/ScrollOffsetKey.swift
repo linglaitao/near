@@ -8,16 +8,9 @@ struct ScrollOffsetKey: PreferenceKey {
     }
 }
 
-/// 输入条底边在**屏幕坐标**里的 y —— 用来看它有没有被键盘压住。
-///
-/// 为什么需要它：`safeAreaInset(edge: .bottom)` 让系统避让，但第三方键盘
-/// （百度 / 搜狗那类）带一条候选词工具栏，系统的避让量跟它真正占的高度
-/// 对不上，输入条就卡在键盘底下。**光看 `kbHeight` 补不了** ——
-/// 不知道系统已经让了多少，补一遍就顶到屏幕外，补少了还是被压着。
-/// 量出输入条的真实底边，跟键盘顶边一比，差的才补
-struct ComposerBottomKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
+// 这里原来还有一个 `ComposerBottomKey`（输入条底边在屏幕坐标里的 y，
+// 用来对付第三方键盘那条候选词工具栏）。**已经删了**：
+// 现在的做法改成直接读 `keyboardWillChangeFrame` 的屏幕高 - 键盘顶
+// （见 `ChatView` 那条 onReceive），两者是同一件事的两条路，
+// 留着一个零引用的 PreferenceKey 只会让下一个人以为还有一条活的路径
+

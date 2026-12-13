@@ -279,10 +279,22 @@ enum NearSystemAbilities {
         ]
     ) { a, done in
         guard let t = a.str("title") else { done("缺少参数 title", true); return }
-        Notifier.shared.post(title: t, body: a.str("body") ?? "")
-        // 通知能不能真弹取决于用户给没给权限，这里不假装知道结果 ——
-        // 只报「交给系统了」，别让模型以为屏幕上一定出现过
-        done("交给系统了（没授权的话不会响）", false)
+        let body = a.str("body") ?? ""
+        // **必须等系统的真结果再回。**
+        //
+        // 以前是无条件 `done("交给系统了（没授权的话不会响）", false)` ——
+        // 而 `Notifier.post` 第一行是 `guard authorized else { return }`，
+        // 那个 `authorized` 是启动时异步查的、冷启动后极短窗口内还是 false。
+        // 于是通知静默不发，模型却很确定地告诉主人「设好了」，手机一声没响。
+        Task { @MainActor in
+            let sent = await Notifier.shared.post(title: t, body: body)
+            if sent {
+                done("发出去了：\(t)", false)
+            } else {
+                done("没发出去：系统通知权限没开（或写入被拒）。"
+                    + "去「设置 → 能力 → 系统权限」里看一眼通知权限。", true)
+            }
+        }
     }
 }
 

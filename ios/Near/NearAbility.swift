@@ -113,16 +113,50 @@ struct NearArgs {
 /// 写进属性类型里是语法错误。两头都堵着。
 ///
 /// 包成一个 class 就绕开了：类实例本身是可以被逃逸闭包捕获的。
-/// 再给它加个 `callAsFunction`，调用点还是 `done("...", true)`，一行都不用改
+/// 再给它加个 `callAsFunction`，调用点还是 `done("...", true)`，一行都不用改。
+///
+/// **为什么不标 `@unchecked Sendable`**（我第一版标了，被审出来是撒谎）：
+/// 它会被两个 `Task` 同时抓 —— 一个跑能力本体、一个当超时抢答器。
+/// 标了等于向编译器承诺「这整个类跨线程安全」，可它内部包着的 `handler`
+/// 闭包是可以捕获任意东西的（`AppStore`、`NearSpeaker` 那些 UI 对象）。
+/// 锁只保护 `didFire` 这个 Bool，**保护不了闭包捕获物**。
+///
+/// 项目现在是 Swift 5.9，不标只会出「捕获非 Sendable」的警告，编得过；
+/// 而且真正要保证的事情只有一件：**`handler` 只被执行一次**，那件事锁已经做到了。
+/// 宁可留一条诚实的警告，也不要一个假的承诺 —— 假承诺在切 Swift 6 时
+/// 会把数据竞争藏起来
 final class NearReply {
     private let handler: (String, Bool) -> Void
+    /// **只许回一次。**
+    ///
+    /// 以前这是个纯转发：谁都能再调一次 `done`。而 `photo_latest` 那条是
+    /// 从 `PHImageManager` 的回调里回的（`Task.detached` 里），跟主线程
+    /// 那次 check 之间没有互斥；`location_current` 的 45 秒等授权和超时
+    /// 也各有一条回包路径。**多回一次 = 往已 close 的 conn 写第二份数据**，
+    /// 要么静默丢掉、要么把引擎那边的 JSON 流搞乱。
+    ///
+    /// 现在用一把锁把它变成一次性：第一次生效，后来的一律不转发。
+    /// 顺带让 MCP 层的超时包装能安全地抢在真结果前面回。
+    private let fired: NSLock = NSLock()
+    private var didFire = false
 
     init(_ handler: @escaping (String, Bool) -> Void) {
         self.handler = handler
     }
 
     func callAsFunction(_ text: String, _ isError: Bool) {
+        fired.lock()
+        if didFire { fired.unlock(); return }
+        didFire = true
+        fired.unlock()
         handler(text, isError)
+    }
+
+    /// 还没回过吗。超时包装用它决定要不要抢答
+    var isPending: Bool {
+        fired.lock()
+        defer { fired.unlock() }
+        return !didFire
     }
 }
 
@@ -198,6 +232,7 @@ enum NearAbilityRegistry {
     /// 在两个文件里各写一半
     static var builtins: [NearAbility] {
         [
+            characterApply,
             characterExpress, characterMotion, characterEmotion,
             characterState, characterStatus,
             appContext,
@@ -208,6 +243,75 @@ enum NearAbilityRegistry {
     }
 
     // MARK: 角色
+    //
+    // **为什么单独加一条 `character_apply`。**
+    //
+    // 主人的原话：「ai 调用系统 api 好慢」。量下来端点只要 4–90 毫秒，
+    // 真正贵的是**每一轮工具调用都要一轮模型推理**：想 23 个表情各调一次
+    // = 23 轮，光往返就把几秒钟的活拖成几十秒。
+    //
+    // 下面那几条单值工具（express / motion / emotion / state）都留着 ——
+    // 它们是「只做一件事」的清晰入口，模型平时就该用它们。而
+    // `character_apply` 是给「一次要摆好几下」的场合用的：**一条消息里
+    // 把整串动作交代完**，只花一轮。
+    static let characterApply = NearAbility(
+        name: "character_apply",
+        summary: "一次把好几件事交代给角色（表情/动作/情绪/状态可以连着摆）。"
+            + "要连着演好几下时用这条，不要一条一条调。",
+        params: [
+            NearParam("expression", summary: "表情名（可省）", required: false),
+            NearParam("motion", summary: "动作名（可省）", required: false),
+            NearParam("emotion", summary: "情绪标签（可省）", required: false),
+            NearParam("state", summary: "状态：idle / thinking / writing / fail（可省）",
+                      required: false),
+            NearParam("holdMs", summary: "每步之间停多久（毫秒，可省）", required: false)
+        ]
+    ) { a, done in
+        let expr = a.str("expression")
+        let motion = a.str("motion")
+        let emotion = a.str("emotion")
+        let state = a.str("state")
+        // 一步都没给就别说「做完了」—— 那是假成功
+        guard expr != nil || motion != nil || emotion != nil || state != nil else {
+            done("这五样一个都没给（expression / motion / emotion / state），"
+                + "什么也没做", true)
+            return
+        }
+        guard let bridge = Live2DBridge.shared else {
+            done("角色还没挂上（Live2D 视图没加载），什么都动不了", true); return
+        }
+        // **`holdMs` 只用来分隔两步，不当作「等它演完」** ——
+        // 真等动作播完要 WebView 回报，那又是一轮往返，不值
+        let hold = min(max(a.int("holdMs") ?? 0, 0), 3_000)
+        var steps: [String] = []
+        var lines: [String] = []
+        for (js, label) in [
+            (state.map { "dshNear.state('\(NearSupport.escapeJS($0))')" }, state),
+            (emotion.map { "dshNear.emotion('\(NearSupport.escapeJS($0))')" }, emotion),
+            (expr.map { "dshNear.expression('\(NearSupport.escapeJS($0))')" }, expr),
+            (motion.map { "dshNear.motion('\(NearSupport.escapeJS($0))')" }, motion)
+        ] {
+            guard let js, let label else { continue }
+            steps.append(js)
+            lines.append(label)
+        }
+        // **一条 script 里串完，不逐步 await。** 每次 `bridge.send` 都是一次
+        // JS 求值 + 回调，串四步就是四次；拼成一条只求值一次
+        let js = steps.enumerated().map { i, s in
+            hold > 0 && i > 0 ? "setTimeout(() => \(s), \(hold * i))" : s
+        }.joined(separator: "; ")
+        bridge.send("window.dshNear && (\(js))") { result in
+            switch NearSupport.boolResult(result) {
+            case .some(true):
+                done("摆了 \(lines.count) 下：\(lines.joined(separator: " / "))", false)
+            case .some(false):
+                done("有一部分角色没认下来：\(lines.joined(separator: " / "))"
+                    + "（先 character_status 看可用名）", true)
+            case .none:
+                done("Live2D 页面还没加载好，这串没执行", true)
+            }
+        }
+    }
 
     static let characterExpress = NearAbility(
         name: "character_express",
@@ -274,6 +378,15 @@ enum NearAbilityRegistry {
         // 句柄为 nil 时什么都没发生，AI 却以为切过去了
         guard let s = AppStore.shared else {
             done("App 状态没就绪，切不了状态", true); return
+        }
+        // **还要查角色挂没挂。** 同一个文件里 `character_express` /
+        // `character_motion` / `character_emotion` 三条都查了
+        // `Live2DBridge.shared == nil`，唯独这条没查 —— 口径不一致的后果是：
+        // Live2D 没挂上（页面没加载、模型没加载）时，`pump(.state(k))` 只是把
+        // command 塞给 SwiftUI，没人接，函数却回「状态切成 xx」，
+        // 模型于是跟主人说「表情换好了」，脸一动没动
+        guard Live2DBridge.shared != nil else {
+            done("角色还没挂上，现在切不了状态", true); return
         }
         s.pump(.state(k))
         done("状态切成 \(k)", false)

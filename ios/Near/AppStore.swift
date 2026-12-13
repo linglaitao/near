@@ -264,6 +264,12 @@ final class AppStore: ObservableObject {
     @Published private(set) var historyHasMore = false
     /// 本页最小 seq，往更早翻页时原样传回去
     @Published private(set) var historyOldestSeq: Int?
+    /// 历史拉取的代数。**换屏（reset）时要能作废上一发。**
+    ///
+    /// 只靠 `sid == sessionId` 判不够：翻旧页还在飞的时候点开同一条会话
+    /// 重拉第一页，两次的 `sid` 一样，先发的那个回来会覆盖后发的。
+    /// 加一个自增代数，旧的那发一看 `myEpoch != historyEpoch` 就自己退场
+    private var historyEpoch = 0
     /// 这一屏现在是不是"引擎里那条会话的回放"
     @Published private(set) var viewingEngineHistory = false
 
@@ -400,8 +406,16 @@ final class AppStore: ObservableObject {
     @MainActor
     func loadHistoryPage(reset: Bool = false) async {
         guard viewingEngineHistory else { return }
-        // 上滑到头时 onAppear / 滚动会给好几次，只让一页在飞
-        guard !historyLoading else { return }
+        // **reset 请求不许被这个闸门挡掉。**
+        //
+        // 原来这里是无条件 `guard !historyLoading else { return }`，
+        // 而触发场景很常见：上滑翻旧页还在飞的时候，主人切去另一个会话、
+        // 点开就要拉它的第一页 —— 那次 reset 请求直接返回，
+        // 上一发回来又因 `sid != sessionId` 被丢掉，**新会话一页都没有**。
+        //
+        // 现在分两种：普通翻页（reset=false）才排队，reset 是「换屏」，
+        // 优先级最高，放它进去（切屏比一页数据要紧）
+        if !reset, historyLoading { return }
         // 已经到底了就别再打接口（除非是主动重试）
         if !reset, !historyHasMore { return }
 
@@ -409,24 +423,64 @@ final class AppStore: ObservableObject {
         guard !sid.isEmpty else { return }
         let before = reset ? nil : historyOldestSeq
 
+        // **换屏时先把老的那一发作废**：回来的结果会因为 `sid != sessionId`
+        // 或 `epoch` 变了对不上而被丢掉，不会覆盖新一屏
+        historyEpoch &+= 1
+        let myEpoch = historyEpoch
         historyLoading = true
         if reset { historyError = nil }
-        defer { historyLoading = false }
+        defer {
+            // **只有自己还是最新那一发时才松开**：被后一发顶掉的话，
+            // 提前把 loading 放成 false 会让第三发插队
+            if myEpoch == historyEpoch { historyLoading = false }
+        }
 
         do {
             let page = try await EngineHistory.shared.load(sessionId: sid,
                                                            beforeSeq: before,
                                                            limit: Self.historyPageSize)
-            // 拉的过程中切到别的会话了：这份结果属于上一屏，扔掉
-            guard sid == sessionId else { return }
+            // 拉的过程中切到别的会话了、或者被更新的一发顶掉了：
+            // 这份结果属于上一屏，扔掉
+            guard sid == sessionId, myEpoch == historyEpoch else { return }
 
             if reset {
                 // 整片换掉 = 从这条引擎会话的日志重新推一遍，前端的账本必须一起清
                 reducer.reset()
                 optimistic.removeAll()
-                items = page.items
+                // **重放给主 reducer，不用独立实例的结果。**
+                //
+                // 以前是 `items = page.items`，而 `page.items` 是 `HistoryParser`
+                // 里一个**临时新建的 **`EngineEventReducer` 解出来的：UUID 是另一套，
+                // `seenSeqs` 是另一本账。紧接着 `restoreRunningState` → `ensureFollowing`
+                // → `session/follow` 的首帧快照会把**同一段 records 再喂一遍**主 reducer，
+                // 而主 reducer 刚被上面那行清空过 seenSeqs —— 于是同一条
+                // `user/message` 被建成第二条 `.me`，`upsert` 只按 UUID 比认不出来，
+                // 屏幕上就是主人说的「退出会话重新进会显示两条我的消息」。
+                //
+                // 现在历史也走主 reducer：一本账、一套身份，快照后到会被 seq 幂等挡掉
+                for record in page.records {
+                    if let event = EngineSessionEvent(record: record) { reducer.feed(event) }
+                }
+                items = reducer.items
+                // 游标跟着真账本走。以前这里不存，`seqCursor` 停在 reset 后的 nil，
+                // 兜底轮询的 `afterSeq` 就是 nil = 从日志开头重放一遍，同样的病
+                seqCursor.store(reducer.maxSeq)
             } else if !page.items.isEmpty {
-                items = page.items + items
+                // **往更早翻的页也要过主 reducer。**
+                //
+                // 以前这里是 `items = page.items + items`，那些 `page.items` 同样是
+                // `HistoryParser` 用临时 reducer 造的 —— UUID 跟主账本不同源。
+                // 后果：之后 follow 的快照/重连把这段旧记录重放一遍时，
+                // 主 reducer 因为「没见过这些 seq」用另一套 UUID 又建一遍，
+                // 屏幕上同一个问题被问两遍。跟 reset 那条是同一个病，只是晚一步发作。
+                //
+                // 做法：按「从旧到新」的顺序喂进主 reducer，然后**整片重建**——
+                // reducer 的 `items` 就是这条会话的完整时间线，翻页只是把起点往前挪。
+                // 这样不必手工拼数组，也不会有两套 id 混在一起
+                for record in page.records {
+                    if let event = EngineSessionEvent(record: record) { reducer.feed(event) }
+                }
+                items = reducer.items
             }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
             historyHasMore = page.hasMore
@@ -434,7 +488,7 @@ final class AppStore: ObservableObject {
             isEmptySession = items.isEmpty
             historyError = nil
         } catch {
-            guard sid == sessionId else { return }
+            guard sid == sessionId, myEpoch == historyEpoch else { return }
             // 断线 / 引擎没跑 / 回包不对，都要在界面上说出来，并给一个重试
             historyError = HistoryFailure.describe(error)
         }
@@ -503,8 +557,12 @@ final class AppStore: ObservableObject {
         // 列表不用在这儿重排：`PinStore.pinned` 变了视图自己会刷，
         // 引擎那份列表（`EngineState.sessions`）本来就不受本地删除影响
     }
-    /// 底部弹出面板开着的时候，常亮底栏要让位
-    @Published var sheetOpen: Bool = false
+    // `sheetOpen` 删了。
+    //
+    // 它原来是「底部弹出面板开着的时候，常亮底栏要让位」的开关，但底栏早就交给
+    // 系统的 `TabView` 了（`RootView:139` 用 `tabBarMinimizeBehavior`），
+    // 这个值**全项目 0 处读、9 处只写** —— 每次面板开合都白推一次 `@Published`，
+    // 让 ChatView 多重算一遍 body。留着是死状态
     /// 往下翻的时候把底栏和输入条收起来，往上翻再浮回来
     @Published var chromeHidden: Bool = false
 
@@ -696,6 +754,12 @@ final class AppStore: ObservableObject {
     // MARK: 引擎通道 / 审批 / 调试
     /// 跟引擎的通道现在什么状态。断着的时候输入条要说出来，别装能发
     @Published var engineConnection: EngineChatService.ConnectionState = .offline
+
+    /// 最近一次「中断没送出去」的原因。`nil` = 上一次送出去了。
+    ///
+    /// 中转自 `EngineChatService.lastCancelFailure`：ChatView 只观察 `AppStore`，
+    /// 不中转的话界面上永远看不见 —— 那条失败就白记了
+    @Published var cancelFailure: String?
     /// 引擎正在等一句话的确认。不回它，工具就永远卡在那儿
     @Published var approval: EngineChatService.Approval? = nil
     /// 审批怎么收场的（拒绝 / 超时 / 送不回去）。卡片收起之后要把原因说出来
@@ -1112,6 +1176,15 @@ final class AppStore: ObservableObject {
                 Task { @MainActor in self?.approvalNotice = n }
             }
             .store(in: &engineSinks)
+        // 「停止没送出去」的原因也要透上来 —— ChatView 不是直接观察
+        // `EngineChatService`（它只观察 `store`），所以这儿中转一次。
+        // 不中转的话那个字段就只是躺着，界面上永远看不见
+        svc.$lastCancelFailure
+            .receive(on: RunLoop.main)
+            .sink { [weak self] why in
+                Task { @MainActor in self?.cancelFailure = why }
+            }
+            .store(in: &engineSinks)
         svc.$unknownEvents
             .receive(on: RunLoop.main)
             .sink { [weak self] e in
@@ -1333,11 +1406,52 @@ final class AppStore: ObservableObject {
                 list.remove(at: i)
             }
         }
+        // **同一条主人消息只许有一条。** 三条路（历史 / follow 快照 / 兜底轮询）
+        // 都会送同一条 `user/message` 进来，按 UUID 比是撞不上的
+        if case .msg(let m) = item, m.role == .me,
+           let i = list.firstIndex(where: { Self.sameOwnerMessage($0, m) }) {
+            var kept = m
+            kept.id = list[i].id      // 保住旧 id：视图不重建、入场动画不弹第二下
+            list[i] = .msg(kept)
+            return
+        }
         if let i = list.firstIndex(where: { $0.id == item.id }) {
             list[i] = item
         } else {
             list.append(item)
         }
+    }
+
+    /// 两个 `.me` 气泡是不是引擎日志里的同一条。
+    ///
+    /// 只看能**跨路径稳定**的东西：`engineId`（引擎给的消息 id）、`rpcId`
+    /// （我们自己发出去的 requestId）、`engineSeq`（日志序号）。
+    /// **绝不比文本** —— 连说两句「好」是两件事，比文本会把真的第二条吃掉。
+    ///
+    /// 为什么需要它：历史页、`session/follow` 快照、兜底轮询三条路都会把同一条
+    /// `user/message` 送进来，而每条路自己 `UUID()` 造身份，靠 `id` 永远撞不上
+    ///
+    /// **顺序有讲究：先 id，再 rpcId，**最后**才看 seq。**
+    /// `engineSeq` 只是「这条会话日志里的第几条」，**引擎重启 seq 会从 0 再来**，
+    /// 而且换会话后老的 `.me` 可能还留在 `items` 里 —— 单靠 seq 相等就合并，
+    /// 会把「上一条会话的第 8 条」和「这条会话的第 8 条」当成同一条，
+    /// 直接吃掉了主人真发的一句话。所以 seq 只在两边**都没有** id 时才用，
+    /// 而且要连着把 rpcId 也比过
+    private static func sameOwnerMessage(_ existing: ChatItem, _ incoming: ChatMessage) -> Bool {
+        guard case .msg(let old) = existing, old.role == .me else { return false }
+        // ① 引擎给的消息 id 最硬：它跨路径、跨重启都稳定
+        if let a = old.engineId, let b = incoming.engineId, !a.isEmpty, !b.isEmpty {
+            return a == b
+        }
+        // ② 我们自己发的 requestId：同样是一对一的，但只在乐观条目那侧有
+        if let a = old.rpcId, let b = incoming.rpcId, !a.isEmpty, !b.isEmpty {
+            return a == b
+        }
+        // ③ 最后才退到 seq。**两边都得有 id 缺失才走这里** ——
+        // 走到这一步说明至少一边没 id（老记录 / 别的来源），
+        // 这时 seq 是唯一能用的线索
+        if let a = old.engineSeq, let b = incoming.engineSeq { return a == b }
+        return false
     }
 
     /// 从待确认表里摘掉「引擎刚推回来的这条」对应的本地气泡，返回它的 id。
@@ -1416,6 +1530,14 @@ final class AppStore: ObservableObject {
                let i = items.firstIndex(where: { $0.id == pid }) {
                 items.remove(at: i)
             }
+        }
+        // 同一条主人消息只许有一条（判据见 `sameOwnerMessage`）
+        if case .msg(let m) = item, m.role == .me,
+           let i = items.firstIndex(where: { Self.sameOwnerMessage($0, m) }) {
+            var kept = m
+            kept.id = items[i].id
+            items[i] = .msg(kept)
+            return
         }
         if let i = items.firstIndex(where: { $0.id == item.id }) {
             items[i] = item
@@ -1769,7 +1891,7 @@ final class AppStore: ObservableObject {
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        withAnimation(Motion.spring(response: 0.36, dampingFraction: 0.86)) {
             items.append(.msg(mine))
         }
 
@@ -1899,7 +2021,7 @@ final class AppStore: ObservableObject {
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        withAnimation(Motion.spring(response: 0.36, dampingFraction: 0.86)) {
             items.append(.msg(mine))
         }
 
@@ -2098,7 +2220,7 @@ final class AppStore: ObservableObject {
     /// 标 `.local` 让 `ChatView` 能跟引擎来的气泡分开显示；不写进 reducer，
     /// 也不改运行态 —— 它只说明"这次没发出去"
     private func appendNotice(_ text: String) {
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+        withAnimation(Motion.spring(response: 0.36, dampingFraction: 0.86)) {
             items.append(.msg(ChatMessage(role: .her, text: text)))
         }
         isEmptySession = false
@@ -2179,14 +2301,14 @@ final class AppStore: ObservableObject {
         role = r
 
         // 动画只裹这一次写入
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+        withAnimation(Motion.spring(response: 0.34, dampingFraction: 0.86)) {
             faceMode = next
         }
     }
 
     /// 设置页选「圆圈 / 全身」时走这里，两个状态永远一致
     func setFullBody(_ v: Bool) {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+        withAnimation(Motion.spring(response: 0.34, dampingFraction: 0.86)) {
             role.fullBody = v
             faceMode = !v
         }

@@ -60,10 +60,45 @@ enum NearSandboxProbe {
         var missingSymbols: [String] = []
         /// `sandbox_extension_consume` 在不在主程序里（它在 RTLD_DEFAULT 里找）
         var canConsume = false
+        /// 这个系统版本上 worse_query 是不是已经被封了
+        var osPatched = false
+        /// 当前系统版本串（「iOS 27.2.1 (24C…)」），给界面显示
+        var osLabel = ""
 
-        /// 能不能往下走：**只看签名里有没有 group**，容器存不存在不要紧
+        /// 能不能往下走：**前提齐了，而且系统版本没封**
+        ///
+        /// 以前这里只判「签名 / 符号 / consume 齐全」，**不看系统版本** ——
+        /// 于是在已被封堵的 build 上它会全绿，然后告诉主人「前提都在」。
+        /// 那是假绿，比红叉更误事：人会照着这个结论去排错，方向从第一步就错了
         var looksViable: Bool {
-            !signedGroups.isEmpty && dylibLoaded && missingSymbols.isEmpty && canConsume
+            !signedGroups.isEmpty && dylibLoaded && missingSymbols.isEmpty
+                && canConsume && !osPatched
+        }
+
+        /// 为什么不能往下走。空串 = 能走
+        ///
+        /// 逐条按依赖顺序说，**只说第一条断掉的** —— 一次给人一个能动手的事，
+        /// 列五条红叉只会让人不知道该先修哪个
+        var blocker: String {
+            if signedGroups.isEmpty {
+                return "签名里一个 App Group 都没有 —— 重签把 entitlements 剥掉了"
+            }
+            if !hasOurGroup {
+                return "签名里没有 \(NearSandboxProbe.groupID) —— 描述文件里得先勾上 App Groups"
+            }
+            if !dylibLoaded {
+                return "containermanager 拉不起来 —— 这个系统版本可能已经没有这个 dylib"
+            }
+            if !missingSymbols.isEmpty {
+                return "缺私有符号：\(missingSymbols.joined(separator: "、"))"
+            }
+            if !canConsume {
+                return "取不到 sandbox_extension_consume"
+            }
+            if osPatched {
+                return "这套办法在 \(osLabel) 上已被苹果封堵（建议停在 iOS 27.2.1 并关自动更新）"
+            }
+            return ""
         }
 
         /// 我们想用的那个 group 在不在签名名单里
@@ -73,6 +108,14 @@ enum NearSandboxProbe {
     /// 量一遍。**同步、极快**，几十毫秒，可以直接在界面里调
     static func measure() -> Report {
         var r = Report()
+
+        // ⓪ 先量系统版本。**这一步以前漏了，是最大的误导源** ——
+        // 封堵的 build 上它也全绿，人照着结论去排签名，方向一开始就错
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let build = buildNumber()
+        r.osPatched = isPatched(version: v, build: build)
+        r.osLabel = "iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+            + (build.isEmpty ? "" : "（\(build)）")
 
         // ① 签名里的 App Group。**这才是硬门**
         //
@@ -114,6 +157,53 @@ enum NearSandboxProbe {
             dlclose(selfHandle)
         }
         return r
+    }
+
+    // MARK: - 系统版本封堵判定
+    //
+    // 口径照 Erosion-CN 的 `DeviceInfoHelpers.swift:44-71`（那份是实测过的，
+    // 不是猜的）。**读代码的人不要自己改这里的边界**：
+    //
+    //   iOS 26.x   ：26.7.3 起封堵（只能到「单个容器」，枚举已经不行了）
+    //   iOS 27.0–27.2.1 / 27.3 beta 1（build 24C503*）：可用
+    //   iOS 27.3 beta 2（24C5049d）起、27.4+、28+：已封堵
+    //
+    // 苹果在 27.3 beta 2 正式封了这个洞，所以「停在 27.2.1 关自动更新」
+    // 不是保守，是唯一能用的姿势
+
+    /// 当前系统上 `worse_query` 那套是不是已经失效
+    private static func isPatched(version: OperatingSystemVersion, build: String) -> Bool {
+        // iOS 26 那个机制完全不同，我们这套（set_class(7) + App Group）在 26 上
+        // 只能打已知路径、不能枚举。**26.7.3 起连这个也不行**
+        if version.majorVersion == 26 {
+            return version.minorVersion > 7
+                || (version.minorVersion == 7 && version.patchVersion >= 3)
+        }
+        if version.majorVersion < 26 {
+            // 16–25：符号形状没验证过，**当作不可用**（不是「大概能用」）
+            return true
+        }
+        // 27+
+        if version.majorVersion > 27 { return true }
+        if version.minorVersion > 3 { return true }
+        if version.minorVersion == 3 {
+            if version.patchVersion > 0 { return true }
+            let b = build.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            // 27.3 beta 1 还是通的，beta 2 起封
+            if b.hasPrefix("24C503") { return false }
+            if b.hasPrefix("24C") { return true }
+            return false
+        }
+        return false        // 27.0 / 27.1 / 27.2.x
+    }
+
+    /// `kern.osversion`，例如 `24C5049d`。取不到给空串
+    private static func buildNumber() -> String {
+        var buf = [CChar](repeating: 0, count: 16)
+        var len = size_t(buf.count - 1)
+        let ok = sysctlbyname("kern.osversion", &buf, &len, nil, 0)
+        guard ok == 0, let s = String(validatingUTF8: buf) else { return "" }
+        return s
     }
 
     // MARK: - SecTask 读 entitlements

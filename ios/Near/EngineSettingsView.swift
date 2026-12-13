@@ -140,7 +140,7 @@ struct EngineSettingsPage: View {
         let open = expanded.contains(ns.ns)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                withAnimation(Motion.spring(response: 0.22, dampingFraction: 0.86)) {
                     if open { expanded.remove(ns.ns) } else { expanded.insert(ns.ns) }
                 }
             } label: {

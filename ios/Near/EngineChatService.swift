@@ -630,6 +630,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private var reconnectTask: Task<Void, Never>?
     /// 重连最多试几次。次数用完就老实说「断开」，不再狂连
     private static let reconnectLimit = 5
+    /// 兜底轮询「从没见过 running、也一条记录没取到」最多空转几轮。
+    ///
+    /// 4 轮 × 6.5 秒 ≈ 26 秒 —— 短回复（1.5 秒内跑完）、或者 sendFrame
+    /// 失败那一轮，在这个窗口里足够判出「这一轮压根没开始」
+    private static let blindRoundsLimit = 4
     /// 一轮对话正在跑：这期间 socket 归它，重连别来抢
     private var streaming = false
     /// 最近一次 provider 调用失败的原因（`finish` 分片里那个）。
@@ -874,13 +879,31 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// 这个接口重发安全吗。读接口全都安全，写接口不安全
+    /// 这个接口重发安全吗。**白名单，不是黑名单。**
+    ///
+    /// 以前是黑名单（名字里带 prompt / cancel 才判不安全），后果是
+    /// `session/create` 和 `$events/result` 都被当成「随便重发」：
+    ///
+    ///   · `session/create` 撞上 200 空 body 或超时 → 重发 → 引擎那句是
+    ///     无条件 create，**真的建出两条会话**，前一条的 id 只活在第一次那个
+    ///     丢掉的响应里 → 会话列表里出现点不进去的孤儿会话
+    ///   · `$events/result` 回审批结论 / 回答问题 → host 侧是**一次性消费**
+    ///     （同一个 eventId 不能回两次）→ 第二次必然被拒 → 主人「点了同意」
+    ///     却看到「确认没送回去」，界面与引擎状态相反
+    ///
+    /// 改成白名单：只有确认「重复执行没有副作用」的读接口才放行。
+    /// 引擎以后加新接口，默认落进「不重发」这一侧 —— 那才是安全的默认值，
+    /// 也不会因为忘了改这个函数就出事。
     private static func isIdempotent(_ endpoint: String) -> Bool {
         let e = endpoint.lowercased()
-        // prompt / cancel / abort 这类会改状态
-        if e.hasSuffix("/prompt") || e.hasSuffix("/cancel") || e.hasSuffix("/abort") { return false }
-        if e.contains("prompt") || e.contains("cancel") { return false }
-        return true
+        // 只读查询。注意 `session/wait` 虽然是长轮询，但只读不写
+        let safe: Set<String> = [
+            "session/list", "session/page", "session/wait",
+            "session/projections", "session/modelcatalog",
+            "permissionpresets/catalog", "agentpresets/list",
+            "settings/describe"
+        ]
+        return safe.contains(e)
     }
 
     /// 这个错能确定「请求一个字节都没发出去」吗。
@@ -1150,9 +1173,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 return "这一轮刚好在收尾，插不进去了"
             }
             // 会话没了 / 鉴权过期：跟 `beginStream` 的收尾同一个道理 ——
-            // 不清掉陈旧状态的话，后面每一条都会走这条失败的路
-            if msg.contains("session/not-found") || msg.contains("unauthorized")
-                || msg.contains("Session not found") {
+            // 不清掉陈旧状态的话，后面每一条都会走这条失败的路。
+            // **判据走 `sessionIsGone`**，别在这儿再写一遍字符串匹配：
+            // 两处口径分家的话，一条会清、一条不清，最难查
+            if Self.sessionIsGone(error) {
                 sessionId = nil
                 boundAuth = nil
                 authCookie = ""
@@ -1271,9 +1295,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     do {
                         try await postPrompt(sid)
                     } catch {
-                        // 存下来的那条会话可能已经不在引擎里了（重装运行时、清了数据）。
-                        // 丢掉它、重建一条，再发一次 —— 不然这里会一直失败，
-                        // 而且用户看到的是「发的消息没反应」
+                        // **不是所有错误都该把会话丢掉。**
+                        //
+                        // 以前这里无差别重建：网络抖一下、引擎回了业务错、
+                        // 服务端 500 —— 一律 `sessionId = nil` + 删 UserDefaults
+                        // + 建新会话再发一次。而其中大多数错误里**会话本身是好的**，
+                        // 结果就是主人看到「她失忆了」：下一句进了一个空会话。
+                        //
+                        // 现在按 `steer()` 那套口径分档（同一个判断，两处一致）：
+                        //   · 会话真失效（not-found / writer-held / unauthorized）
+                        //     → 清会话重建，再发一次
+                        //   · 其余（5xx / 回包不对 / 通道抖）
+                        //     → 会话不动，直接把原因抛给界面，让主人自己再发一次
+                        guard Self.sessionIsGone(error) else { throw error }
                         sessionId = nil
                         UserDefaults.standard.removeObject(forKey: sessionKey(appSession))
                         // 这里原来写的是 `cwd: cwd` —— 而 `stream()` 压根没有 cwd 参数
@@ -2113,8 +2147,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             setConnection(.offline)
             return
         }
-        // 一轮对话正跑着就别插进来抢 socket；等它收尾再连
-        if streaming { return }
+        // 一轮对话正跑着就别插进来抢 socket；等它收尾再连。
+        //
+        // **但「跑着」得验明是不是真的还活着。** `streaming` 只有一个出口
+        // （`onTermination` 里置回 false），而 `onTermination` 要 continuation
+        // 先被 finish；`readLoop` 的 `receive()` 又没有空闲超时 —— 服务器 FIN
+        // 之后 URLSession 有时不报错，就一直 await 挂着。三个条件凑成一个
+        // **没有出口的死锁**：界面显示「已连接」，发消息没反应，点重连也被
+        // 这句拦住，只能杀 App。
+        //
+        // 所以这里补一道验活：socket 已经不在 running，说明 `streaming`
+        // 是个残留值，清掉继续往下连（不误伤真在跑的一轮 —— 那种 socket
+        // 一定是 running）
+        if streaming {
+            if let s = socket, s.state == .running { return }
+            recordUnknown("streaming/stale",
+                          raw: ["socket": socket.map { String(describing: $0.state) } ?? "nil"],
+                          note: "streaming 还是 true 但 socket 已死 —— 清掉残留锁")
+            streaming = false
+        }
         // 只看 `connection == .connected` 是不够的：上一轮收尾会把 socket 关掉，
         // 那时状态还是 .connected，可通道其实已经没了
         if channelLive || reconnectTask != nil { return }
@@ -2201,7 +2252,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 按游标取一次。WebSocket 那条路正常时它基本是空转（`afterSeq` 一直
     /// 追着最新走）；那条路半死时，它就是唯一能把正文捞回来的手段。
     ///
-    /// 停的条件：会话不跑了，或者这一轮已经结束
+    /// 停的条件：会话不跑了，或者这一轮已经结束，或者**一直什么都没有**
+    ///
+    /// 第三条是后补的。原来只认「先见过 running，再变 idle」，而一轮如果
+    /// 1.5 秒内就跑完（短回复），或者 `sendFrame` 失败根本没发出去，那
+    /// `running` 一辈子不会出现 true —— 循环永不退出：
+    ///
+    ///   · 每 6.5 秒打一次 `session/wait`，白烧电量和请求
+    ///   · 更要紧：`onIdle` 是**唯一**能把 `runState` 拨回 idle 的兜底。
+    ///     `turn/end` 一丢，`busy` 就卡在 true，界面永远「在跑」——
+    ///     而唯一能救它的这条循环正在空转，永远不会 onIdle
+    ///
+    /// 所以补一条：从没见过 running，且连续 `blindRoundsLimit` 轮一条记录
+    /// 都没取到，就认「这一轮压根没开始」，收工并 onIdle
     func startPollBackup(sessionId sid: String, cursor: @escaping () -> Int?, onIdle: @escaping () -> Void) {
         pollBackup?.cancel()
         pollBackup = Task { [weak self] in
@@ -2213,6 +2276,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 所以先等着看到一次 running，之后才是「它停了 = 这一轮完了」
             var seenRunning = false
             var idleStreak = 0
+            // 从没见过 running、也一条记录都没取到的连续轮数（见上面第三条）
+            var blindRounds = 0
             // **先等一下再开口。**
             //
             // 这条循环是跟 `session/prompt` 一起起来的，那时候 `send()` 正在
@@ -2227,11 +2292,22 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     if r.running {
                         seenRunning = true
                         idleStreak = 0
+                        blindRounds = 0
                     } else if seenRunning {
                         // 会话已经静默：把最后一段取干净再收工
                         idleStreak += 1
                         if idleStreak >= 2 {
                             _ = try? await self.waitForOutput(sessionId: sid, afterSeq: cursor())
+                            self.onMain { onIdle() }
+                            return
+                        }
+                    } else {
+                        // 没见过 running 的空轮：记账，攒够就收工（防永久空转）
+                        blindRounds = r.count > 0 ? 0 : blindRounds + 1
+                        if blindRounds >= Self.blindRoundsLimit {
+                            self.recordUnknown("wait/blind",
+                                               raw: ["rounds": blindRounds],
+                                               note: "一直没 running 也没记录 —— 这一轮压根没开始，收工")
                             self.onMain { onIdle() }
                             return
                         }
@@ -2349,9 +2425,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     /// 隔空把连接推一下（给「重新连接」按钮用）
+    ///
+    /// **主人的动作优先于所有守卫。** 以前这里直接调 `connect()`，而
+    /// `connect()` 开头那句 `if streaming { return }` 会把死锁状态下的
+    /// 重连请求一起拦掉 —— 按钮点了等于没点。现在先清掉这一层的锁：
+    /// 用户明确说要重连，就不接受「有轮次在跑」这种拒绝
     func retryConnect() {
         reconnectTask?.cancel()
         reconnectTask = nil
+        streaming = false
         connect()
     }
 
@@ -2755,10 +2837,24 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         liveReason.removeAll()
     }
 
+    /// 流被外层取消时发的中断。
+    ///
+    /// **以前这里是一句 `_ = try?`**：界面显示已停，引擎那侧还在跑工具、
+    /// 还在改文件，失败一个字都不留 —— 最容易被当成「她装没听见」的一类。
+    /// 现在统一走 `cancelTurn()`（同一个动作只留一个出口），失败原因
+    /// **两头都留**：诊断页记一笔，界面也能拿到（`lastCancelFailure`）。
     private func interrupt() async {
-        guard let t = target, let sid = sessionId else { return }
-        _ = try? await rpc("session/cancel", args: ["request": ["sessionId": sid]], base: t.base)
+        let why = await cancelTurn()
+        guard let why else { return }
+        recordUnknown("cancel/not-sent", raw: ["why": why],
+                      note: "流被取消时中断没送出去，引擎可能还在跑")
+        onMain { [weak self] in self?.lastCancelFailure = why }
     }
+
+    /// 最近一次「中断没送出去」的原因。nil = 上一次送出去了。
+    ///
+    /// 让上层（`AppStore`）能把它摆到界面上，而不是只躺在诊断页的环形缓冲里
+    @Published private(set) var lastCancelFailure: String?
 
     /// **主人按「停止」时真正用的那条。** 跟 `interrupt()` 的区别：
     /// 它**把失败原因带回来**，界面能说一句「没停掉」。
@@ -2855,9 +2951,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 // 这条会话当前的窗口整片给出来。断线重连、切回前台、
                 // 换设备接管，都靠它一次性对齐 —— 不会漏掉中间那一段。
                 // 旧代码只认增量事件，所以一断就永远缺一块。
+                //
+                // **快照也要过 seq 闸。** 以前这一段逐条 emit 不看 seq，而
+                // `followCursor` 是到下面才被赋值的 —— 于是重进会话时：
+                // 历史页已经把整段推过一遍、主 reducer 刚被 reset、快照又
+                // 把同一段 records 灌进来，`seenSeqs` 里没有 → 当成新消息
+                // 各建一条 `.me`，屏幕上自己那句话就变两条。
+                // 用局部 `base` 兜住：直接挪 `followCursor = c` 到循环前的话，
+                // 整个快照会被自己丢掉（cursor 是日志**末尾** seq）
+                let base = followCursor
                 if let records = value["records"] as? [[String: Any]] {
                     for record in records {
                         if let wire = EngineSessionEvent(record: record) {
+                            if let seq = wire.seq, seq <= base { continue }
                             emitEngineEvent(wire)
                         }
                     }
@@ -3121,6 +3227,32 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     // MARK: - 错误
+
+    /// 这个错能不能确定「会话本身没了」，必须重建才能继续。
+    ///
+    /// **只有这几种才清会话。** 其它一律当「这次没发出去」处理：
+    /// 5xx、回包不对、通道抖 —— 那些错误里引擎那条会话是好的，
+    /// 清掉等于把主人的上下文白扔一次（现象就是「她失忆了」）。
+    ///
+    /// 口径跟 `steer()` 的 catch 一致，两处判断不许分家
+    static func sessionIsGone(_ error: Error) -> Bool {
+        // **对 existential `Error` 不能直接 case 枚举成员**，得先转成具体类型
+        if let e = error as? EngineChatError {
+            switch e {
+            case .unauthorized:
+                return true
+            case .remote(let code, let msg):
+                let text = "\(code) \(msg)".lowercased()
+                return text.contains("not-found") || text.contains("session not found")
+                    || text.contains("writer-held") || text.contains("unauthorized")
+            default:
+                break
+            }
+        }
+        let text = (error as NSError).localizedDescription.lowercased()
+        return text.contains("session/not-found") || text.contains("session not found")
+            || text.contains("session/writer-held")
+    }
 
     enum EngineChatError: LocalizedError {
         case notRunning, badBase, badResponse, socketClosed, noSession, unauthorized, forbidden

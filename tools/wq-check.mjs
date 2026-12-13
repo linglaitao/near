@@ -1,0 +1,223 @@
+// 沙盒能力（worse_query 那一套）的自检。
+//
+// 这一类代码有三处会**编挂或静默失效**，本地不上真机根本看不出来：
+//   ① `import XPC` —— iOS SDK 里没有这个 module，`no such module 'XPC'` 直接编挂
+//   ② 两组 flags 少抄一个 0 —— 值不报错，只是永远拿不到 token
+//   ③ 拿 token 就算成功，不实测 open —— token 可以「发了但打不开」
+//
+// 用法：node tools/wq-check.mjs
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+
+let ok = true;
+function check(name, cond, detail) {
+  console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond || !detail ? '' : '\n     ' + detail));
+  if (!cond) ok = false;
+}
+function strip(s) {
+  return s.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+}
+
+if (!existsSync('ios/Near/NearWorseQuery.swift')) {
+  console.log('SKIP 还没有 NearWorseQuery.swift');
+  process.exit(0);
+}
+const wq = strip(readFileSync('ios/Near/NearWorseQuery.swift', 'utf8'));
+
+console.log('— 编译面 —');
+// **iOS SDK 里没有 XPC module。** `import XPC` 是这一夜踩过的坑：
+// 本机编不了，只有云端 40 秒后报 no such module 'XPC'
+check('没有 import XPC（iOS SDK 里没有这个 module）',
+      !/import\s+XPC/.test(wq),
+      'import XPC 会编挂；xpc_object_t 用 UnsafeMutableRawPointer? 接');
+check('不用 xpc_object_t 这个类型名（同样不在 SDK 里）',
+      !/\bxpc_object_t\b/.test(wq));
+check('xpc_string_create 走 dlsym（不是直接调）',
+      /"xpc_string_create"/.test(wq) && /global\("xpc_string_create"/.test(wq),
+      '直接调 xpc_string_create 在 SDK 里没声明，编挂');
+check('group 名用 withCString 借指针（别把 Swift String 直传 C）',
+      /withCString \{ s\.xpcString\(\$0\) \}/.test(wq));
+
+console.log('\n— 常量 —');
+// 两组 flags 只差一个 0 的位置，抄错不报错、只是永远失败
+check('flags 标准组 = 0x0000008000000000',
+      /flagsStandard: UInt64 = 0x0000008000000000/.test(wq));
+check('flags 备用组 = 0x0000000800000000（比标准组多一个 0）',
+      /flagsAlternate: UInt64 = 0x0000000800000000/.test(wq));
+check('class = 7（App Group）', /classAppGroup: UInt64 = 7\b/.test(wq));
+check('part = 3（Library/Caches）', /partLibraryCaches: UInt64 = 3\b/.test(wq));
+// 照 WQAccess.m:178-182 的原值核对，别凭印象
+check('两组 flags 不是同一个值（抄成一个就没意义了）', (() => {
+  const a = wq.match(/flagsStandard: UInt64 = (0x[0-9A-Fa-f]+)/);
+  const b = wq.match(/flagsAlternate: UInt64 = (0x[0-9A-Fa-f]+)/);
+  return a && b && a[1].toLowerCase() !== b[1].toLowerCase();
+})());
+
+console.log('\n— 语义 —');
+check('八个 container_query 符号全在',
+      ['container_query_create', 'container_query_set_class',
+       'container_query_set_group_identifiers',
+       'container_query_operation_set_part',
+       'container_query_operation_set_flags',
+       'container_query_get_single_result',
+       'container_query_free',
+       'container_copy_sandbox_token'].every((s) => wq.includes(s)));
+// 最重要的一条：token 不是权限
+check('拿到 token 之后实测 open()，不是直接算成功',
+      /let token = s\.consume\(rawToken\)[\s\S]{0,900}?let opened = opens\(path\)/.test(wq),
+      'token 可以「发了但打不开」，必须紧跟 open 判 errno');
+check('有 tokenButDenied 这个档（别把「有 token」说成「通了」）',
+      /case tokenButDenied\(handle: Int64\)/.test(wq));
+
+// **基线判据：交换前就得打一次目标路径。**
+// 交换前就打得开 → 这条路径本来就允许访问（自己容器/公开目录），
+// 那么「拿到 token 后打开成功」什么也证明不了 ——
+// 「本来就能开」和「破开沙盒了」在 fd 上长得一模一样。
+// 我第一版没有这一道，拿自己容器去测会一路报「通了」，是假绿
+check('申请前先量基线（不然 open 成功证明不了任何事）',
+      /let baseline = opens\(path\)/.test(wq),
+      '缺基线：拿自己容器测会一路报「通了」');
+check('基线能开时不许报 granted（那是在骗人）',
+      /if opened && baseline \{[\s\S]{0,600}?return \.failed/.test(wq),
+      '交换前就能开还报成功 = 假绿');
+check('基线能开时把 handle 放掉（不漏）',
+      /if opened && baseline \{[\s\S]{0,300}?_ = s\.release\(token\)/.test(wq));
+check('基线能开时告诉用户「换个别的 App 的路径再试」',
+      /换一个别的 App 的容器路径再试/.test(wq),
+      '只说「验不出」不够，得说下一步做什么');
+// 设置页的默认值不许填「本来就能开」的目录 —— 那是假绿的源头
+const permPage = readFileSync('ios/Near/SystemPermissionPage.swift', 'utf8');
+check('实测路径默认空着（不预填会假绿的目录）',
+      /private var probePath: String = ""/.test(permPage),
+      '预填 /var/mobile/Containers/Data/Application 会让每次实测都报「通了」');
+check('设置页说了「要填别的 App 的容器」',
+      /别的 App 的容器路径/.test(permPage));
+check('dylib 句柄只取一次、不 dlclose（dlclose 会让函数指针失效）',
+      /static let handle: UnsafeMutableRawPointer\? = dlopen\(managerPath/.test(wq) &&
+      !/dlclose\(h\)/.test(wq));
+check('consume/release 从全局符号表取（它们不在 containermanager 里）',
+      /global\("sandbox_extension_consume"/.test(wq) &&
+      /global\("sandbox_extension_release"/.test(wq),
+      '用 sym(...)（容器 dylib 句柄）取会拿不到 —— 这两个在 libsystem_sandbox');
+check('返回码有人话对照（-1…-6 / -255）',
+      /case -1: return/.test(wq) && /case -255: return/.test(wq));
+
+console.log('\n— 边界 —');
+// **机制第③步必须在**：不换 Caches 的话，拿到的 token 是「自己容器」的，
+// 那条路本来就不需要私有 API —— 等于什么都没破开。
+// 我第一版就是跳过这步，写了个永远返回假结果的实现
+check('真的做了 Caches 交换（不换就等于没做）',
+      /createSymbolicLink\(atPath: caches\.path,\s*withDestinationPath: target\)/.test(wq),
+      '缺这一步：token 是自己容器的，open 会给出假结果');
+check('交换前是改名留存，不是删除（原版 clean_symlink 删了就没了）',
+      /moveItem\(at: caches, to: preserved\)/.test(wq),
+      '直接删 Caches = 内容真丢');
+check('每次申请都有对应的换回（defer 式保证任何退路都换回来）',
+      /let back = restore\(caches: caches, preserved: preserved\)/.test(wq));
+check('换不回来会说出来（-7，不是静默）',
+      /code: -7/.test(wq) && /Caches 没换回来/.test(wq),
+      'Caches 留着指向别人容器却不说，比自己崩一次严重');
+check('有 marker 文件（进程被杀后下次启动能判出残留）',
+      /\.wq-caches-swap\.plist/.test(wq) && /writeMarker/.test(wq));
+check('启动时会收拾上一轮残留',
+      /static func recoverIfNeeded\(\)/.test(wq) &&
+      /NearWorseQuery\.recoverIfNeeded\(\)/.test(
+        readFileSync('ios/Near/NearApp.swift', 'utf8')),
+      '换出去的状态被杀后没人收拾，自己的缓存就写到别人容器里');
+check('marker 写在 Caches 的父目录（不写进可能变成软链的那个目录）',
+      /caches\.deletingLastPathComponent\(\)\.appendingPathComponent\("\.wq-caches-swap/.test(wq));
+check('多个调用串行（换 Caches 是全局状态）',
+      /gate\.lock\(\)/.test(wq) && /gate\.unlock\(\)/.test(wq));
+
+// **先换回、再看结果。** 顺序反了的话「拿到了但换不回来」会先 return，
+// 那条 handle 漏在外面没人 release
+check('换回在判断 outcome 之前',
+      (() => {
+        const apply = wq.indexOf('let outcome = applyOnce(');
+        // **取 apply 之后的那一次 restore。** 前面 `guard swapped.ok` 分支里
+        // 还有一个 restore，`indexOf` 会匹配到它 —— 这条判据自己先栽了一次
+        const back = wq.indexOf('let back = restore(', apply);
+        const use = wq.indexOf('if case .tokenButDenied(let h) = outcome, back.ok', back);
+        return apply > 0 && back > apply && use > back;
+      })(),
+      '先 return 再换回 = 已 consume 的 handle 漏掉');
+
+// **别写永远走不到的分支。** 第一版在 .tokenButDenied 里
+// `lastDenied = h` 紧接 `lastDenied = 0`，末尾那句 `if lastDenied > 0` 永远不成立
+check('末尾的「两组都拿到 token 但打不开」那条真能走到',
+      (() => {
+        // **只在 grantAccess 函数体里判** —— `case .tokenButDenied` 在
+        // `Outcome.text` 里也有一份同名分支，全文件搜会搜到那个。
+        // 这条判据自己先栽了一次：锚点不唯一
+        const start = wq.indexOf('static func grantAccess(');
+        if (start < 0) return false;
+        let depth = 0, started = false, end = wq.length;
+        for (let k = start; k < wq.length; k++) {
+          if (wq[k] === '{') { depth++; started = true; }
+          else if (wq[k] === '}') { depth--; if (started && depth === 0) { end = k; break; } }
+        }
+        const body = wq.slice(start, end);
+        const i = body.indexOf('case .tokenButDenied(let h):');
+        if (i < 0) return false;
+        // 这个分支里不许把 lastDenied 清零
+        if (/lastDenied = 0/.test(body.slice(i, i + 200))) return false;
+        // 末尾必须拿 lastDenied 判
+        return /if lastDenied > 0 \{ return \.tokenButDenied/.test(body);
+      })(),
+      'token 有、权限没有时会被报成「没拿到 token」，真原因被盖掉');
+check('swap 失败时也试着换回（不是直接 return）',
+      (() => {
+        const i = wq.indexOf('guard swapped.ok else {');
+        if (i < 0) return false;
+        return /restore\(caches: caches, preserved: preserved\)/.test(wq.slice(i, i + 400));
+      })());
+
+// **纠账冲突时不许删数据。**
+// 状态：既有一份「留存」又有个真实 Caches。原版 restore 直接 remove 前者，
+// 一旦留存是半截的（上次在 moveItem 中间被杀），主人原本的缓存就永久没了。
+// 判据：restore 里对「原位置还有东西」的处理必须是 moveItem 挪走，不是 removeItem
+check('纠账时挪走冲突目录，不删',
+      (() => {
+        const i = wq.indexOf('private static func restore(caches: URL');
+        if (i < 0) return false;
+        let depth = 0, started = false, end = wq.length;
+        for (let k = i; k < wq.length; k++) {
+          if (wq[k] === '{') { depth++; started = true; }
+          else if (wq[k] === '}') { depth--; if (started && depth === 0) { end = k; break; } }
+        }
+        const body = wq.slice(i, end);
+        // 不许出现「挪不开就删」或「直接删掉原位置后覆盖」
+        if (/try\? fm\.removeItem\(at: caches\)[\s\S]{0,80}?try fm\.moveItem\(at: preserved/.test(body)) {
+          return false;
+        }
+        // 必须有 evict 到 .wq-caches-conflict-* 的动作
+        return /\.wq-caches-conflict-/.test(body);
+      })(),
+      '原位置还有东西时直接删 = 半截留存一覆盖，主人的缓存就没了');
+check('判「是不是软链」有两条路（悬空链在 attributesOfItem 上可能回 nil）',
+      /destinationOfSymbolicLink\(atPath:/.test(wq) &&
+      /private static func isSymlink/.test(wq),
+      '只靠 attributesOfItem，悬空链会被当成目录去 moveItem');
+
+// **这一步仍然只读**：允许改名/建软链，但**不许写目标文件**
+check('仍然没有写别人文件的能力（不许 O_WRONLY / O_CREAT）',
+      !/\bO_WRONLY\b|\bO_RDWR\b|\bO_CREAT\b/.test(wq),
+      '这轮只验证通路，不给写能力');
+check('open 带 O_NOFOLLOW（别跟着软链跑到别处）', /O_NOFOLLOW/.test(wq));
+// GPL：不许把 Erosion/WQManager 的 .m 搬进来
+check('仓库里没有 GPL 的 worse_query.m 副本', (() => {
+  const scan = (dir) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    for (const e of entries) {
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      const p = dir + '/' + e.name;
+      if (e.isDirectory()) { if (scan(p)) return true; }
+      else if (/worse_query\.(m|h)$/.test(e.name)) return true;
+    }
+    return false;
+  };
+  return !scan('ios');
+})(), '搬 GPL 的 .m 进来 = 整个 near 变 GPL');
+
+console.log(ok ? '\n全部通过' : '\n有失败项');
+process.exit(ok ? 0 : 1);

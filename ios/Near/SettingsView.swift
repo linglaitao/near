@@ -127,7 +127,7 @@ struct SettingsView: View {
             HStack {
                 Button {
                     if stack.count > 1 {
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                        withAnimation(Motion.spring(response: 0.22, dampingFraction: 0.82)) {
                             _ = stack.removeLast()
                         }
                     } else {
@@ -147,7 +147,8 @@ struct SettingsView: View {
                 Spacer()
             }
         }
-        .frame(height: 52)
+        // minHeight：大号字下标题行不该被 52 挤扁
+        .frame(minHeight: 52)
         .padding(.top, Screen.top + 6)
         // 这条横带以前是一块 radius: 0 的方角玻璃，压在纯色背景上什么都采不到，
         // 只剩一道 20% 白的糊痕 —— 就是标题底下那条谁都说不清是什么的横线。
@@ -496,7 +497,7 @@ struct SettingsView: View {
                     return
                 }
                 Haptics.warn()
-                withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) { armedDanger = r.id }
+                withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) { armedDanger = r.id }
                 // 三秒没再点就自己收回去，别一直亮着像坏了
                 let armed = r.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -687,7 +688,7 @@ struct SettingsView: View {
                 ForEach(Array(options.enumerated()), id: \.offset) { idx, name in
                     Button {
                         Haptics.select()
-                        withAnimation(.spring(response: 0.2, dampingFraction: 0.86)) {
+                        withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) {
                             binding.wrappedValue = idx
                         }
                     } label: {
@@ -714,17 +715,17 @@ struct SettingsView: View {
     }
 
     private func push(_ key: String) {
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+        withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.82)) {
             stack.append(key)
         }
     }
 
     private func showToast(_ text: String) {
-        withAnimation(.spring(response: 0.18, dampingFraction: 0.86)) { toast = text }
+        withAnimation(Motion.spring(response: 0.18, dampingFraction: 0.86)) { toast = text }
         toastTask?.cancel()
         toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_400_000_000)
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { toast = nil }
+            withAnimation(Motion.spring(response: 0.3, dampingFraction: 0.86)) { toast = nil }
         }
     }
 }

@@ -408,8 +408,16 @@ final class EngineEventReducer {
             text = unknownParts == 1 ? "【附件】" : "【附件 ×\(unknownParts)】"
         }
         guard !text.isEmpty || !images.isEmpty else { return nil }
-        return ChatMessage(role: .me, text: text, images: images,
-                           origin: .history, rpcId: rpcId)
+        var msg = ChatMessage(role: .me, text: text, images: images,
+                              origin: .history, rpcId: rpcId)
+        // **把去重键挂上。** 以前 `.me` 一个都没有 —— `engineSeq` 全文件只在
+        // `appendAttempt`（assistant 那条分支）赋过值，`data.id` 一次都没被读。
+        // 后果：历史页（独立 reducer）与 `session/follow` 快照（主 reducer）
+        // 各建一条 `.me`，`upsert` 只按 UUID 比，认不出是同一条 ——
+        // 退出会话重进，自己那句话就变成两条
+        if let seq = event.seq { msg.engineSeq = seq }
+        msg.engineId = event.data["id"] as? String
+        return msg
     }
 
     // MARK: - assistant/attempt

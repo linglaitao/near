@@ -172,6 +172,15 @@ struct ChatMessage: Identifiable, Equatable {
     /// 本地乐观更新的那条没有 seq（它还没进引擎日志），是 nil
     var engineSeq: Int? = nil
 
+    /// 引擎给这条消息的稳定 id（`user/message` 的 `data.id`）。
+    ///
+    /// 实测（`ios/Resources/fixtures/session-page-records.real.json`）：
+    /// `"id": "9264ce48-61ea-4d8b-b722-dc04ecf4e94e"`。
+    /// 每一条 user/message 都有自己的 id（注入的 time-context 那条也有），
+    /// 所以它是引擎侧唯一稳定的消息身份。`engineSeq` 缺失时（老记录 /
+    /// 引擎没给 seq）还有它可认
+    var engineId: String? = nil
+
     /// **我们自己发出去的 requestId**（`session/prompt` 的 `requestId`）。
     ///
     /// 引擎在 `user/message` 的 `source.rpcId` 里把它原样还回来
@@ -196,6 +205,7 @@ struct ChatMessage: Identifiable, Equatable {
         if a.role != b.role { return false }
         if a.origin != b.origin { return false }
         if a.engineSeq != b.engineSeq { return false }
+        if a.engineId != b.engineId { return false }
         if a.rpcId != b.rpcId { return false }
         if a.text.count != b.text.count { return false }
         if a.thinking.count != b.thinking.count { return false }
