@@ -1,30 +1,31 @@
-fix(ios): 审计第二轮 —— Kimi 抓出的两条
+fix(ios): 审计第三轮 —— 开新流前先关旧的（僵尸流）
 
-一、refreshSessions(force:) 的并发没处理干净
+前两轮之后自查订阅生命周期，发现一个一路都在的洞：
 
-第一版写成「等前一次 Task，然后自己建 job」—— 一 await 就交出主线程，
-两个 force 调用会一起醒来，各自建 job、后者覆盖 inflight。
-于是请求照样并发：先回来的把 loading 放开，晚回来的又覆盖 sessions，
-并没有实现注释宣称的「单飞」。
+**本地把 streamId 覆盖成新值，不等于把旧那条逻辑流停了。**
 
-改成 while 串行排队：醒来后回到循环顶重新看，别人可能又接了一次。
+`$events` 和 `session/follow` 都是 socket 上多路复用的逻辑流，服务端按
+streamId 区分。客户端丢掉 id 之后旧流还在跑，它的帧回来时 `readLoop`
+因为 streamId 匹配不上，全丢进 `recordUnknown("other-stream/…")`。
 
-二、只把 observeStreamId 置 nil 不算关流
+后果两条：
+- 未知事件池（100 格）被自己的僵尸帧占满，真异常看不到
+- 旧 follow 的帧还会推进 `followCursor` —— 新会话的小 seq 继续被当过期丢掉
 
-那条 session/follow 是 socket 上的一条逻辑流，本地丢掉 id 之后服务端
-还在跑 —— 切几次会话就积几条，它们的帧全被 readLoop 当 other-stream
-丢进未知缓冲，真异常也跟着淹没。
+而每轮收尾都会走一次重连（`onTermination` → `connect` → `reconnectOnce`
+→ `openEventStream`），所以这个洞是持续漏的，不是偶发。
 
 引擎停一条流的帧是 type=cancel + streamId
-（dsh-api-gateway/lib/index.js:467）。
-新增 cancelObserveStream()：**先清标记再发 cancel** —— 发不出去也不能
-卡住标记，那才是真正让正文永远不来的。bindEngineSession /
-unbindEngineSession 都调它。
+（`dsh-api-gateway/lib/index.js:467`，`stop(Error("Remote stream cancelled"))`）。
 
-顺手修 kimi_review.py 两个坑：
-- 不给 max_tokens，模型一路输出到读超时，看着像服务挂了（连续三次超时）
-- 打印时 GBK 编不了 ⚠ 或 emoji，审完了却抛 UnicodeEncodeError、退出码 1，
-  白重跑一遍六分钟的请求
+改动：
+- `openEventStream()`：进来先 cancel 旧的（`try? `，失败不影响开新的）
+- `observe()`：先 `await cancelObserveStreamNow()` 再开新的 —— 它是 async，
+  能等，就要保证「旧流先死、新流后开」的顺序
+- 新增 `clearLiveAttempt()`：`liveAttempt` / `liveText` / `liveReason`
+  同样是全局单例上的字段，换会话不清的话新会话第一片 chunk 的键
+  可能跟上一条撞上，把旧会话剩下的字拼进新气泡
+- `bindEngineSession` / `unbindEngineSession` 都调它
 
-自检改成按花括号配平切函数体检查（固定长度窗口一长注释就切不全），
-并新增一条：cancelObserveStream 必须发 cancel 帧且必须清标记。
+自检加四条：openEventStream 先 cancel 后 open（按顺序查）、observe 先 await
+关旧流、换会话清活字缓冲、清的是三样而不是一样。

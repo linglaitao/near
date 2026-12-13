@@ -1460,6 +1460,21 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///   回话走一元 `POST /api/$events/result`（`REMOTE_EVENT_RESULT_ENDPOINT`）。
     /// 这条流要求 `interactions=answer` 的 peer —— 我们握手时带的就是它
     private func openEventStream() async throws {
+        // **先关旧的，再开新的。**
+        //
+        // `$events` 是 socket 上的一条逻辑流，本地把 `eventsStreamId` 覆盖成新值
+        // **不等于把旧那条停了** —— 它在服务端还跑着，帧回来时
+        // `readLoop` 因为 streamId 匹配不上，全丢进 `recordUnknown("other-stream/…")`。
+        // 每轮收尾都会走一次重连（`onTermination` → `connect` → `reconnectOnce`），
+        // 于是那条未知缓冲被自己的僵尸帧占满，真异常看不到。
+        //
+        // 停一条流的帧是 type=cancel + streamId（`dsh-api-gateway/lib/index.js:467`）。
+        // 失败不抛：旧流反正不要了，发了是清理、发不出去也不影响新流开起来
+        if let old = eventsStreamId {
+            eventsStreamId = nil
+            let kill: [String: Any] = ["type": "cancel", "streamId": old]
+            try? await sendFrame(kill)
+        }
         let streamId = "events-\(UUID().uuidString.prefix(8))"
         let frame: [String: Any] = [
             "type": "open",
@@ -1632,6 +1647,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // `followTask` / `cursor` 都是实例属性，切会话就是换实例、顺手 cancel。
         if sessionId != engineSessionId {
             cancelObserveStream()
+            clearLiveAttempt()
             followCursor = -1
             // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
             // （审批/提问是全种会话共用的），**不清**
@@ -1650,24 +1666,27 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 关掉当前这条 `session/follow` 逻辑流。
     ///
     /// **两件事都要做：**
-    ///   ① 发 `{type:"cancel", streamId}` 让服务端停
+    ///   ① 把本地标记清掉 —— 否则 `syncObserveStream` 的
+    ///      `guard observeStreamId == nil` 永远不会再补新会话的订阅
+    ///   ② 发 type=cancel + streamId 让服务端停
     ///      （`dsh-api-gateway/lib/index.js:467` 就是停一条流的帧）
-    ///   ② 把本地标记清掉，否则 `syncObserveStream` 的 `guard observeStreamId == nil`
-    ///      永远不会再补新会话的订阅
     ///
-    /// 发的动作是异步的，而调用点（换绑定）是同步的 —— 所以 fire-and-forget，
-    /// 失败也不等：这条流反正要作废了，发不出去顶多让服务端多跑一条没人读的流，
-    /// **不能因为发不出去就卡住本地标记**（那才是真正会让正文永远不来的）。
+    /// **先清标记，再发。** 发是异步的，失败也不能卡住标记 ——
+    /// 卡住标记才是真正让正文永远不来的那种坏。
+    ///
+    /// 两个调用场景不一样：
+    ///   · `bindEngineSession` / `unbindEngineSession` 是同步的，只能 fire-and-forget
+    ///   · `observe` 自己是 async，直接 await 保证「旧流先死、新流后开」的顺序
     private func cancelObserveStream() {
         guard let sid = observeStreamId else { return }
         observeStreamId = nil
+        clearLiveAttempt()
         let frame: [String: Any] = ["type": "cancel", "streamId": sid]
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.sendFrame(frame)
             } catch {
-                // 失败只记日志：标记已经清了，新会话的订阅会重新开
                 self.recordUnknown("observe/cancel",
                                    raw: ["streamId": sid, "error": "\(error)"],
                                    note: "旧会话的 follow 没停掉，不影响本地重订")
@@ -1675,11 +1694,33 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// 同步版：等 cancel 真的发出去（`observe` 里用，保证顺序）
+    private func cancelObserveStreamNow() async {
+        guard let sid = observeStreamId else { return }
+        observeStreamId = nil
+        clearLiveAttempt()
+        // 失败不抛：旧流不要了，发不出去也只是让服务端多跑一条没人读的
+        try? await sendFrame(["type": "cancel", "streamId": sid])
+    }
+
+    /// **换会话/断流时把活字那本账清空。**
+    ///
+    /// `liveAttempt` / `liveText` / `liveReason` 是按 index 攒的活字缓冲，
+    /// 也是**全局单例上的字段**。不清的话：新会话第一片 `chunk` 进来时，
+    /// 键（`turn-step`）可能跟上一条会话撞上，把旧会话剩下的字拼进去 ——
+    /// 表现就是「新会话第一句里混着上一段的尾巴」。
+    private func clearLiveAttempt() {
+        liveAttempt = nil
+        liveText.removeAll()
+        liveReason.removeAll()
+    }
+
     func unbindEngineSession() {
         sessionId = nil
         // 同 `bindEngineSession`：换会话/新会话都要把订阅状态作废，
         // 而且要让服务端真停那条流（只丢本地 id 它还在跑）
         cancelObserveStream()
+        clearLiveAttempt()
         followCursor = -1
         // UserDefaults 里那条映射也得清 —— 只清内存的话 `ensureSession` 会捡回来，
         // 捡回来那条可能是老版本建的、工作目录还绑在宿主 Documents 上，
@@ -2480,6 +2521,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 订阅某个会话的事件流：帧里带 assistant/* —— 正文就在那儿
     private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
         _ = t
+        // **先关旧的那条，等它真的发出去。** 同 `openEventStream`：本地覆盖
+        // streamId 不等于停服务端，旧 follow 不走就成了僵尸流
+        // （帧全落 other-stream，还顺带推进 followCursor）
+        await cancelObserveStreamNow()
         let streamId = "observe-\(UUID().uuidString.prefix(8))"
         // **换成 `session/follow`，这是鱼袋的做法，也是「感觉有延迟」的解药。**
         //

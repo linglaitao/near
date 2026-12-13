@@ -416,6 +416,32 @@ check('cancelObserveStream 发的是 {type:"cancel", streamId}', (() => {
          body.includes('"streamId"') &&
          body.includes('observeStreamId = nil');  // 发不出去也要把标记清掉
 })());
+// **开新流前必须先关旧的。** 本地覆盖 streamId 不等于停服务端，
+// 旧流会变成僵尸（帧落 other-stream、还推进 followCursor）。
+// 每轮收尾都走一次重连，所以这个洞会让未知缓冲越堆越满。
+check('openEventStream 先 cancel 旧的', (() => {
+  const body = bodyOf(svcSrc3, 'private func openEventStream');
+  const cancelAt = body.indexOf('"type": "cancel"');
+  const openAt = body.indexOf('"type": "open"');
+  return cancelAt > -1 && openAt > -1 && cancelAt < openAt;
+})());
+check('observe 先 await 关旧流再开新流', (() => {
+  const body = bodyOf(svcSrc3, 'private func observe(');
+  const cancelAt = body.indexOf('cancelObserveStreamNow()');
+  const openAt = body.indexOf('"type": "open"');
+  return cancelAt > -1 && openAt > -1 && cancelAt < openAt;
+})());
+// 活字缓冲也是全局单例字段，换会话不清会把上一条会话的尾巴拼进新气泡
+check('换会话清活字缓冲（liveAttempt/Text/Reason）', (() => {
+  const body = bodyOf(svcSrc3, 'func bindEngineSession');
+  return body.includes('clearLiveAttempt()');
+})());
+check('清活字缓冲真的清了三样', (() => {
+  const body = bodyOf(svcSrc3, 'private func clearLiveAttempt');
+  return body.includes('liveAttempt = nil') &&
+         body.includes('liveText.removeAll()') &&
+         body.includes('liveReason.removeAll()');
+})());
 // `takeOptimistic` 走 rpcId 命中时也得清 loose 那份，
 // 否则队列越堆越长，后来没 rpcId 的消息会配到早已删掉的 id
 check('takeOptimistic 走 rpcId 时也清 loose',
