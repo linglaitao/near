@@ -242,11 +242,23 @@ final class NearMCPServer {
         case "initialize":
             // protocolVersion 回显客户端给的：SDK 校验版本，回错会被拒
             let requested = (obj["params"] as? [String: Any])?["protocolVersion"] as? String
-            done(Self.encode(Self.rpcResult(id: id, result: [
+            var result: [String: Any] = [
                 "protocolVersion": requested ?? "2025-06-18",
                 "capabilities": ["tools": [String: Any]()],
                 "serverInfo": ["name": "Near", "version": "1.0.0"]
-            ])), 200)
+            ]
+            // **`instructions` 是唯一能单独喂给模型的通道。**
+            //
+            // 引擎会把它拼成 `### MCP server: near-local\n\n<instructions>`
+            // 塞进模型上下文（`dsh-mcp-client/lib/index.js:727`）——
+            // 而且**只对这个 server 生效**，不像 `workspace/AGENTS.md`
+            // 那样污染所有会话（那条以前踩过，普通聊天上来就被要求"提目标"）。
+            //
+            // 为什么必须有这一段：模型拿到 `phone_info` 这名字，真的会跑去
+            // shell 里找同名可执行文件，找不到就回主人「命令不存在、工具列表无此项」。
+            // 它不知道那是自己能调的工具。这段话就是替它把这件事说清
+            result["instructions"] = Self.instructions
+            done(Self.encode(Self.rpcResult(id: id, result: result)), 200)
 
         case "ping":
             done(Self.encode(Self.rpcResult(id: id, result: [String: Any]())), 200)
@@ -285,6 +297,74 @@ final class NearMCPServer {
     }
 
     // MARK: 工具清单
+
+    /// 引擎那边的上限（`dsh-mcp-client/lib/index.js:517` 的默认值 32768）。
+    ///
+    /// **超了不是「只丢这段说明」，是整个 server 连不上**：`:729` 直接
+    /// `throw new Error(... exceed maxInstructionBytes)`，然后那条 generation
+    /// 在 catch 里被关掉。也就是说 models 写长一句话，代价是**全部工具消失**。
+    /// 所以这里自己留一大截余量，超了就截断 —— 我宁可少说两句，
+    /// 也绝不能让工具因为一段说明而不可用
+    private static let instructionBudget = 8_000
+
+    /// **给模型看的一段自述。** 引擎在 `initialize` 之后会把它拼进上下文。
+    ///
+    /// 这段话是拿主人的真实抱怨换来的：模型收到「读一下手机信息」，跑去 shell 里
+    /// 找 `phone_info` 可执行文件，PATH 里没有就回主人「命令不存在、工具列表无此项」，
+    /// 还顺手猜是不是鸿蒙 ArkTS 的 deviceInfo 模块 —— 全错。**它手上就有这个工具。**
+    ///
+    /// 所以这几句必须写死：
+    ///   1. 这是工具，不是命令，别去 shell 找
+    ///   2. 引擎给它的名字带前缀 `mcp__near-local__`
+    ///   3. PATH 里没有 ≠ 不存在
+    ///   4. 它跑在用户 iPhone 上的一个 Node 沙箱里，**碰不到手机硬件**，
+    ///      要硬件数据只能调这些工具
+    ///
+    /// 不写这些，它每次都会先绕一圈 shell 再回来跟主人道歉。
+    /// **注意作用范围**：这段话只进「用到这个 MCP server 的会话」的上下文，
+    /// 不是全局系统提示词 —— 跟以前误写 `workspace/AGENTS.md` 那次的污染
+    /// 不是一回事（那次连普通闲聊都被要求「提目标」）
+    static var instructions: String {
+        let full = """
+            This server gives you tools that reach the iPhone the app is running on. \
+            They run inside the native app, not in your sandbox.
+
+            Read this before you answer anything about the device, the calendar, \
+            the clipboard, photos, music, or location:
+
+            1. These are TOOL CALLS, not shell commands. Do not run `bash`/`which`/`ls` \
+            looking for an executable with the same name. There is no `phone_info` binary \
+            and there never will be — the capability is the tool, nothing else.
+            2. Their model-facing names carry the prefix `mcp__near-local__`. For example \
+            the tool whose short name is `phone_info` is called \
+            `mcp__near-local__phone_info`. Use that full name.
+            3. "Not in PATH" proves nothing here. Your `PATH` is a stripped sandbox path \
+            (`/usr/bin:/bin`). Device facts are simply not visible from the shell.
+            4. You are a Node process inside the app's own sandbox. You cannot read \
+            `deviceInfo`, `batteryInfo`, `getprop`, IMEI, the serial number, or the \
+            screen resolution directly — no such API is injected, and guessing is worse \
+            than saying you do not know.
+            5. When a device question comes in, call the matching tool first and answer \
+            from its output. If the tool is missing from your list, say exactly that: \
+            "that tool is not registered" — not "the command does not exist".
+            6. These tools may need a one-time system permission. If a tool answers \
+            "no permission", tell the user to grant it in the app: Settings → 能力 → \
+            系统权限.
+            """
+        guard full.utf8.count > instructionBudget else { return full }
+        // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——
+        // 中文一个字 3 字节，按字符截到 8000 会变成两万多字节，还是超。
+        // 逐字符累加字节数，超了就停，这样绝不会把一个 UTF-8 序列切半
+        var used = 0
+        var out = ""
+        for ch in full {
+            let n = String(ch).utf8.count
+            if used + n > instructionBudget { break }
+            out.append(ch)
+            used += n
+        }
+        return out + "\n(truncated)"
+    }
 
     /// 工具清单**不写在这个文件里** —— 从 `NearAbilityRegistry` 现生成。
     ///

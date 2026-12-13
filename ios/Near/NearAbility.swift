@@ -146,6 +146,14 @@ struct NearAbility {
     }
 
     /// 给 `tools/list` 用的 MCP 工具定义
+    ///
+    /// **description 保持短。** 我一度在这儿每条后面都追一句「这是工具不是命令，
+    /// 别去 shell 找同名可执行文件」—— 那是 N 条工具各重复一遍，28 条就是 28 份
+    /// 同一段 token，纯浪费，还会稀释每条工具真正要说的话。
+    ///
+    /// 那件事改由 MCP 的 `instructions` 统一讲一次
+    /// （`NearMCPServer.instructions`）—— 引擎只注入一次，覆盖全部工具。
+    /// 分工：**instructions 讲规矩，description 讲这一条干什么。**
     var json: [String: Any] {
         var props: [String: Any] = [:]
         for p in params { props[p.key] = p.json }
@@ -357,7 +365,7 @@ enum NearAbilityRegistry {
 
     static let phoneInfo = NearAbility(
         name: "phone_info",
-        summary: "读这台 iPhone 的信息：型号、系统版本、电量这类。"
+        summary: "读这台 iPhone 的信息：型号、系统版本、电量这类。这条走 iCTRL 通道，需要先在设置里配对过设备。只想要电量 / 网络 / 存储这类本机数据时，用 device_status（不需要配对、不需要权限）。"
     ) { _, done in
         // `@MainActor` 不是为了网络请求，是为了**回调回到主线程** ——
         // `done` 现在的实现只是回 HTTP 响应，但那是对外契约：

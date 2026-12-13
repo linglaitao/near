@@ -203,5 +203,50 @@ const noBranch = customPages.filter((k) => k !== 'character' || true)
 check('自绘页面在 SettingsView 里都有分支', noBranch.length === 0,
       '缺分支：' + noBranch.join(', ') + '（点进去会掉回静态渲染）');
 
+// ---------- ⑩ 工具名必须说清「公开名带前缀」 ----------
+//
+// 真实踩到的：模型收到 phone_info，跑去 shell 找同名可执行文件，找不到就回
+// 主人「命令不存在、工具列表无此项」—— 它明明有这个工具。
+// 根因是引擎给模型的公开名是 `mcp__<serverName>__<rawName>`
+// （`dsh-mcp-client/lib/index.js:97`），裸名只是内部叫法。
+// 三处都得对上，缺一处模型就会绕弯路：
+const mcp = readFileSync('ios/Near/NearMCPServer.swift', 'utf8');
+const toolsPage = (() => {
+  const p = 'ios/Near/ToolListPage.swift';
+  try { return readFileSync(p, 'utf8'); } catch { return ''; }
+})();
+check('MCP initialize 带 instructions（唯一能单独喂模型的通道）',
+      mcp.includes('result["instructions"] = Self.instructions') &&
+      mcp.includes('static var instructions: String'));
+check('instructions 写明这是工具不是 shell 命令',
+      /TOOL CALLS, not shell commands/i.test(mcp) &&
+      mcp.includes('mcp__near-local__'));
+check('工具清单页显示公开名（模型实际用它调）',
+      toolsPage.includes('static func publicName(') &&
+      toolsPage.includes('模型用它调：'));
+// 自测比对必须用公开名：拿裸名对 tools/list 会一条都对不上，
+// 那页会显示"全都丢了"，比不显示更误导
+check('工具清单页比对用公开名不是裸名',
+      toolsPage.includes('Self.publicName($0.name)') &&
+      toolsPage.includes('let pub = Self.publicName(a.name)'));
+
+// ---------- ⑪ ForEach 的 id 不许指向元组元素 ----------
+//
+// `ForEach(grouped(), id: \.name)` 里 grouped() 返回元组数组时**编不过**：
+//   error: key path cannot refer to tuple element 'name'
+// 同一类错也出在 `ForEach(Array(x.enumerated()), id: \.element.xxx)`。
+// 这条错云端要等 20 分钟才报，所以本地拦一道
+const tupleKeyPath = [
+  ...all.matchAll(/ForEach\([^)]*id:\s*\\\.(?:element|offset)\.[A-Za-z0-9_]+/g)
+].map((m) => m[0].slice(0, 90));
+check('ForEach 的 id 没有指向元组元素', tupleKeyPath.length === 0,
+      tupleKeyPath.join(' ｜ '));
+
+// instructions 的位置
+check('instructions 自留余量（引擎上限 32768，超了整条 server 连不上）',
+      mcp.includes('instructionBudget') &&
+      /instructionBudget = (\d+)/.exec(mcp) &&
+      Number(/instructionBudget = (\d+)/.exec(mcp)[1]) < 32768);
+
 console.log('\n' + (ok ? '全部通过' : '有失败项'));
 process.exit(ok ? 0 : 1);

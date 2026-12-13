@@ -46,8 +46,8 @@ struct ToolListPage: View {
             selfTestCard
 
             // 第二块：清单
-            ForEach(grouped(), id: \.name) { g in
-                capabilityGroup(g.name, g.list)
+            ForEach(groups) { g in
+                capabilityGroup(g.title, g.list)
             }
 
             Text("能力表是唯一真相源：这里没有的，模型根本看不见 —— 不是「调用失败」，是「这事它不会」。")
@@ -98,17 +98,34 @@ struct ToolListPage: View {
                 .disabled(checking)
             }
 
-            // 对不上就摆出来：差哪几条，一眼能看见
+            // 对不上就摆出来：差哪几条，一眼能看见。
+            //
+            // **比对必须用公开名。** `tools/list` 回来的是
+            // `mcp__near-local__phone_info` 这种（引擎在 `dsh-mcp-client` 里
+            // 重命名过），拿裸名 `phone_info` 去比会一条都对不上 ——
+            // 那样这页会显示"全都丢了"，比不显示更误导
             if let remote = remoteNames {
-                let localNames = Set(local.map { $0.name })
-                let missing = localNames.subtracting(remote).sorted()
+                let wanted = local.map { (raw: $0.name, pub: Self.publicName($0.name)) }
+                let got = Set(remote)
+                // **算不准的那几条不参与比对。** `publicName` 对脏名字返回空串
+                // （这一支我们没有现成的 sha256，照引擎那套拼不出来）——
+                // 拿空串去比一定"缺"，那是假警报，会把真问题淹没
+                let unsure = wanted.filter { $0.pub.isEmpty }.map { $0.raw }
+                let missing = wanted.filter { !$0.pub.isEmpty && !got.contains($0.pub) }
+                    .map { $0.pub }
+                    .sorted()
                 if !missing.isEmpty {
                     Text("引擎没收到：\(missing.joined(separator: "、"))")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.failDeep)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if !unsure.isEmpty {
+                    Text("有 \(unsure.count) 条名字算不准，没法比对：\(unsure.joined(separator: "、"))")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.warn)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("本地 \(localNames.count) 条，引擎那边一条不少。")
+                    Text("本地 \(wanted.count) 条，引擎那边一条不少。")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.okText)
                 }
@@ -133,32 +150,48 @@ struct ToolListPage: View {
         guard port > 0 else {
             probeOK = false
             probeLine = "MCP 端点还没起来（端口 0）—— 引擎那边现在看不到任何工具"
-            remoteNames = []
+            // **失败时置 nil，不是空数组。** 空数组的意思是「测过了，一条都没有」，
+            // 下面那段比对会把本地每一条都报成"引擎没收到" —— 那是假警报。
+            // nil 才是「没测成」，界面就不摆比对结论
+            remoteNames = nil
             return
         }
         if let why = await NearMCPRegister.probe(port: port) {
             probeOK = false
             probeLine = "自测没过：\(why)"
-            remoteNames = []
+            remoteNames = nil
             return
         }
+        // `listToolNames` 拿不到时也返回空数组 —— 跟「测过但是零条」区分不开。
+        // 所以握手之后再自己判一次：真零条才当空
         let names = await NearMCPRegister.listToolNames(port: port)
-        remoteNames = names
         if names.isEmpty {
             probeOK = false
             probeLine = "握手通了，但 tools/list 是空的 —— 这条不对，得查"
+            remoteNames = nil
         } else {
             probeOK = true
             probeLine = "握手通了，tools/list 回了 \(names.count) 条"
+            remoteNames = names
         }
         if force { toast("测过了，看上面那行") }
     }
 
     // MARK: 清单
 
-    /// 按名字前缀分组。`character_*` / `calendar_*` 这样分，
-    /// 比一条条平铺好读
-    private func grouped() -> [(name: String, list: [NearAbility])] {
+    /// 一组能力。**必须是具名 struct，不能拿元组。**
+    ///
+    /// `ForEach(grouped(), id: \.name)` 这种写法**编不过** ——
+    /// Swift 的 key path 不能指向元组元素（`key path cannot refer to tuple
+    /// element 'name'`）。同一类错在 `Array(x.enumerated())` 上也会犯（
+    /// `\.element.xxx` 一样悬空）。所以分组结果用 struct 装
+    private struct AbilityGroup: Identifiable {
+        let title: String
+        let list: [NearAbility]
+        var id: String { title }
+    }
+
+    private var groups: [AbilityGroup] {
         var order: [String] = []
         var map: [String: [NearAbility]] = [:]
         for a in local {
@@ -166,7 +199,7 @@ struct ToolListPage: View {
             if map[g] == nil { order.append(g); map[g] = [] }
             map[g]?.append(a)
         }
-        return order.map { (name: $0, list: map[$0] ?? []) }
+        return order.map { AbilityGroup(title: $0, list: map[$0] ?? []) }
     }
 
     private static func groupName(_ n: String) -> String {
@@ -203,8 +236,12 @@ struct ToolListPage: View {
             .padding(.horizontal, 6)
 
             VStack(spacing: 0) {
-                ForEach(Array(list.enumerated()), id: \.element.name) { i, a in
-                    abilityRow(a)
+                // **用下标，不用 `Array(list.enumerated())` + `\.element.name`。**
+                // 元组不支持 key path（`key path cannot refer to tuple element`），
+                // `ForEach(Array(x.enumerated()), id: \.element.xxx)` 这种看着很顺的
+                // 写法在 Swift 里是编不过的
+                ForEach(Array(list.indices), id: \.self) { i in
+                    abilityRow(list[i])
                     if i < list.count - 1 {
                         Divider()
                             .overlay(Palette.hairline.opacity(0.14))
@@ -220,8 +257,13 @@ struct ToolListPage: View {
 
     private func abilityRow(_ a: NearAbility) -> some View {
         let open = expanded.contains(a.name)
-        // 引擎那边的 tools/list 里有没有这个名字 —— 这是这一页唯一"实测"的列
-        let delivered = remoteNames?.contains(a.name)
+        // 引擎那边的 tools/list 里有没有这个名字 —— 这是这一页唯一"实测"的列。
+        // 拿的是**公开名**，不是本地裸名；算不出公开名时这一列留空（不误报）
+        let pub = Self.publicName(a.name)
+        let delivered: Bool? = {
+            guard let remote = remoteNames, !pub.isEmpty else { return nil }
+            return remote.contains(pub)
+        }()
         return Button {
             if open { expanded.remove(a.name) } else { expanded.insert(a.name) }
         } label: {
@@ -249,13 +291,26 @@ struct ToolListPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
 
-                if open, !a.params.isEmpty {
-                    Text(a.params.map { p in
-                        p.key + (p.required ? "（必填）" : "")
-                    }.joined(separator: " · "))
+                // **展开时把「模型那边该用什么名字调」写出来。**
+                //
+                // 引擎给模型的公开名是 `mcp__<serverName>__<rawName>`
+                // （`dsh-mcp-client/lib/index.js:97`），跟这儿的裸名不是一回事。
+                // 模型照着裸名去搜工具表会搜不到，然后跟主人说「没有这个工具」——
+                // 这一行就是为了让人一眼看出这俩是什么关系
+                if open {
+                    Text("模型用它调：\(Self.publicName(a.name))")
                         .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(Palette.dimFaint)
+                        .foregroundStyle(Palette.tagText)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if !a.params.isEmpty {
+                        Text(a.params.map { p in
+                            p.key + (p.required ? "（必填）" : "")
+                        }.joined(separator: " · "))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(Palette.dimFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -266,9 +321,39 @@ struct ToolListPage: View {
         .buttonStyle(RowPressStyle())
     }
 
+    /// 引擎算出来的公开名。跟 `dsh-mcp-client` 里的 `publicToolName` 同一个规则：
+    /// 非 `[A-Za-z0-9_-]` 换成 `_`，超 64 字就截断拼 12 位 sha256 前缀。
+    /// 我们的名字都短、全小写下划线，所以永远是干净那一种 ——
+    /// 但还是照规则算，别硬拼字符串，哪天加个带点的名字就错了
+    static func publicName(_ raw: String) -> String {
+        let joined = "mcp__\(NearMCPRegister.serverName)__\(raw)"
+        let allowed = CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        // `Character(_:)` 不吃 Unicode.Scalar，得先转成 String
+        let normalized = String(joined.unicodeScalars.map {
+            allowed.contains($0) ? Character(String($0)) : "_"
+        })
+        // 干净且不超长：原样就是公开名
+        if normalized == joined && normalized.count <= 64 { return normalized }
+        // **脏名字这一支算不准，就明说算不准。**
+        //
+        // 引擎那边是「截到 51 位 + `_` + 12 位 sha256 前缀」，我这儿没有现成的
+        // sha256（不引 CryptoKit）。给个假的截断版最糟：它看着像个合法名字，
+        // 比对永远 false，页面上报"引擎没收到"，而实际可能好得很 ——
+        // 那是个**没有任何信号告诉你它错了**的假警报。
+        // 宁可返回空串，页面见到空串就标「这个名字算不准，请看原始列表」
+        return ""
+    }
+
     // MARK: 小组件
 
-    private func group(_ title: String, rows: [(String, String)]) -> some View {
+    private struct KV: Identifiable {
+        let k: String
+        let v: String
+        var id: String { k }
+    }
+
+    private func group(_ title: String, rows: [KV]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(.caption))
@@ -277,13 +362,14 @@ struct ToolListPage: View {
                 .padding(.horizontal, 6)
 
             VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
+                // 同 `capabilityGroup`：元组不支持 key path，用下标
+                ForEach(Array(rows.indices), id: \.self) { i in
                     HStack(spacing: 12) {
-                        Text(r.0)
+                        Text(rows[i].k)
                             .font(.system(.subheadline))
                             .foregroundStyle(Palette.ink)
                         Spacer(minLength: 8)
-                        Text(r.1)
+                        Text(rows[i].v)
                             .font(.system(.caption))
                             .foregroundStyle(Palette.dim)
                             .lineLimit(1)
@@ -305,5 +391,5 @@ struct ToolListPage: View {
         .padding(.horizontal, 16)
     }
 
-    private func kv(_ k: String, _ v: String) -> (String, String) { (k, v) }
+    private func kv(_ k: String, _ v: String) -> KV { KV(k: k, v: v) }
 }

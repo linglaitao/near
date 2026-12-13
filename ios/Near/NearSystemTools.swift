@@ -210,7 +210,7 @@ enum NearSystemAbilities {
 
     static let deviceStatus = NearAbility(
         name: "device_status",
-        summary: "读这台设备的电量、充电状态、网络类型、低电量模式、存储余量。"
+        summary: "读这台设备的电量、充电状态、网络类型、低电量模式、存储余量、机型与系统版本。这条全在本机算，不需要任何权限、不需要配对 —— 问「手机还有多少电 / 什么网」先用它。"
     ) { _, done in
         Task { @MainActor in
             let d = UIDevice.current
