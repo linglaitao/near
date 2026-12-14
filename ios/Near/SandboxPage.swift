@@ -45,6 +45,12 @@ struct SandboxPage: View {
     /// —— 主人贴回来的那句话原来只有「不生效」，现在断点在这里看得见
     @State private var trail: [String] = []
     @State private var scanning = false
+    /// 全盘扫的进度（0…1）。nil = 没在跑那一路
+    ///
+    /// **它是主线程写的**：后台 worker 只往 `NearWorseQuery` 里那个带锁的
+    /// 静态进度值塞数字，由 `scan` 里那条轮询搬到 `@State`。
+    /// 直接在 worker 里写 `@State` 是跨线程改状态，SwiftUI 要炸
+    @State private var inodeProgress: Double?
     @State private var scannedAt: Date?
     /// 打开开关前的二次确认
     @State private var confirmOn = false
@@ -352,8 +358,9 @@ struct SandboxPage: View {
                         Image(systemName: "externaldrive.badge.magnifyingglass")
                             .font(.system(.footnote, weight: .semibold))
                             .foregroundStyle(Palette.inkSoft)
-                        Text(scanning ? "正在全盘扫，别退出…"
-                                      : "全盘扫一遍（两条注册路线都空时才用）")
+                        Text(scanning && inodeProgress != nil
+                             ? "全盘扫：\(Int(((inodeProgress ?? 0) * 100).rounded()))%"
+                             : "全盘扫一遍（两条注册路线都空时才用）")
                             .font(.system(.callout))
                             .foregroundStyle(Palette.inkSoft)
                         Spacer()
@@ -481,13 +488,27 @@ struct SandboxPage: View {
         // **只传纯值进 detached，不捕获 self。**
         //
         // `SandboxPage` 是个 struct，`[self]` 会把整棵视图值搬进后台线程，
-        // 而且 `@State` 在那儿根本写不了。进度就不做了 ——
-        // 那一路几十分钟，界面上给一句「正在全盘扫，别退出」就够，
-        // 少一个跨线程的进度通道少一处出错的地方
+        // 而且 `@State` 在那儿根本写不了。进度住在 `NearWorseQuery` 那个
+        // 带锁的静态值里（后台写、主线程读），这里只做搬运
         let allow = allowInode
+        NearWorseQuery.scanProgress = nil
+        if allow { inodeProgress = 0 }
+        // 进度搬运：主线程轮询。只在这条路真的在跑时开
+        let pump = allow
+            ? Task { @MainActor in
+                while !Task.isCancelled {
+                    let v = NearWorseQuery.scanProgress
+                    if let v, inodeProgress != v { inodeProgress = (v * 100).rounded() / 100 }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+            }
+            : nil
         let result = await Task.detached(priority: .userInitiated) {
             NearWorseQuery.listContainersReport(allowInode: allow)
         }.value
+        pump?.cancel()
+        inodeProgress = nil
+        NearWorseQuery.scanProgress = nil
         trail = result.trail
         switch result.list {
         case .ok(let list):

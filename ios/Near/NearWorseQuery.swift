@@ -776,12 +776,31 @@ enum NearWorseQuery {
         return 0
     }
 
+    /// 全盘扫的进度（0…1）。**跨线程用：后台 worker 写，主线程读**。
+    ///
+    /// 为什么放成静态而不是传闭包：`inodeList` 里是
+    /// `DispatchQueue.concurrentPerform` 开的多线程，闭包捕获的 `@State`
+    /// 在那儿既拿不到也不该写。给一个带锁的静态值最省事，
+    /// 界面那边 300ms 轮询一次就够（不需要每块都刷）
+    private static let progressLock = NSLock()
+    private static var progressValue: Double?
+    static var scanProgress: Double? {
+        get { progressLock.lock(); defer { progressLock.unlock() }; return progressValue }
+        set { progressLock.lock(); progressValue = newValue; progressLock.unlock() }
+    }
+
     /// 扫一遍 inode 区间，收三个根的直接子目录。
     ///
     /// **只收直接子目录**：`/private/var/mobile/Containers/Data/Application/<uuid>`。
     /// 再深一层是 App 自己的文件，不是容器
     ///
-    /// - Parameter progress: 给了就每 20 万 id 报一次（界面能显示进度）
+    /// **必须多线程。** 上一版我写成单循环 `for ino in 1...max`，主人实测
+    /// 「跟卡住了一样」—— 而 WQManager 一分钟扫完（`WQAccess.m:774-818`）：
+    ///   · 按 32768 个 id 切块
+    ///   · `dispatch_apply` 最多 8 个 worker（全盘扫用 `cores - 2`，省两颗核不烤手）
+    /// 单线程扫千万级 id 就是几十倍时间。这里照它的分块 + 并发
+    ///
+    /// - Parameter progress: 给了就每块报一次进度（**在后台线程调**）
     static func inodeList(progress: ((Int64, Int64) -> Void)? = nil) -> (list: [Container], note: String) {
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
@@ -802,44 +821,95 @@ enum NearWorseQuery {
             return ([], "inode: 探不到卷的 inode 上界（建临时文件失败，或者不在同一个卷）")
         }
 
-        let prefixes = roots.map { Array($0.utf8) }
+        // 前缀按 C 字符串备好：每块要频繁比对，不能每行都造 String
+        let prefixes: [String] = roots
+        let prefixBytes: [[UInt8]] = prefixes.map { Array($0.utf8) }
+
+        // **分块并发。** 块大小照 `WQAccess.m:774`
+        let chunk: Int64 = 32768
+        let total = maxInode                       // 从 1 扫到 maxInode
+        let chunks = (total + chunk - 1) / chunk
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        // 全盘扫用 `cores - 2`（省两颗核，手机不那么热），至少 1 个
+        let workers = max(1, min(8, cores > 2 ? cores - 2 : 1))
+
+        // **共享结果要加锁。** 多个 worker 同时往里写
+        let lock = NSLock()
         var out: [Container] = []
         var seen = Set<String>()
-        var buf = [CChar](repeating: 0, count: 1200)
-        var step: Int64 = 0
+        var doneCount: Int64 = 0
 
-        var ino: Int64 = 1
-        while ino <= maxInode {
-            // 每 20 万 id 报一次进度；`progress` 自己负责切主线程
-            if let progress, step % 200_000 == 0 {
-                progress(ino, maxInode)
-            }
-            step += 1
-            let n = buf.withUnsafeMutableBufferPointer { b in
-                fsgetpath(b.baseAddress!, b.count, &fsid, UInt64(ino))
-            }
-            ino += 1
-            guard n > 0 else { continue }
-            let path = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            // `fsgetpath` 回的是 `/private/var/...`，跟 roots 同形；
-            // 但别的版本可能回 `/var/...`，所以两条都比一遍
-            for (i, pre) in prefixes.enumerated() {
-                let hit = path.utf8.starts(with: pre)
-                if !hit { continue }
-                let rest = path.utf8.dropFirst(pre.count)
-                // 只收直接子目录：抬头的 `/` 之后不能再有 `/`
-                guard rest.first == UInt8(ascii: "/"),
-                      !rest.dropFirst().contains(UInt8(ascii: "/")) else { break }
-                let p = norm(path)
-                if seen.insert(p).inserted {
-                    out.append(Container(path: p, cls: 0))
+        // `DispatchQueue.concurrentPerform` 就是 Swift 里 `dispatch_apply` 的等价物：
+        // 它同步等所有 worker 跑完，所以函数返回时结果一定齐
+        DispatchQueue.concurrentPerform(iterations: Int(workers)) { _ in
+            var localOut: [Container] = []
+            var localSeen = Set<String>()
+            var buf = [CChar](repeating: 0, count: 1200)
+            var localFid = fsid
+            var c: Int64 = 0
+            while true {
+                // 领块：同一个下标只能被一个 worker 拿到
+                lock.lock()
+                let mine = c
+                c += 1
+                lock.unlock()
+                guard mine < chunks else { break }
+                let first = 1 + mine * chunk
+                let last = min(first + chunk - 1, maxInode)
+                var ino = first
+                while ino <= last {
+                    let n = buf.withUnsafeMutableBufferPointer { b in
+                        fsgetpath(b.baseAddress!, b.count, &localFid, UInt64(ino))
+                    }
+                    ino += 1
+                    guard n > 0 else { continue }
+                    // 前缀比对直接在字节数组上做，不先造 String
+                    for (i, pre) in prefixBytes.enumerated() {
+                        let hit = buf.withUnsafeBufferPointer { b -> Bool in
+                            let base = b.baseAddress!
+                            for k in 0..<pre.count where UInt8(bitPattern: base[k]) != pre[k] {
+                                return false
+                            }
+                            // 前缀后面必须是 `/`，而且不能再有 `/`（只收直接子目录）
+                            guard UInt8(bitPattern: base[pre.count]) == UInt8(ascii: "/") else {
+                                return false
+                            }
+                            var j = pre.count + 1
+                            while base[j] != 0 {
+                                if UInt8(bitPattern: base[j]) == UInt8(ascii: "/") { return false }
+                                j += 1
+                            }
+                            return true
+                        }
+                        if !hit { continue }
+                        let path = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                        let p = norm(path)
+                        if localSeen.insert(p).inserted {
+                            localOut.append(Container(path: p, cls: 0))
+                        }
+                        _ = i
+                        break
+                    }
                 }
-                _ = i
-                break
+                // 这一块扫完：把局部的并进共享，顺便报进度
+                lock.lock()
+                for c0 in localOut where seen.insert(c0.path).inserted {
+                    out.append(c0)
+                }
+                localOut.removeAll(keepingCapacity: true)
+                localSeen.removeAll(keepingCapacity: true)
+                doneCount += last - first + 1
+                let d = doneCount
+                lock.unlock()
+                // **进度写进静态值**（见 `scanProgress`）。不在这里调闭包 ——
+                // 这个块在 worker 线程上跑，闭包捕获什么都麻烦
+                Self.scanProgress = Double(d) / Double(total)
+                progress?(d, total)
             }
         }
+
         out.sort { $0.path < $1.path }
-        return (out, "inode: 扫 1...\(maxInode) 得到 \(out.count) 个容器"
+        return (out, "inode: 扫 1...\(maxInode)（\(workers) 线程）得到 \(out.count) 个容器"
             + "（App \(out.filter { $0.parent == rootApplication }.count)"
             + " / 扩展 \(out.filter { $0.parent == rootPluginKit }.count)"
             + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）")

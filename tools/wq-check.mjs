@@ -386,7 +386,33 @@ check('扫不到时把每一路的原因交出来（不是一个「不生效」�
       /trail/.test(sandboxPage),
       '只说「不生效」等于什么都没说，主人只能再贴一次截图、我这边再猜一轮');
 
-// ---------- ⑪ group 名必须现读，不许写死 ----------
+// ---------- ⑫ inode 扫必须多线程（单线程就是「跟卡住一样」）----------
+//
+// 主人实测：WQManager 一分钟扫完，而 near「跟卡住了一样」。
+// 差异就是并发：WQ 按 32768 个 id 切块 + `dispatch_apply` 最多 8 worker
+// （`WQAccess.m:774-818`，全盘扫用 cores-2 省两颗核），我第一版写成了单循环 ——
+// 千万级 id 单线程就是几十倍时间
+console.log('\n— inode 扫的并发 —');
+check('inode 扫走 concurrentPerform（不是单线程 for）',
+      /DispatchQueue\.concurrentPerform\(iterations:/.test(wqSrc),
+      '单线程扫千万级 id = 几十倍时间，主人看到的就是「卡住」');
+check('按 32768 切块（照 WQAccess.m:774）',
+      /let chunk: Int64 = 32768/.test(wqSrc),
+      '不切块就没法分工，也没法报进度');
+check('worker 数照 cores-2 算（省两颗核，手机不那么热）',
+      /cores > 2 \? cores - 2 : 1/.test(wqSrc),
+      'WQAccess.m:780 的原话：全盘扫用 cores-2，增量扫用一半');
+check('共享结果加锁（多 worker 同时写）',
+      /let lock = NSLock\(\)[\s\S]{0,2000}?lock\.lock\(\)/.test(wqSrc),
+      '不加锁就是数据竞争，可能崩、也可能丢结果');
+check('进度是带锁的静态值（不是跨线程写 @State）',
+      /private static var progressValue: Double\?/.test(wqSrc) &&
+      /static var scanProgress: Double\?/.test(wqSrc) &&
+      /progressLock\.lock\(\)/.test(wqSrc),
+      'worker 里写 @State 是跨线程改状态');
+check('界面那边轮询搬进度（不直接从后台写 @State）',
+      /NearWorseQuery\.scanProgress/.test(sandboxPage) &&
+      /Task\.sleep\(nanoseconds: 300_000_000\)/.test(sandboxPage));
 //
 // 主人自签的 p12 里带 5 个 group，**没有** `group.com.near.app.WQ` ——
 // 而那个名字得在描述文件白名单里、且签名时被保留。写死它，
