@@ -78,14 +78,35 @@ check('每条 static let 都拼进了注册表',
       '没拼进去：' + unregistered.join(', ') + '（模型看不见它们）');
 
 // ---------- ③ required 参数真被读了 ----------
-// 每条能力切一段出来：从 `static let X = NearAbility(` 到下一个 `static let` / 块尾
+// 每条能力切一段出来：从 `static let X = NearAbility(` 到下一个 `static let` / 块尾。
+//
+// **最后一块不能切到 `all.length`（整个仓的末尾）。** 以前就是这么写的：
+// 文件是拼起来的（`files.map(src).join('\n')`），最后一个 `static let` 的
+// 「下一段」其实是**后面所有文件** —— 于是别的文件里任何 `a.str("x")`
+// 都会被算进它头上，反过来它自己没读的参数永远查不出来。
+// 更糟的是动态生成的能力（`NearBrowserAbility.all` 在 `.map` 里现造
+// `NearAbility(name:...)`）根本没有 `static let` 块，就被并进了最后一个静态块，
+// 报成「phoneScreenshot 的 idx / text 没读」—— 纯误报。
+//
+// 所以：**只在同一个文件里找下一个 `static let`**，找不到就切到那个文件的尾
 const chunks = [];
-for (let i = 0; i < letNames.length; i++) {
-  const start = all.indexOf('static let ' + letNames[i] + ' = NearAbility(');
-  const nextIdx = i + 1 < letNames.length
-    ? all.indexOf('static let ' + letNames[i + 1] + ' = NearAbility(')
-    : all.length;
-  chunks.push([letNames[i], all.slice(start, nextIdx > start ? nextIdx : all.length)]);
+const fileRanges = [];   // [start, end) 每个文件在 all 里的区间
+{
+  let cursor = 0;
+  for (const f of files) {
+    const len = src[f].length;
+    fileRanges.push({ f, start: cursor, end: cursor + len });
+    cursor += len + 1;    // join('\n') 那一个换行
+  }
+}
+for (const r of fileRanges) {
+  const text = src[r.f];
+  const marks = [...text.matchAll(/static let ([A-Za-z0-9_]+) = NearAbility\(/g)];
+  for (let i = 0; i < marks.length; i++) {
+    const start = marks[i].index;
+    const next = i + 1 < marks.length ? marks[i + 1].index : text.length;
+    chunks.push([marks[i][1], text.slice(start, next)]);
+  }
 }
 const badParams = [];
 for (const [varName, body] of chunks) {

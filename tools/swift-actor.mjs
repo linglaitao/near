@@ -195,6 +195,12 @@ for (const f of files) {
     if (viewRange && i >= viewRange[0] && i <= viewRange[1]) return; // View.body 里
     for (const name of mainFuncs) {
       // 直接调、或 self?. 调；带 await 的合法（async 里跳 actor 是允许的）
+      //
+      // **`func name(` 是定义，不是调用。** `WKNavigationDelegate` 的
+      // `func webView(_:didFinish:)` 跟 `NearBrowser.webView()` 撞了名字 ——
+      // 只看 `webView(` 会把**定义那一行**当成「非隔离函数里直调 @MainActor 方法」，
+      // 报出来的位置还正好是 delegate 方法本身，纯误报。定义要跳过
+      if (new RegExp('(?:^|\\s)func\\s+' + name + '\\s*[(<]').test(line)) continue;
       const re = new RegExp('(?:\\.|\\b)' + name + '\\s*\\(');
       if (!re.test(line)) continue;
       if (/\bawait\b/.test(line)) continue;

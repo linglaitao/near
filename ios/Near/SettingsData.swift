@@ -107,7 +107,7 @@ enum SettingsData {
                 // 这行的值由 `liveValue` 按 `NearICTRLPairing.phase` 覆盖，
                 // 这里只留空串，不再写「App 未实现」冒充
                 SettingRow(label: "操控手机", kind: .sub(go: "phone"), value: ""),
-                SettingRow(label: "内置浏览器", kind: .sub(go: "browser"), value: "App 未实现")
+                SettingRow(label: "内置浏览器", kind: .sub(go: "browser"), value: "")
             ]),
             // 新加的入口：22 个配置域照引擎 schema 自动渲染，一个字段都不写死
             SettingGroup(title: "引擎", rows: [
@@ -346,10 +346,17 @@ enum SettingsData {
         SettingGroup(rows: [SettingRow(label: "还没有记录", kind: .readonly(value: ""), value: "")])
     ])
 
+    /// **内置浏览器这页现在自己一个文件（`BrowserPage`）。**
+    /// 这个常量只在 `SettingsView.content` 分支走不到时兜底。
+    ///
+    /// 以前两行都是「App 未实现」—— `NearBrowser` 现在真做了
+    /// （常驻 WKWebView + 注入脚本编号）
     static let browserPage = SettingPage(title: "内置浏览器", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "总开关", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "打开方式", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "当前页面", kind: .readonly(value: ""), value: ""),
+            SettingRow(label: "只认 https / http", kind: .readonly(value: "是"),
+                       desc: "file:// 能读本地文件、javascript: 能执行任意脚本，都不放行",
+                       value: "是")
         ])
     ])
 

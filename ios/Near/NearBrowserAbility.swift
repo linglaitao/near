@@ -67,21 +67,111 @@ enum NearBrowserAbility {
 
 /// 原生（Swift 侧那个常驻 `WKWebView`）和这张表之间的唯一接口。
 ///
-/// 现在两边都还没接，所以 `catalog` 是 nil、`invoke` 直接回「没接」。
-/// 接的时候只动这一个类：把真 WebView 塞进来，`catalog` 从它那儿取。
+/// **原来是空壳**：`catalog` 恒 nil、`invoke` 恒回「没接」——
+/// 于是 `NearBrowserAbility.all` 是空数组，模型看不见浏览器。
+///
+/// 现在后面是 `NearBrowser.shared`（`NearBrowser.swift`）：真的常驻 WebView
+/// + 注入脚本给元素编号。动作清单也**不是手抄的**，是照 `NearBrowser` 实际支持
+/// 的三件事现报上来 —— 手抄必然跟实现分家，那正是这个文件开头那段讲的。
 final class NearBrowserCatalogBridge {
 
     static let shared = NearBrowserCatalogBridge()
 
     private init() {}
 
-    /// 原生报上来的动作清单。没加载好就是 nil
-    var catalog: NearBrowserCatalog? { nil }
+    /// 原生报上来的动作清单。
+    ///
+    /// **恒有值**（现在浏览器真做了）。以前返回 nil 是「原生没做」的意思，
+    /// 那个语义保留着：哪天 `NearBrowser` 挂了，这里要能退回 nil
+    var catalog: NearBrowserCatalog? {
+        NearBrowserCatalog(actions: [
+            NearBrowserAction(
+                name: "browser_open",
+                summary: "在应用内浏览器里打开一个网址（只支持 http/https）。"
+                    + "打开后先用 browser_read 读元素清单，再按编号操作。"
+                    + "页面是常驻的，同一个会话里打开的不同网址会互相跳转。",
+                params: [NearParam("url", summary: "网址，可以带 HTTP(S):// 也可以不带", required: true)]
+            ),
+            NearBrowserAction(
+                name: "browser_read",
+                summary: "读当前页面：标题、地址，以及所有看得见、可点的元素（每个带编号、"
+                    + "文字、位置）。**编号是一次性的** —— 页面一变就作废，操作前先重读。",
+                params: []
+            ),
+            NearBrowserAction(
+                name: "browser_click",
+                summary: "点一个编号。走完整的指针事件链（pointerdown/mousedown/up/click），"
+                    + "不是 `el.click()` —— 后者对 React/Vue 常常不生效。",
+                params: [NearParam("idx", kind: .integer, summary: "browser_read 给的编号", required: true)]
+            ),
+            NearBrowserAction(
+                name: "browser_type",
+                summary: "往一个输入框 / textarea 里填字。"
+                    + "用的是原生 value setter + input/change 事件，受控组件也能收到。",
+                params: [
+                    NearParam("idx", kind: .integer, summary: "编号", required: true),
+                    NearParam("text", summary: "要填的字", required: true)
+                ]
+            )
+        ])
+    }
 
     /// 让原生去执行一个动作。`done(文本, 是不是出错)`
+    ///
+    /// **回调必须在主线程调**：`NearAbility` 的 `done` 是对外契约，
+    /// 以后谁在里面碰一下 UI，后台线程就是一次崩溃。
+    /// `NearBrowser` 整个是 `@MainActor`，所以这里要显式跳一次
     func invoke(action: String,
                 args: [String: Any],
                 done: @escaping (String, Bool) -> Void) {
-        done("浏览器还没接上（原生那个常驻 WebView 还没做），这个动作执行不了", true)
+        Task { @MainActor in
+            let browser = NearBrowser.shared
+            switch action {
+            case "browser_open":
+                let url = (args["url"] as? String) ?? ""
+                if url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    done("缺少参数 url", true); return
+                }
+                done(await browser.open(url), false)
+
+            case "browser_read":
+                let rows = await browser.index()
+                let head: [String: Any] = [
+                    "title": browser.title,
+                    "url": browser.url,
+                    "count": rows.count,
+                    "items": rows
+                ]
+                done(NearSupport.jsonText(head), false)
+
+            case "browser_click":
+                guard let idx = Self.intValue(args["idx"]) else {
+                    done("缺少参数 idx（整数）", true); return
+                }
+                done(await browser.click(idx: idx), false)
+
+            case "browser_type":
+                guard let idx = Self.intValue(args["idx"]) else {
+                    done("缺少参数 idx（整数）", true); return
+                }
+                guard let text = args["text"] as? String else {
+                    done("缺少参数 text", true); return
+                }
+                done(await browser.type(idx: idx, text: text), false)
+
+            default:
+                // **catalog 里没有的动作不执行。** 这是这个文件开头那条规矩：
+                // 模型写了也不会落地
+                done("没有这个动作：\(action)", true)
+            }
+        }
+    }
+
+    /// 模型给的整数可能是 NSNumber 也可能是字符串（有的客户端会转）
+    private static func intValue(_ any: Any?) -> Int? {
+        if let n = any as? NSNumber { return n.intValue }
+        if let i = any as? Int { return i }
+        if let s = any as? String { return Int(s.trimmingCharacters(in: .whitespaces)) }
+        return nil
     }
 }

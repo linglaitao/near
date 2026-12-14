@@ -1,0 +1,311 @@
+import Foundation
+import WebKit
+import Combine
+
+// MARK: - 内置浏览器（真的那一个）
+//
+// 路线图 3.3。以前 `NearBrowserCatalogBridge` 是个空壳：
+// `catalog` 恒 nil、`invoke` 恒回「还没接上」—— 于是模型看不见浏览器。
+//
+// 现在的做法：**一个常驻 WKWebView，加一段注入脚本**。
+//
+//   · 打开页面后往 DOM 里给每个可交互元素打上 `data-near-idx`（编号），
+//     同时回报「编号 → 是什么」的清单，模型看着清单决定点哪个号
+//   · 派事件走 `dispatchEvent`，不是 `el.click()` —— 后者对很多框架不生效
+//     （React/Vue 靠事件冒泡，`click()` 有时绕过它们的合成事件）
+//   · 动作做完**等等再重读**：框架改 DOM 是异步的，立刻读会读到旧结构
+//
+// **为什么要常驻**：每次工具调用重新开一个 WebView 就会丢登录态、
+// 丢滚动位置、丢 SPA 的路由。一个进程级实例，模型看到的是同一个页面。
+//
+// **不在主线程做 DOM 操作**：`evaluateJavaScript` 的回调本来就在主线程，
+// 但轮询「DOM 稳了没有」要 `Task.sleep`，别用 `Thread.sleep` 卡主线程。
+
+/// **整个类不标 `@MainActor`。**
+///
+/// 试过标了：`WKNavigationDelegate` 是非隔离协议，`@MainActor` 类去实现它，
+/// 在严格并发下是**编译错**（`main actor-isolated instance method cannot be
+/// used to satisfy nonisolated protocol requirement`）。给那两个方法标
+/// `nonisolated` 也行，但那样 `@Published` 每次都要显式跳主线程，更啰嗦。
+///
+/// `NearLocationProbe` 是同一个理由 —— 它也是 NSObject 子类 + 系统 delegate，
+/// 整个类没有 `@MainActor`，可变状态用锁管。
+///
+/// 这里的约定：**`@Published` 只在主线程写**（下面每一处都 `onMain`）。
+/// `WKWebView` 的调用也都在主线程（`NearAbility` 那边是 `Task { @MainActor in }` 进来的）。
+final class NearBrowser: NSObject, ObservableObject {
+
+    static let shared = NearBrowser()
+
+    /// 页面标题 / 地址（界面上显示用）
+    @Published private(set) var title: String = ""
+    @Published private(set) var url: String = ""
+
+    private var web: WKWebView?
+    private let lock = NSLock()
+
+    private override init() {
+        super.init()
+    }
+
+    /// 主线程就跳过去，否则 async 过去
+    private func onMain(_ body: @escaping () -> Void) {
+        if Thread.isMainThread { body() } else { DispatchQueue.main.async(execute: body) }
+    }
+
+    // MARK: 取 WebView（惰性建一次，之后复用）
+
+    /// **只能在主线程调。**
+    ///
+    /// `WKWebView` 本身主线程亲和，而且这里会写 `self.web` ——
+    /// 更关键的是下面 `frame` 那个赋值：离屏 WebView 不给大小的话
+    /// `innerWidth` 是 0，注入脚本里那道 `r.width <= 0` 会把**所有元素**
+    /// 都跳过，模型看到空清单还以为页面没有可点的地方
+    @MainActor
+    func webView() -> WKWebView {
+        if let web { return web }
+        let cfg = WKWebViewConfiguration()
+        // 允许 JS（默认允许，这里写出来是因为**下一行依赖它**）
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        // **注入脚本在文档一加载就跑**，不等到 `.finished` ——
+        // SPA 是加载完再渲染的，等到 finished 时 DOM 还是空的
+        let js = """
+        (function () {
+          if (window.__nearInjected) { return; }
+          window.__nearInjected = true;
+
+          var SEL = 'a,button,input,textarea,select,[role="button"],[onclick],' +
+                    '[contenteditable="true"]';
+
+          window.__nearIndex = function () {
+            var out = [];
+            var nodes = document.querySelectorAll(SEL);
+            for (var i = 0; i < nodes.length; i++) {
+              var el = nodes[i];
+              var r = el.getBoundingClientRect();
+              // 看不见的元素不编号：宽高为 0 的点不到，
+              // 编进去只会让模型对着一个点不中的号瞎点
+              if (r.width <= 0 || r.height <= 0) { continue; }
+              if (r.bottom < 0 || r.top > innerHeight) { continue; }
+              el.setAttribute('data-near-idx', String(out.length));
+              out.push({
+                idx: out.length,
+                tag: el.tagName.toLowerCase(),
+                type: el.getAttribute('type') || '',
+                text: (el.innerText || el.value || el.getAttribute('aria-label') || '')
+                        .trim().slice(0, 60),
+                href: el.getAttribute('href') || '',
+                x: Math.round(r.left + r.width / 2),
+                y: Math.round(r.top + r.height / 2)
+              });
+            }
+            return out;
+          };
+
+          window.__nearClick = function (idx) {
+            var el = document.querySelector('[data-near-idx="' + idx + '"]');
+            if (!el) { return { ok: false, why: 'no element with that index' }; }
+            var r = el.getBoundingClientRect();
+            var x = r.left + r.width / 2, y = r.top + r.height / 2;
+            var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y };
+            try {
+              // **走完整事件链。** 只调 `el.click()` 对 React/Vue 常常不生效
+              el.dispatchEvent(new PointerEvent('pointerdown', opts));
+              el.dispatchEvent(new MouseEvent('mousedown', opts));
+              el.dispatchEvent(new PointerEvent('pointerup', opts));
+              el.dispatchEvent(new MouseEvent('mouseup', opts));
+              el.dispatchEvent(new MouseEvent('click', opts));
+            } catch (e) {
+              try { el.click(); } catch (e2) {
+                return { ok: false, why: String(e2) };
+              }
+            }
+            return { ok: true };
+          };
+
+          window.__nearType = function (idx, text) {
+            var el = document.querySelector('[data-near-idx="' + idx + '"]');
+            if (!el) { return { ok: false, why: 'no element with that index' }; }
+            try { el.focus(); } catch (e) {}
+            // **赋值走原生 setter。** 直接 `el.value = x` 不会触发 React 的
+            // 受控组件更新（它监听的是 value 的 setter），
+            // 得用 prototype 上那个 setter，再补一个 input 事件
+            var proto = el instanceof HTMLTextAreaElement
+              ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && desc.set) { desc.set.call(el, text); }
+            else { el.value = text; }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true };
+          };
+        })();
+        """
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+        let w = WKWebView(frame: .zero, configuration: cfg)
+        w.navigationDelegate = self
+        //
+        // **给非主窗口一个兜底大小。**
+        // 离屏 WebView 的 `innerWidth` 是 0 的话，注入脚本里那道
+        // `r.width <= 0` 会把**所有元素**都跳过 —— 模型看到空清单，
+        // 还以为页面没有可点的地方。所以显式给一个视口
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        web = w
+        return w
+    }
+
+    // MARK: 打开
+
+    /// 打开一个地址。回一句话（人话，给模型看）。**会等页面加载完**
+    @MainActor
+    func open(_ raw: String) async -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "地址是空的" }
+        // 只认 http/https —— `file://` 能读本地文件，`javascript:` 能执任意脚本，
+        // 这两个都不是「让模型看看这个网页」该走的路
+        var s = text
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://" + s
+        }
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return "只支持 http / https，这个地址没打开：\(text)"
+        }
+        let w = webView()
+        let nav = w.load(URLRequest(url: u))
+        _ = nav
+        // 等加载完（或超时）。**不用轮询 isFinished** ——
+        // `load()` 之后 `isLoading` 要下一帧才变 true，立刻判会误以为已完成
+        let ok = await waitUntilLoaded(w, timeout: 20)
+        if !ok {
+            return "打开 \(u.absoluteString) 超时了（20 秒）。页面可能很重，或者网不通"
+        }
+        // **`load()` 之后 `title` / `url` 不一定马上有值** ——
+        // `web.url` 是同步的，`title` 要等 `didFinish`。这里两个都读一遍，
+        // 读不到就退回请求的地址
+        let t = w.title ?? ""
+        let now = w.url?.absoluteString ?? u.absoluteString
+        onMain { self.title = t; self.url = now }
+        return "打开了 \(t.isEmpty ? now : t)\n\(now)"
+    }
+
+    @MainActor
+    private func waitUntilLoaded(_ w: WKWebView, timeout: Int) async -> Bool {
+        for _ in 0..<(timeout * 4) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if !w.isLoading { return true }
+        }
+        return !w.isLoading
+    }
+
+    // MARK: 读清单
+
+    /// 给页面元素编号，把清单交回去。
+    ///
+    /// **清单是一次性的**：DOM 一变编号就废了，所以每轮都要重编。
+    /// 这也是为什么 `invoke` 里要复查 —— 模型拿着旧编号点，会点错元素
+    @MainActor
+    func index() async -> [[String: Any]] {
+        let w = webView()
+        let value: Any? = await withCheckedContinuation { cont in
+            w.evaluateJavaScript("window.__nearIndex ? window.__nearIndex() : null") { v, _ in
+                cont.resume(returning: v)
+            }
+        }
+        return value as? [[String: Any]] ?? []
+    }
+
+    // MARK: 动作
+
+    /// 点一个号。**点完不立刻读** —— 框架改 DOM 是异步的
+    @MainActor
+    func click(idx: Int) async -> String {
+        let w = webView()
+        let value: Any? = await withCheckedContinuation { cont in
+            w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx)) : null") { v, _ in
+                cont.resume(returning: v)
+            }
+        }
+        guard let d = value as? [String: Any] else {
+            return "执行脚本失败（注入脚本没跑？先 open 一个页面）"
+        }
+        if (d["ok"] as? Bool) != true {
+            return "点了 \(idx) 号但没找到元素 —— 页面可能变了，重新读一次清单"
+        }
+        // 等一拍再回报：点击多半会触发路由跳转 / 请求
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        let t = w.title ?? ""
+        let now = w.url?.absoluteString ?? ""
+        onMain {
+            if !t.isEmpty { self.title = t }
+            if !now.isEmpty { self.url = now }
+        }
+        let label = t.isEmpty ? now : t
+        return "点了 \(idx) 号。现在在：\(label)"
+    }
+
+    /// 往一个输入框里填字
+    @MainActor
+    func type(idx: Int, text: String) async -> String {
+        let w = webView()
+        // 走 JSON 编码塞进去，别自己拼引号 —— 文本里有引号就会把脚本拼坏
+        guard let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let arr = String(data: data, encoding: .utf8) else {
+            return "文本编码失败"
+        }
+        // arr 形如 ["a\"b"]，去掉外面那层方括号就是 JSON 字符串字面量
+        let literal = String(arr.dropFirst().dropLast())
+        let value: Any? = await withCheckedContinuation { cont in
+            w.evaluateJavaScript("window.__nearType ? window.__nearType(\(idx), \(literal)) : null") { v, _ in
+                cont.resume(returning: v)
+            }
+        }
+        guard let d = value as? [String: Any] else {
+            return "执行脚本失败（注入脚本没跑？先 open 一个页面）"
+        }
+        if (d["ok"] as? Bool) != true {
+            return "填 \(idx) 号失败：\(d["why"] as? String ?? "找不到元素")"
+        }
+        return "往 \(idx) 号填了 \(text.count) 个字"
+    }
+}
+
+// MARK: - 导航回调
+
+// **这个扩展里不写 `nonisolated`，因为整个类本来就不是 `@MainActor`。**
+//
+// 一开始我把类标成 `@MainActor`，那就必须给这两个 delegate 方法标
+// `nonisolated` —— 否则严格并发下是编译错：
+//   `main actor-isolated instance method ... cannot be used to satisfy
+//    nonisolated protocol requirement`
+// 现在类不标了（照 `NearLocationProbe` 那条路子：NSObject + 系统 delegate
+// 不用 actor 隔离），这两个方法就是普通方法，反而干净。
+//
+// **`@Published` 的写入仍然只在主线程**：`WKWebView` 的 delegate 回调本来
+// 就投递到主线程，这里再显式 `onMain` 一遍是防万一（成本几十微秒）
+extension NearBrowser: WKNavigationDelegate {
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let t = webView.title ?? ""
+        let now = webView.url?.absoluteString ?? ""
+        onMain { self.title = t; self.url = now }
+    }
+
+    /// **只许 http/https 的导航。** 页面上一个 `tel:` / `mailto:` /
+    /// 自定义 scheme 的链接会把 App 带走 —— 模型不该有那种能力。
+    ///
+    /// `decisionHandler` 是同步契约，不能扔进 `Task` 里再调 ——
+    /// 那样 WebKit 会认为「你没响应」直接取消导航
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" || scheme == "about" {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+        }
+    }
+}

@@ -218,6 +218,14 @@ struct SettingsView: View {
                     PhoneControlPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "browser" {
+                // **内置浏览器。** 以前这页两行「App 未实现」，
+                // 现在 `NearBrowser` 真做了（常驻 WebView + 元素编号），
+                // 这页把「她看到的元素清单」摆出来，跟模型看到的是同一份
+                ScrollView(.vertical, showsIndicators: false) {
+                    BrowserPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else if current == "sandbox" {
                 // **读写别的 App 容器。** 这页必须自己管状态：
                 // 开关是本地 UserDefaults（是个「允许」而不是引擎值），
@@ -611,6 +619,11 @@ struct SettingsView: View {
             case .failed: return "配对失败"
             case .unreachable: return "服务没起"
             }
+        // **内置浏览器也照实说**：开着哪个页面就写哪个
+        case "内置浏览器":
+            let b = NearBrowser.shared
+            if b.url.isEmpty { return "还没打开" }
+            return b.title.isEmpty ? b.url : b.title
         // **用量那几行。** 全部来自 `EnginePermission.shared.usage`
         // （`session/projections` 一次回的三个投影），本地一个字都不算
         case "输入": return NearTokenUsage.num(EnginePermission.shared.usage.uncachedInputTokens)
