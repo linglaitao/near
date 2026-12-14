@@ -187,7 +187,9 @@ final class NearBrowser: NSObject, ObservableObject {
         // 读不到就退回请求的地址
         let t = w.title ?? ""
         let now = w.url?.absoluteString ?? u.absoluteString
-        onMain { self.title = t; self.url = now }
+        // `open` 本身是 `@MainActor`，直接写就行
+        title = t
+        url = now
         return "打开了 \(t.isEmpty ? now : t)\n\(now)"
     }
 
@@ -228,12 +230,11 @@ final class NearBrowser: NSObject, ObservableObject {
             await store.removeData(ofTypes: types, for: records)
         }
         // 当前页面也一起清 —— 不清的话屏幕上还是那个页面，
-            // 看着像没清（虽然 cookie 已经删了）
-        onMain {
-            self.web?.loadHTMLString("<html><body></body></html>", baseURL: nil)
-            self.title = ""
-            self.url = ""
-        }
+        // 看着像没清（虽然 cookie 已经删了）。
+        // **这个函数本身标了 `@MainActor`**，直接赋值就行，不用绕 `onMain`
+        web?.loadHTMLString("<html><body></body></html>", baseURL: nil)
+        title = ""
+        url = ""
         return "清了 \(before) 个站点的缓存和登录态（cookie / localStorage / IndexedDB）"
     }
 
