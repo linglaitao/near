@@ -43,7 +43,12 @@ if (build.status === 'finished') {
   const ipa = (build.artefacts || []).find((a) => a.name.endsWith('.ipa'));
   if (!ipa) { console.log('构建完成但没有 ipa'); process.exit(1); }
   console.log(`OK  ${ipa.name}  ${(ipa.size / 1048576).toFixed(2)} MB`);
-  const out = 'near-repo/' + ipa.name;
+  // **路径必须是绝对的。** 原来是相对 `near-repo/…`，而这个脚本自己就在
+  // `near-repo/tools/` 里跑 —— 加上 `-o` 传相对路径，curl 会解析成
+  // `near-repo/near-repo/…`（父目录不存在）→ `curl: (23) client returned
+  // ERROR on write`。这个错我每次都靠手动重下绕，今天索性改掉
+  const out = new URL('../' + ipa.name, import.meta.url).pathname
+    .replace(/^\/([A-Za-z]:)/, '$1');
   execFileSync('curl.exe', ['-sSL', '-x', 'http://127.0.0.1:7897', '--retry', '5',
     '--retry-all-errors', '-m', '1200', '-H', 'x-auth-token: ' + token,
     '-o', out, ipa.url], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
