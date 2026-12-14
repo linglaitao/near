@@ -591,18 +591,173 @@ enum NearWorseQuery {
             return (.ok(m.list), trail)
         }
         trail.append("containermanager 只给了 \(mcmApps) 个 App 容器（> 1 才采信），降级")
-        trail.append("降级目标：LaunchServices 路线（iOS 27 上系统域可达性变了，没做）")
-        // ② LaunchServices 那一路还没做 —— 如实说，不假装扫过。
-        //    WQ 的 lsapi 路线见 `WQAccess.m:967-1010`，需要 objc_msgSend + LSApplicationWorkspace；
-        //    再往下的 csstore / inode 全盘扫代价更大（分钟到小时级）。
-        //    这三路都排在这个文件之后再做，先把「扫 1..14 + 分组 + norm」这三件事对上台
-        if !m.list.isEmpty {
-            trail.append("返回 containermanager 拿到的 \(m.list.count) 个（不完整，仅作参考）")
-            return (.ok(m.list), trail)
+
+        // ② LaunchServices 路线
+        let l = lsapiList()
+        trail.append(l.note)
+        let lsApps = l.list.filter { $0.parent == rootApplication }.count
+        // **判据同 `WQAccess.m:1304`**：`!systemAreasReachable && lsApps > 1` 才采信。
+        // iOS 27 上系统域可达性变了，lsapi 给的"清单"不再等于"能用的清单"，
+        // 但那一条只影响「要不要继续降级」，**数据本身仍然是我们手上最多的**
+        if lsApps > 1 {
+            if systemAreasReachable {
+                trail.append("LaunchServices 给了 \(lsApps) 个 App 容器 —— "
+                    + "但 iOS 27 上系统域可达性变了，这份清单只能当参考"
+                    + "（WQAccess.m:1304 的短路条件不成立）")
+            } else {
+                trail.append("采用 LaunchServices（App 容器 \(lsApps) 个）")
+            }
+            return (.ok(l.list), trail)
         }
-        let why = m.note + (symbols == nil
-            ? "；私有符号一层就没过（这个系统版本对不上）" : "")
+        trail.append("LaunchServices 也没给到（App 容器 \(lsApps) 个）")
+
+        // ③ csstore / ④ inode 全盘扫都还没做 —— 如实说，不假装扫过。
+        //    csstore 要按系统版本解析二进制偏移（WQ 那边见 `WQLaunchServices.m:164-180`，
+        //    26 / 26.5 / 27.0 / 27.2 各一套）；inode 全盘扫是分钟到小时级。
+        //    这两路代价跟收益差得太远，排在后面
+        let best = [m.list, l.list].max { $0.count < $1.count } ?? []
+        if !best.isEmpty {
+            trail.append("返回手上最多的那份（\(best.count) 个），不完整")
+            return (.ok(best), trail)
+        }
+        let why = "containermanager → \(m.note)；LaunchServices → \(l.note)"
         return (.no(why), trail)
+    }
+
+    // MARK: - LaunchServices 路线
+    //
+    // 照 `WQAccess.m:967-1010`。**Swift 里三个硬约束：**
+    //
+    //   ① `objc_msgSend` 没有可引用的符号，必须 `dlsym` + `unsafeBitCast`。
+    //      **每套签名一套函数指针** —— ARM64 上它是裸跳转 ABI，
+    //      强转成错误签名等于栈错位，随机崩。这四个 selector 全无参，一套够
+    //   ② 类不存在时 `NSClassFromString` 返回 nil。iOS 上这个类由
+    //      MobileCoreServices 提供，系统进程通常已映进来；稳妥做法是先按名字找，
+    //      nil 了再 dlopen 候选路径。**顺序不能反**
+    //   ③ **Swift catch 不到 NSException**（源码 `:996-999` 的 `@catch` 没有等价物）。
+    //      LS 一旦抛异常，Swift 侧直接进程崩，不是返回 nil。
+    //      所以每个 selector 都先 `responds(to:)` 判一遍，能预判的全预判掉
+    //
+    // **为什么这一路在 iOS 27 上反而更要紧**：MCM 在 26+ 对第三方 App 往往只回
+    // 它自己那一个容器（或干脆一个都不回 —— 主人这台 27.2.1 就是 `class none`），
+    // 而 LaunchServices 走的是另一套查询路径，不受 MCM 那道限制
+
+    /// `id (*)(id, SEL)`，四个 selector 都无参
+    private typealias SendNoArg = @convention(c) (AnyObject, Selector) -> UnsafeMutableRawPointer?
+
+    private static let sendNoArg: SendNoArg? = {
+        guard let h = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(h) }
+        guard let p = dlsym(h, "objc_msgSend") else { return nil }
+        return unsafeBitCast(p, to: SendNoArg.self)
+    }()
+
+    private static func obj(_ p: UnsafeMutableRawPointer?) -> AnyObject? {
+        guard let p else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(UnsafeRawPointer(p)).takeUnretainedValue()
+    }
+
+    private static func workspaceClass() -> AnyClass? {
+        if let c = NSClassFromString("LSApplicationWorkspace") { return c }
+        for path in ["/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices",
+                     "/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices"] {
+            // **故意不 dlclose**：类被卸载会留下悬空 Class
+            if let h = dlopen(path, RTLD_LAZY | RTLD_LOCAL) {
+                _ = h
+                if let c = NSClassFromString("LSApplicationWorkspace") { return c }
+            }
+        }
+        return nil
+    }
+
+    /// LaunchServices 一路：查每个 App / 扩展的 `dataContainerURL`
+    private static func lsapiList() -> (list: [Container], note: String) {
+        guard let cls = workspaceClass() else {
+            return ([], "lsapi: LSApplicationWorkspace 类不存在（候选路径都没命中）")
+        }
+        guard let send = sendNoArg else {
+            return ([], "lsapi: objc_msgSend 取不到（dlopen(nil) + dlsym 失败）")
+        }
+        let selDefault = NSSelectorFromString("defaultWorkspace")
+        let selApps = NSSelectorFromString("allInstalledApplications")
+        let selURL = NSSelectorFromString("dataContainerURL")
+        let selBID = NSSelectorFromString("bundleIdentifier")
+        let selPlugins = NSSelectorFromString("plugInKitPlugins")
+
+        // **每一跳都先判 responds 再调。** Swift 接不住 NSException，
+        // 一次没有保护的调用就是一次崩溃
+        guard (cls as? NSObject.Type)?.responds(to: selDefault) == true else {
+            return ([], "lsapi: LSApplicationWorkspace 不响应 defaultWorkspace")
+        }
+        guard let workspace = obj(send(cls as AnyObject, selDefault)) else {
+            return ([], "lsapi: defaultWorkspace 返回 nil")
+        }
+        guard let ws = workspace as? NSObject, ws.responds(to: selApps) else {
+            return ([], "lsapi: workspace 不响应 allInstalledApplications")
+        }
+        guard let raw = obj(send(workspace, selApps)), let apps = raw as? [AnyObject] else {
+            return ([], "lsapi: allInstalledApplications 没给数组（nil 或类型不符）")
+        }
+        if apps.isEmpty {
+            return ([], "lsapi: allInstalledApplications 回了个空数组")
+        }
+
+        var picked: [String: UInt64] = [:]      // norm path -> 假 class（lsapi 不分 class）
+        var proxies = 0, plugins = 0
+        var noURL = 0, noBID = 0, notArray = 0, outside = 0
+
+        func add(_ proxy: AnyObject) {
+            guard let o = proxy as? NSObject else { noURL += 1; return }
+            guard o.responds(to: selURL), o.responds(to: selBID) else { noURL += 1; return }
+            guard let urlObj = obj(send(proxy, selURL)) else { noURL += 1; return }
+            guard let bidObj = obj(send(proxy, selBID)) else { noBID += 1; return }
+            var raw = ""
+            if let u = urlObj as? URL { raw = u.path }
+            else if let u = urlObj as? NSURL { raw = (u.path ?? "") }
+            guard !raw.isEmpty else { noURL += 1; return }
+            guard let bid = bidObj as? String, !bid.isEmpty else { noBID += 1; return }
+            let p = norm(raw)
+            let parent = (p as NSString).deletingLastPathComponent
+            guard roots.contains(parent) else { outside += 1; return }
+            if picked[p] == nil { picked[p] = 0 }
+        }
+
+        for app in apps {
+            proxies += 1
+            add(app)
+            // **`plugInKitPlugins` 源码只认 `NSArray`**（`WQAccess.m:994` 两处
+            // `isKindOfClass:NSArray.class`）。有的系统版本它回 `NSSet`，
+            // 那种版本上 WQ 的扩展容器数是 0 且不报错 —— 我们两种都收，
+            // 差别写进 note 里，不假装跟它一致
+            guard let o = app as? NSObject, o.responds(to: selPlugins) else { continue }
+            guard let coll = obj(send(app, selPlugins)) else { continue }
+            var list: [AnyObject] = []
+            if let a = coll as? [AnyObject] { list = a }
+            else if let s = coll as? Set<AnyObject> {
+                list = Array(s)
+                notArray += 1
+            } else {
+                continue
+            }
+            for p in list { plugins += 1; add(p) }
+        }
+
+        var out: [Container] = picked.keys.map { Container(path: $0, cls: 0) }
+        out.sort { $0.path < $1.path }
+        let appN = out.filter { $0.parent == rootApplication }.count
+        let plugN = out.filter { $0.parent == rootPluginKit }.count
+        var note = "LaunchServices: \(proxies) 个代理 / \(plugins) 个扩展 → "
+            + "\(appN) App / \(plugN) 扩展容器"
+        if noURL > 0 { note += "；\(noURL) 个没拿到 dataContainerURL" }
+        if noBID > 0 { note += "；\(noBID) 个没拿到 bundleIdentifier" }
+        if notArray > 0 { note += "；plugInKitPlugins 回了 NSSet（\(notArray) 次，WQ 那边会算 0）" }
+        if outside > 0 { note += "；非三根的 \(outside) 个未计入" }
+        return (out, note)
+    }
+
+    /// 系统域在 iOS 27 上可达性变了（`WQAccess.m:242-248` / `244-247`）
+    private static var systemAreasReachable: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
     }
 
     /// containermanager 一路：class 扫 1...14，按三根过滤，路径 norm

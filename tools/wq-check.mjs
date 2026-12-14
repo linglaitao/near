@@ -91,9 +91,32 @@ check('实测路径默认空着（不预填会假绿的目录）',
       '预填 /var/mobile/Containers/Data/Application 会让每次实测都报「通了」');
 check('设置页说了「要填别的 App 的容器」',
       /别的 App 的容器路径/.test(permPage));
-check('dylib 句柄只取一次、不 dlclose（dlclose 会让函数指针失效）',
+// **判据只盯「containermanager 那个句柄」。**
+//
+// 原来这里是 `!/dlclose(h)/.test(wq)` —— 全文件禁 dlclose。可后来加了
+// LaunchServices 那一路，它 `dlopen(nil)` 拿 `objc_msgSend` 之后**应当**关掉
+// 那个自制句柄（那只是一次符号查找）。一刀切会把正确的写法判红，
+// 而「禁 dlclose」真正要防的只有一件事：**装函数指针的那个句柄被关掉**，
+// 之后指针全失效
+check('containermanager 句柄只取一次、不 dlclose（关掉会让函数指针失效）',
       /static let handle: UnsafeMutableRawPointer\? = dlopen\(managerPath/.test(wq) &&
-      !/dlclose\(h\)/.test(wq));
+      (() => {
+        // 找 `static let handle:` 那一段（到下一个 `static` 声明为止），
+        // dlclose 只在这段里算违规
+        const i = wq.indexOf('static let handle: UnsafeMutableRawPointer? = dlopen(managerPath');
+        if (i < 0) return false;
+        const seg = wq.slice(i, wq.indexOf('static let symbols', i));
+        return seg.length > 0 && !/dlclose\(handle\)/.test(seg);
+      })(),
+      '关掉装函数指针的句柄之后，之前取到的 container_query_* 全失效');
+check('LaunchServices 那一路的 objc_msgSend 句柄用完要关（那只是查符号）',
+      (() => {
+        const i = wq.indexOf('private static let sendNoArg');
+        if (i < 0) return false;
+        const seg = wq.slice(i, wq.indexOf('private static func obj(', i));
+        return /dlclose\(h\)/.test(seg);
+      })(),
+      '不关就是每次查一遍符号表都漏一个映射');
 check('consume/release 从全局符号表取（它们不在 containermanager 里）',
       /global\("sandbox_extension_consume"/.test(wq) &&
       /global\("sandbox_extension_release"/.test(wq),
@@ -342,6 +365,55 @@ check('扫不到时把每一路的原因交出来（不是一个「不生效」�
       /listContainersReport/.test(wqSrc) && /trail\.append\(/.test(wqSrc) &&
       /trail/.test(sandboxPage),
       '只说「不生效」等于什么都没说，主人只能再贴一次截图、我这边再猜一轮');
+
+// ---------- ⑩ MCM 空的时候必须降级到 LaunchServices ----------
+//
+// 主人 27.2.1 实测：`containermanager: 0 App / 0 FE / 0 daemon (class none)` ——
+// class 1..14 一个都没回。`WQAccess.m:1296-1298` 的判据就是「只回自己那一个
+// 也算没放开，必须降级」，而它在 26+ 上经常一个都不回。没有第二路就是死路
+console.log('\n— MCM 空时降级 LaunchServices —');
+check('有 LaunchServices 这一路（MCM 不给时的第二路）',
+      /private static func lsapiList\(\)/.test(wqSrc),
+      'MCM 在 iOS 26+ 常回 class none，没有第二路就是死路');
+check('用它查 allInstalledApplications / dataContainerURL',
+      wqSrc.includes('NSSelectorFromString("allInstalledApplications")') &&
+      wqSrc.includes('NSSelectorFromString("dataContainerURL")'));
+check('objc_msgSend 走 dlsym + unsafeBitCast（Swift 里没有可引用的符号）',
+      /dlsym\(h, "objc_msgSend"\)/.test(wqSrc) &&
+      /unsafeBitCast\(p, to: SendNoArg\.self\)/.test(wqSrc));
+check('每个 selector 调用前都判 responds（Swift 接不住 NSException）',
+      /responds\(to: selApps\)/.test(wqSrc) &&
+      /responds\(to: selURL\), o\.responds\(to: selBID\)/.test(wqSrc) &&
+      /responds\(to: selPlugins\)/.test(wqSrc),
+      '一次没有保护的调用就是一次进程崩');
+check('MCM 空时真的会走 lsapi（不是只写了函数没接上）',
+      /let m = mcmList\(\)[\s\S]{0,900}?let l = lsapiList\(\)/.test(wqSrc),
+      '写了降级函数却没有调用点 = 等于没写');
+check('iOS 27 上 lsapi 的清单只当参考（系统域可达性变了）',
+      /systemAreasReachable[\s\S]{0,300}?只能当参考/.test(wqSrc),
+      'WQAccess.m:1304 在 27 上主动关掉 lsapi 短路：那里的清单不再等于能用的清单');
+// **「显示前提」要判到「真的画进 body 里」。**
+//
+// 只查 `prereqCard` 和 `measure()` 各自在不在不够 —— 它们分别在定义处和
+// 函数体里各出现一次，把 body 里那一行删掉照样两条都命中。
+// 所以判据是：**`body` 里真的引用了它**，而 `measure()` 在 `prereqCard` 里面
+check('沙盒页把前提画进 body（不是只定义了函数）',
+      (() => {
+        // `var body` 那一段里必须真的引用 prereqCard
+        const i = sandboxPage.indexOf('var body: some View');
+        if (i < 0) return false;
+        const seg = sandboxPage.slice(i, i + 600);
+        return /\bprereqCard\b/.test(seg);
+      })(),
+      '定义了却没画 = 主人还是只看得到「0 个容器」');
+check('前提卡里真的量了（调 NearSandboxProbe.measure）',
+      (() => {
+        const i = sandboxPage.indexOf('private var prereqCard');
+        if (i < 0) return false;
+        const seg = sandboxPage.slice(i, i + 400);
+        return /NearSandboxProbe\.measure\(\)/.test(seg);
+      })(),
+      '卡片画了但没量，等于一张空卡');
 
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

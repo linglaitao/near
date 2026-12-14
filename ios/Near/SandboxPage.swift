@@ -54,6 +54,7 @@ struct SandboxPage: View {
             Color.clear.frame(height: 8)
 
             riskCard
+            prereqCard
             toggleCard
             if enabled {
                 scanCard
@@ -134,6 +135,93 @@ struct SandboxPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: 前提（**扫描之前先看这个**）
+
+    /// 这套办法的六条硬门，按依赖顺序摆，第一条红的才是要修的东西。
+    ///
+    /// **为什么要有这一块。** 主人扫完只看到「0 App / 0 FE / 0 daemon (class none)」，
+    /// 而那句话说明不了任何事：可能是签名里没 group、可能是 dylib 拉不起来、
+    /// 也可能是系统封了。前提不摆出来，他就得一次一次截给我、我一次一次猜。
+    ///
+    /// 这一块的数据来自 `NearSandboxProbe`（只 dlsym 查符号，**不调任何私有 API**），
+    /// 跟「系统权限」页那份是同一套口径
+    private var prereqCard: some View {
+        let r = NearSandboxProbe.measure()
+        let rows: [(ok: Bool, title: String, detail: String)] = [
+            // **系统版本排第一。** 它是前提，比签名更前置：
+            // 封掉的版本上后面几项全绿也没用
+            (ok: !r.osPatched,
+             title: "系统版本",
+             detail: r.osPatched
+                ? "\(r.osLabel) —— 已被苹果封堵，后面全绿也没用"
+                : "\(r.osLabel) —— 这个版本还能用"),
+            // **硬门是「签名里有没有 group」，不是「容器能不能打开」**
+            (ok: r.hasOurGroup,
+             title: "签名里的 App Group",
+             detail: r.hasOurGroup
+                ? "有 \(NearSandboxProbe.groupID)"
+                : (r.signedGroups.isEmpty
+                    ? "一个都没有 —— 重签把 entitlements 剥掉了"
+                    : "\(r.signedGroups.count) 个，但没有 \(NearSandboxProbe.groupID)")),
+            (ok: r.dylibLoaded,
+             title: "containermanager",
+             detail: r.dylibLoaded ? "能 dlopen" : "dlopen 失败（这版对不上）"),
+            (ok: r.missingSymbols.isEmpty,
+             title: "私有符号",
+             detail: r.missingSymbols.isEmpty
+                ? "八个都在"
+                : "缺 \(r.missingSymbols.count) 个：\(r.missingSymbols.joined(separator: "、"))"),
+            (ok: r.canConsume,
+             title: "sandbox_extension_consume",
+             detail: r.canConsume ? "在" : "找不到")
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("前提")
+                .font(.system(.caption))
+                .tracking(0.6)
+                .foregroundStyle(Palette.dim)
+                .padding(.horizontal, 6)
+
+            VStack(spacing: 0) {
+                ForEach(Array(rows.indices), id: \.self) { i in
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: rows[i].ok
+                              ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.system(.caption2))
+                            .foregroundStyle(rows[i].ok ? Palette.okText : Palette.failDeep)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rows[i].title)
+                                .font(.system(.caption, weight: .medium))
+                                .foregroundStyle(Palette.ink)
+                            Text(rows[i].detail)
+                                .font(.system(.caption2))
+                                .foregroundStyle(Palette.dimFaint)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    if i < rows.count - 1 {
+                        Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 14)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.regularMaterial))
+
+            // **只报第一条断掉的。** 五条红叉并列，人不知道先修哪个
+            Text(r.looksViable
+                 ? "前提都在。下面扫不到东西就说明是 iOS 版本层的问题，不是签名。"
+                 : "走不通，第一条断在：\(r.blocker)")
+                .font(.system(.caption2))
+                .foregroundStyle(r.looksViable ? Palette.okText : Palette.failDeep)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
         }
     }
 
