@@ -2359,7 +2359,15 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 0) {
             attachmentStrip
-            statusDock
+            // **「状态条」那个开关真生效。**
+            //
+            // 它以前是个没人读的 toggle（`SettingsData` 里摆了 `key: "statusBar"`，
+            // 全仓没有一处读 `near.statusBar`）—— 主人关掉它什么也不变。
+            // 现在挂在渲染这一行上：关掉就不画「等你回一句 / 引擎在重试」那条。
+            //
+            // 走 UserDefaults 而不是 `store.toggles`：这个 View 里读 `@Published`
+            // 字典要跟 `AppStore` 在同一个隔离域，读 UserDefaults 更省事
+            if Self.statusBarOn { statusDock }
             connectionHint
             inputBar
                 .padding(.horizontal, 17)
@@ -2934,6 +2942,16 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    /// 「状态条」开关（`设置 → 外观 → 状态条`）。
+    ///
+    /// 默认开。走 UserDefaults：`AppStore.binding(toggle:)` 把 `statusBar`
+    /// 同步写进 `near.statusBar`，这里读。
+    static var statusBarOn: Bool {
+        let d = UserDefaults.standard
+        if d.object(forKey: "near.statusBar") == nil { return true }
+        return d.bool(forKey: "near.statusBar")
     }
 
     /// 输入框上面那一排小卡片，显示挂上来的附件

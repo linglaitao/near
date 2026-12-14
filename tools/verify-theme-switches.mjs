@@ -31,8 +31,15 @@ const rules = {
   // 只看其中一条的话，删掉一条另一条还立着，就永远绿
   storeSyncs: (s) => s.includes('key == "animOn" || key == "glassOn"')
     && s.includes('UserDefaults.standard.set(v, forKey: "near." + key)'),
-  // 明暗不撒谎
+  // 明暗不撒谎：得说清「只有浅色」
   darkHonest: (s) => s.includes("现在只有浅色"),
+  // 而且它**不许是可选的控件**（segment/radio/toggle 都会让人以为点了有用）
+  darkReadonly: (s) => {
+    const i = s.indexOf('SettingRow(label: "明暗"');
+    if (i < 0) return false;
+    const seg = s.slice(i, i + 400);
+    return seg.includes(".readonly(") && !seg.includes(".segment(");
+  },
   // 明暗确实还是写死浅色（这是「不撒谎」的事实依据，不能反过来悄悄改了）
   lightHardcoded: (s) => s.includes(".preferredColorScheme(.light)"),
 };
@@ -41,7 +48,7 @@ const cases = [
   { name: "① 现状", theme, store, data, root, want: {
       glassGate: true, glassInBody: true, flatVariant: true,
       animGate: true, animInSpring: true, storeSyncs: true,
-      darkHonest: true, lightHardcoded: true } },
+      darkHonest: true, darkReadonly: true, lightHardcoded: true } },
   { name: "② 玻璃开关没接（关了照样采样）",
     theme: theme.replace("if !Self.glassEnabled {", "if false {"),
     store, data, root, want: { glassInBody: false } },
@@ -55,11 +62,16 @@ const cases = [
   { name: "④ 动效开关没接进 Motion.spring",
     theme: theme.replace("if reduceMotion || !animEnabled {", "if reduceMotion {"),
     store, data, root, want: { animInSpring: false } },
-  { name: "⑤ 明暗那行撒谎（说跟随系统，其实写死浅色）",
+  { name: "⑤ 明暗那行撒谎（说只有浅色，其实能选）",
     theme, store,
-    data: data.replace("现在只有浅色 —— 深色配色还没做，选了不会变", "跟随系统"),
-    root: root.replace(".preferredColorScheme(.light)", ".preferredColorScheme(.light)"),
-    want: { darkHonest: false } },
+    // 把 readonly 那个声明换回 segment（就是「给了个选了不会变的控件」）
+    data: data.replace('SettingRow(label: "明暗", kind: .readonly(value: "浅色"),',
+                       'SettingRow(label: "明暗", kind: .segment(key: "themeMode", options: ["浅色"], pick: 0),'),
+    root, want: { darkReadonly: false } },
+  { name: "⑥ 明暗那行不说了（偷偷删掉说明）",
+    theme, store,
+    data: data.replace("现在只有浅色", "浅色"),
+    root, want: { darkHonest: false } },
 ];
 
 let bad = 0;
@@ -72,6 +84,7 @@ for (const c of cases) {
     animInSpring: rules.animInSpring(c.theme),
     storeSyncs: rules.storeSyncs(c.store),
     darkHonest: rules.darkHonest(c.data),
+    darkReadonly: rules.darkReadonly(c.data),
     lightHardcoded: rules.lightHardcoded(c.root),
   };
   for (const k of Object.keys(c.want)) {

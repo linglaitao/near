@@ -57,6 +57,7 @@ const CHECKS = [
   ['反向验证 · 设置页路由完整', 'tools/verify-settings-routes.mjs', null],
   ['反向验证 · 新类成员都存在', 'tools/verify-new-members.mjs', null],
   ['反向验证 · 框架都 import 了', 'tools/verify-imports.mjs', null],
+  ['反向验证 · 没有死开关', 'tools/verify-no-dead-toggles.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];

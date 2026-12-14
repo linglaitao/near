@@ -19,6 +19,8 @@ struct EnginePage: View {
     @State private var showEngineUI = false
     /// 导出诊断包时交给系统分享的那个文件（`sheet(item:)` 用）
     @State private var shareFile: ShareFile?
+    /// 「重置运行环境」是否已经点亮（两次点击制的第一步）
+    @State private var armedReset = false
 
     var body: some View {
         VStack(spacing: 18) {
@@ -36,6 +38,7 @@ struct EnginePage: View {
             chunkCountCard
             selfCheckCard
             unknownEventCard
+            dangerCard
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -320,6 +323,67 @@ struct EnginePage: View {
             out.append(Character(UnicodeScalar(UInt8(bitPattern: v))))
         }
         return out.isEmpty ? "?" : out
+    }
+
+    // MARK: 危险操作
+
+    /// **重置运行环境。**
+    ///
+    /// 这条原来躺在 `SettingsData.enginePage` 里 —— 而那一页根本不会被渲染
+    /// （`EnginePage` 不读那个常量），所以**重置入口一直是不可达的**。
+    /// 而它是运行环境坏掉时唯一的补救手段：runtime 解包不完整、
+    /// node_modules 被写坏、cordis.patch 撞了 revision —— 都只能靠它。
+    ///
+    /// 两次点击制（照 `SettingsView.performDanger` 的规矩）：
+    /// 第一次点亮，三秒内再点才真执行。不用 alert 是因为同一视图链上
+    /// 挂两个 alert，iOS 16 只让最后一个生效
+    private var dangerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if armedReset {
+                    armedReset = false
+                    Haptics.warn()
+                    engine.resetRuntime()
+                    toast("运行时重置了，看上面进度")
+                } else {
+                    Haptics.select()
+                    armedReset = true
+                    toast("再点一次才真重置")
+                    // 三秒没再点就自己收回去
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        armedReset = false
+                    }
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("重置运行环境")
+                            .font(.system(.subheadline, weight: .medium))
+                            .foregroundStyle(armedReset ? Palette.failDeep : Palette.fail)
+                        Text("删掉 runtime 目录重新解包。引擎设置和目标文件不受影响")
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dimFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Text(armedReset ? "再点一次" : "重置")
+                        .font(.system(.caption, weight: .semibold))
+                        .foregroundStyle(armedReset ? Palette.failDeep : Palette.fail)
+                }
+                .padding(14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Palette.fail.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Palette.fail.opacity(0.16), lineWidth: 1)
+        )
     }
 
     private func row(_ label: String, cta: String, enabled: Bool, action: @escaping () -> Void) -> some View {

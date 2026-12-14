@@ -117,9 +117,18 @@ enum SettingsData {
             SettingGroup(title: "外观", rows: [
                 SettingRow(label: "角色", kind: .sub(go: "character"), value: "大鱼 · 全屏"),
                 SettingRow(label: "主题", kind: .sub(go: "theme"), value: "浅色 · 跟随系统"),
-                SettingRow(label: "字号", kind: .segment(key: "fontSize",
-                                                          options: ["小", "标准", "大", "特大"],
-                                                          pick: 1), value: "标准"),
+                // **字号这行不撒谎。**
+                //
+                // 全项目 464 处 `.font(.system(...))` 全部按**系统的 Dynamic Type**
+                // 走 —— 想让 App 自己再缩放一档，只有两条路：
+                //   ① 根节点设 `.dynamicTypeSize(...)` —— 会**覆盖系统的无障碍字号**，
+                //      用户在系统里调大了字体，这里再压回去就是不尊重他
+                //   ② 464 处逐个乘系数 —— 改漏一处就是一行字特别大
+                // 两条都不该走。照实写「跟系统走」，让他去系统设置里调
+                SettingRow(label: "字号", kind: .readonly(value: "跟系统走"),
+                           desc: "全 App 跟系统的「文字大小」（设置 → 显示与亮度 → 文字大小）走。"
+                               + "这里再压一档会盖掉你在系统里调的无障碍字号，所以不做",
+                           value: "跟系统走")
                 SettingRow(label: "状态条", kind: .toggle(key: "statusBar", on: true), value: "开")
             ]),
             SettingGroup(title: "通用", rows: [
@@ -430,26 +439,41 @@ enum SettingsData {
         ])
     ])
 
+    /// **「添加模型」这页：不做，照实说。**
+    ///
+    /// 路线图「明确不做」里有一条「伙伴小屋 / **模型包导入**」——
+    /// 理由是角色内建。所以这里原来那六行（名字 / 模型文件 / 素材目录 /
+    /// 称呼 / 圆脸取景 / 导入）**一个都接不上**：选文件那个 action 点了弹
+    /// 「还没接上」，输入框写进去也没人读。
+    ///
+    /// 现在不摆那些假控件了。写清为什么不做、要真加得动什么
     static let live2dAddPage = SettingPage(title: "添加模型", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "名字", kind: .input(key: "l2dName", value: "未填写"), value: "未填写"),
-            SettingRow(label: "模型文件", kind: .action(cta: "选择", go: nil), value: "选择 .model3.json"),
-            SettingRow(label: "素材目录", kind: .action(cta: "选择", go: nil), value: "选择文件夹"),
-            SettingRow(label: "称呼", kind: .input(key: "l2dCall", value: "主人"), value: "主人"),
-            SettingRow(label: "圆脸取景", kind: .input(key: "l2dFace", value: "0.30 / 3.4"), value: "0.30 / 3.4"),
-            SettingRow(label: "导入", kind: .action(cta: "导入", go: nil), value: "")
-        ]),
-        SettingGroup(rows: [
-            SettingRow(label: "删除该模型", kind: .danger, value: "")
+            SettingRow(label: "不做模型包导入", kind: .readonly(value: "角色内建"),
+                       desc: "角色是随包内建的（`web/models/big` / `small`），"
+                           + "不是从外部导入的。要支持导入得先做一整套："
+                           + "文件选择器 → 校验 .model3.json → 素材目录拷贝 → 名字与取景保存 → 列表增删。"
+                           + "这条路暂时不做",
+                       value: "角色内建"),
+            SettingRow(label: "换内置角色", kind: .sub(go: "character"),
+                       desc: "现在能做的是在内置的两个之间换（外观 → 角色）", value: "去角色页")
         ])
     ])
 
+    /// **这一页没有任何入口能进来。**
+    ///
+    /// 全仓没有一个 `sub(go: "parts")` 指向它 —— 它是早期做的，后来「隐藏部件」
+    /// 那两行真能用的开关（`hideNose`）搬进了 `CharacterSettingsPage`（走
+    /// `$store.role.hideNose`，真生效）。
+    ///
+    /// 原来的四个 toggle（`part10` / `part46` / `partTail` / `partSkirt`）
+    /// **全仓没有一处读它们**。既然进不来、又是假的，整页删掉比留着干净 ——
+    /// 留着只会让下一个接手的人以为这里能用
     static let partsPage = SettingPage(title: "隐藏部件", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "Part10 鼻子", kind: .toggle(key: "part10", on: true), value: "隐藏"),
-            SettingRow(label: "Part46 鼻子", kind: .toggle(key: "part46", on: true), value: "隐藏"),
-            SettingRow(label: "尾巴", kind: .toggle(key: "partTail", on: false), value: "显示"),
-            SettingRow(label: "裙摆", kind: .toggle(key: "partSkirt", on: false), value: "显示")
+            SettingRow(label: "去角色页", kind: .sub(go: "character"),
+                       desc: "鼻子的显隐在「外观 → 角色」里（真生效）。尾巴 / 裙摆模型不支持",
+                       value: "去角色页")
         ])
     ])
 
@@ -465,11 +489,15 @@ enum SettingsData {
     /// 值上不撒谎，但选了不会变，所以标清楚
     static let themePage = SettingPage(title: "主题", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "明暗",
-                       kind: .segment(key: "themeMode", options: ["浅色", "深色", "跟随系统"], pick: 2),
-                       desc: "现在只有浅色 —— 深色配色还没做，选了不会变",
+            // **明暗这条不能摆成可选。**
+            //
+            // `RootView` 里是 `.preferredColorScheme(.light)` —— 整个 App 写死浅色，
+            // 深色配色没做。摆三个点得动的选项，选了不会变，比不摆更糟
+            SettingRow(label: "明暗", kind: .readonly(value: "浅色"),
+                       desc: "现在只有浅色 —— 深色配色还没做。"
+                           + "要做只能做两套 `Palette`（SwiftUI 的 `.preferredColorScheme(.dark)` 只换系统色，换不了这套自定义色值）",
                        value: "浅色"),
-            SettingRow(label: "主色", kind: .sub(go: "color"), value: "海蓝"),
+            SettingRow(label: "主色", kind: .sub(go: "color"), value: "近黑（定死）"),
             SettingRow(label: "玻璃模糊", kind: .toggle(key: "glassOn", on: true),
                        desc: "关掉省电：一屏四五块玻璃每块都在做模糊采样，弱机型上是笔真开销",
                        value: "开"),
@@ -479,14 +507,25 @@ enum SettingsData {
         ])
     ])
 
+    /// **主色：现在换不了，照实说。**
+    ///
+    /// 这台 App 的强调色是**编译期常量** `Palette.blue = 0x0E1218`（近黑），
+    /// 全项目 40 多处引用同一个 `static let`。想做「可选主色」得把它改成
+    /// 运行时可变的单例 + 让所有 `Palette.xxx` 走那个单例 + 加主题失效重绘 ——
+    /// 那是一整套主题系统，不是这一夜能顺手带过的。
+    ///
+    /// 所以这一页**不摆五个点了没反应的色块**（以前就是那样，点了弹「还没接上」）。
+    /// 写清现在是什么色、为什么改不了、要改得动什么
     static let colorPage = SettingPage(title: "主色", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "海蓝", kind: .sub(go: nil), value: "当前"),
-            SettingRow(label: "雾紫", kind: .sub(go: nil), value: ""),
-            SettingRow(label: "苔绿", kind: .sub(go: nil), value: ""),
-            SettingRow(label: "暖橙", kind: .sub(go: nil), value: ""),
-            SettingRow(label: "墨黑", kind: .sub(go: nil), value: ""),
-            SettingRow(label: "自定义", kind: .input(key: "colorHex", value: "#2F7CF6"), value: "#2F7CF6")
+            SettingRow(label: "现在用的", kind: .readonly(value: "近黑 #0E1218"),
+                       desc: "强调色是编译期常量（Palette.blue），40 多处引用同一个值。"
+                           + "主人明令「不要蓝色，那种蓝有 ai 味」—— 所以是近黑",
+                       value: "近黑 #0E1218"),
+            SettingRow(label: "能不能换", kind: .readonly(value: "要加一套主题系统"),
+                       desc: "换色得把常量改成运行时可变的单例、让 40 多处引用都走它、"
+                           + "再加主题变更重绘。不是加个色块就能生效的事",
+                       value: "要加一套主题系统")
         ])
     ])
 
@@ -598,20 +637,22 @@ enum SettingsData {
         ])
     ])
 
+    /// **这个常量不会被渲染。**
+    ///
+    /// 引擎那页走 `EnginePage`（整页自绘：状态卡 / 进度卡 / 动作卡 / 详情卡 /
+    /// 链路卡 / 未识别事件 / 自检），它**不读这个常量**。
+    /// 以前这里摆着「启动 / 停止 / 重启 / 模式（本机·远程）/ 自动启动 /
+    /// 安全模式启动 / 诊断包」七行和一张重置卡 —— 全是死条目，从来没人看见过，
+    /// 其中「模式」「自动启动」还是没人读的假开关。
+    ///
+    /// 现在只留一句指路，真功能都在 `EnginePage`：启动 / 停止 / 重装运行时 /
+    /// 打开引擎界面 / **导出诊断包**（`71cb9e3` 补的）
     static let enginePage = SettingPage(title: "引擎", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "状态", kind: .readonly(value: "● 运行中"), value: "● 运行中"),
-            SettingRow(label: "启动", kind: .action(cta: "启动", go: nil), value: ""),
-            SettingRow(label: "停止", kind: .action(cta: "停止", go: nil), value: ""),
-            SettingRow(label: "重启", kind: .action(cta: "重启", go: nil), value: ""),
-            SettingRow(label: "模式", kind: .segment(key: "engineMode",
-                                                      options: ["本机", "远程"], pick: 0),
-                       value: "本机"),
-            SettingRow(label: "自动启动", kind: .toggle(key: "engineAuto", on: true), value: "开"),
-            SettingRow(label: "安全模式启动", kind: .action(cta: "用", go: nil), value: ""),
-            SettingRow(label: "诊断包", kind: .action(cta: "导出", go: nil), value: "")
-        ]),
-        SettingGroup(rows: [SettingRow(label: "重置运行环境", kind: .danger, value: "")])
+            SettingRow(label: "这一页由 EnginePage 渲染", kind: .sub(go: "engine"),
+                       desc: "状态 / 启停 / 重装 / 打开引擎界面 / 导出诊断包都在那一页",
+                       value: "点进去")
+        ])
     ])
 
     /// **关于页：能做的做，做不到的删掉，别摆死按钮。**

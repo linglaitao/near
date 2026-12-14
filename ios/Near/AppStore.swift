@@ -2471,7 +2471,7 @@ final class AppStore: ObservableObject {
             // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
                 if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn"
-                    || key == "tts.enabled" {
+                    || key == "tts.enabled" || key == "statusBar" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
                     return d.bool(forKey: "near." + key)
@@ -2482,7 +2482,8 @@ final class AppStore: ObservableObject {
                 if key.hasPrefix("notify.") {
                     NearNotifyPrefs.set(key, v)
                 }
-                if key == "animOn" || key == "glassOn" || key == "tts.enabled" {
+                if key == "animOn" || key == "glassOn" || key == "tts.enabled"
+                    || key == "statusBar" {
                     UserDefaults.standard.set(v, forKey: "near." + key)
                 }
                 self?.toggles[key] = v
