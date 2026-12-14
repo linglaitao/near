@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 本机引擎那一页：现在到底跑到哪一步、起没起来、为什么起不来。
 /// 以前这些全都埋在后台上，用户点进来只看到一行写死的「● 运行中」。
@@ -16,6 +17,8 @@ struct EnginePage: View {
 
     @State private var busy = false
     @State private var showEngineUI = false
+    /// 导出诊断包时交给系统分享的那个文件（`sheet(item:)` 用）
+    @State private var shareFile: ShareFile?
 
     var body: some View {
         VStack(spacing: 18) {
@@ -196,6 +199,16 @@ struct EnginePage: View {
                 }
             }
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            // **诊断包是这次补的。** 以前设置首页那张表里有一行「诊断包 · 导出」，
+            // 但那行在 `SettingsData.enginePage` 里 —— 这一页根本不读那个常量，
+            // 所以那行从来没被渲染过，是个死条目。
+            //
+            // 现在真做：把当前状态 + 链路计数 + 未识别事件 + 自检结果写成
+            // 一个文本文件，交给系统分享面板（AirDrop / 存文件 / 发给自己）
+            row("诊断包", cta: "导出", enabled: true) {
+                exportDiagnostics()
+            }
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             // 引擎一起来就有自己的界面了 —— 这个按钮是当下唯一能真的用上它的入口
             row("打开引擎界面", cta: "打开",
                 enabled: engine.phase == .running && engine.baseUrl != nil) {
@@ -207,6 +220,106 @@ struct EnginePage: View {
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
+        .sheet(item: $shareFile) { f in
+            ActivityView(items: [f.url])
+        }
+    }
+
+    /// 拼一份诊断文本，落盘，交给系统分享。
+    ///
+    /// **只放诊断用的东西**：版本、阶段、链路计数、未识别事件类型、
+    /// 自检结果。**不倒聊天内容、不倒 API key** —— 主人把这份文件发出去时
+    /// 不该顺带把自己的对话和密钥一起发出去
+    private func exportDiagnostics() {
+        var lines: [String] = []
+        func kv(_ k: String, _ v: String) { lines.append(k + ": " + v) }
+        func head(_ t: String) {
+            lines.append("")
+            lines.append("===== " + t + " =====")
+        }
+
+        head("环境")
+        let info = Bundle.main.infoDictionary ?? [:]
+        kv("应用版本", info["CFBundleShortVersionString"] as? String ?? "?")
+        kv("构建号", info["CFBundleVersion"] as? String ?? "?")
+        kv("构建 commit", info["NearBuildCommit"] as? String ?? "?")
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        kv("iOS", "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")
+        kv("机型", Self.deviceModel())
+        kv("时间", ISO8601DateFormatter().string(from: Date()))
+
+        head("引擎")
+        kv("阶段", engine.phase.label)
+        kv("已装版本", engine.installedVersion ?? "—")
+        kv("Node", engine.nodeVersion ?? "—")
+        kv("接口", engine.baseUrl ?? "—")
+        kv("最后错误", engine.lastError ?? "无")
+        kv("安装进度", String(format: "%.0f%%", engine.installProgress * 100))
+        kv("安装步骤", engine.installNote.isEmpty ? "—" : engine.installNote)
+
+        head("链路")
+        kv("连接", store.engineConnection.label)
+        kv("收到帧", "\(chat.framesRead)")
+        kv("送到界面", "\(chat.eventsDelivered)")
+        kv("没人接（丢了）", "\(chat.droppedNoSink)")
+        kv("缺口补过", "\(chat.gapRepairedCount)")
+        kv("最近缺口下界", chat.lastGapFrom.map { String($0) } ?? "无")
+        kv("这一轮状态", store.stateKey)
+        kv("在跑", store.busy ? "是" : "否")
+
+        head("未识别事件（\(store.unknownEvents.count) 种）")
+        if store.unknownEvents.isEmpty {
+            lines.append("没有。引擎发过来的帧都认出来了")
+        } else {
+            for e in store.unknownEvents { lines.append("· " + e) }
+        }
+
+        head("分片类型")
+        if store.chunkCounts.isEmpty {
+            lines.append("这一轮还没收到分片")
+        } else {
+            for (k, n) in store.chunkCounts.sorted(by: { $0.key < $1.key }) {
+                lines.append("· \(k): \(n)")
+            }
+        }
+
+        head("自检")
+        if store.selfCheckFailures.isEmpty {
+            lines.append("七组断言全过")
+        } else {
+            for f in store.selfCheckFailures { lines.append("· " + f) }
+        }
+
+        let text = lines.joined(separator: "\n")
+        let stamp = Int(Date().timeIntervalSince1970)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = dir.appendingPathComponent("near-diagnostics-\(stamp).txt")
+        // **写盘丢后台**：这份东西几十 KB，主线程写也就一两毫秒，
+        // 但它在点按钮那一下，别跟按压动画抢帧
+        let target = url
+        Task.detached(priority: .utility) {
+            let ok = (try? text.write(to: target, atomically: true, encoding: .utf8)) != nil
+            await MainActor.run {
+                if ok {
+                    shareFile = ShareFile(url: target)
+                } else {
+                    toast("写诊断文件失败（临时目录不可写？）")
+                }
+            }
+        }
+    }
+
+    /// 机型标识。`uname` 的 `machine` 比 `UIDevice.model` 细（后者全是 "iPhone"）
+    private static func deviceModel() -> String {
+        var sys = utsname()
+        guard uname(&sys) == 0 else { return "?" }
+        let mirror = Mirror(reflecting: sys.machine)
+        var out = ""
+        for child in mirror.children {
+            guard let v = child.value as? Int8, v != 0 else { break }
+            out.append(Character(UnicodeScalar(UInt8(bitPattern: v))))
+        }
+        return out.isEmpty ? "?" : out
     }
 
     private func row(_ label: String, cta: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -568,4 +681,12 @@ struct EnginePage: View {
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
     }
+}
+
+/// 要分享出去的那个文件。`sheet(item:)` 用 ——
+/// 走 item 而不是 `@State Bool` 是照 `ChatView.SharedPNG` 那条经验：
+/// 「先赋路径、再置 true」那两步在真机上让 sheet 拿到过空值
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }
