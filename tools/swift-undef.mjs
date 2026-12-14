@@ -144,3 +144,81 @@ if (!nsProblems.length) {
   }
   process.exitCode = 1;
 }
+
+// ---------- ③ 赋值给不存在的属性：`xxx = 值` 里的 xxx 在本文件没声明 ----------
+//
+// **真实栽过**：我删掉了 `@State private var inodeProgress`，但忘了删
+// `inodeProgress = 0` / `inodeProgress = nil` 两行 —— 编译报
+//   `cannot find 'inodeProgress' in scope`
+// 上面两条判据都抓不到：那条只查 `Self.x(`，另一条只查命名空间成员。
+//
+// 判据：「裸名赋值」的左边，在本文件里既不是 var/let、也不是 func 参数、
+// 也不是 `case let` 绑出来的 —— 就算可疑。
+// 不做类型推断，宁可误报；这一条只查 App 自己的 View/枚举文件里那些
+// **明确写在本文件里的** `@State` 赋值
+const assignProblems = [];
+for (const f of files) {
+  const raw = readFileSync(join(dir, f), 'utf8');
+  const lines = raw.split('\n');
+  // 本文件里出现过的所有名字（声明、参数、let/var、case、闭包参数）
+  const known = new Set();
+  for (const m of raw.matchAll(/\b(?:var|let)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) known.add(m[1]);
+  for (const m of raw.matchAll(/\bfunc\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g)) {
+    for (const p of m[1].split(',')) {
+      const n = p.split(':')[0].trim().replace(/^_+\s*/, '');
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) known.add(n);
+    }
+  }
+  // 闭包参数：`{ a, b in` / `{ [weak self] x in` / `case let .x(v)`
+  for (const m of raw.matchAll(/\{([^{}\n]*?)\bin\b/g)) {
+    for (const p of m[1].replace(/\[[^\]]*\]/g, '').split(',')) {
+      const n = p.trim().split(/[:\s]/)[0];
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) known.add(n);
+    }
+  }
+  for (const m of raw.matchAll(/\bcase\s+let\s+\.?[A-Za-z_]*\s*\(([^)]*)\)/g)) {
+    for (const p of m[1].split(',')) {
+      const n = p.trim();
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) known.add(n);
+    }
+  }
+  // `for x in` / `if let x` / `guard let x` / `as?` 绑定的名字
+  for (const m of raw.matchAll(/\b(?:for|if let|guard let|if var|guard var)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    known.add(m[1]);
+  }
+  for (const m of raw.matchAll(/\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=/g)) known.add(m[1]);
+
+  lines.forEach((line, i) => {
+    const t = line.trim();
+    if (/^\s*(\/\/|\/\*|\*)/.test(t)) return;
+    // **多行字符串（`"""`）里的内容整段跳过。**
+    // `EngineWebView.swift` 里嵌着 JS，`h = h || {};` 会被当成 Swift 赋值 ——
+    // 那是代码文本，不是代码。用三引号计数的奇偶判断在不在块里
+    const before = lines.slice(0, i).join('\n');
+    if ((before.match(/"""/g) || []).length % 2 === 1) return;
+    const code = line.replace(/\/\/.*$/, '');
+    // 只认「行首缩进 + 裸名 + 等号 + 非 ==」：属性赋值的样子
+    const m = code.match(/^\s*([a-z][A-Za-z0-9_]*)\s*=(?!=)\s*\S/);
+    if (!m) return;
+    const name = m[1];
+    if (known.has(name)) return;
+    if (WHITELIST.has(name)) return;
+    // 明显的 Swift 关键字赋值（`return`、`case` 之类）
+    if (['return', 'case', 'throw', 'default', 'break', 'continue'].includes(name)) return;
+    // **`self = xxx` 在 struct 的 mutating 方法里是合法的** ——
+    // 整份实例赋值回来那种写法（`NearICTRL.swift:409`）。它不是「不存在的属性」
+    if (name === 'self') return;
+    assignProblems.push({ file: f, line: i + 1, name, text: t.slice(0, 110) });
+  });
+}
+
+if (!assignProblems.length) {
+  console.log('✓ 没扫到「赋值给本文件不存在的属性」的');
+} else {
+  console.log('\n可疑 ' + assignProblems.length + ' 处（本文件查不到这个属性）：');
+  for (const p of assignProblems.slice(0, 12)) {
+    console.log('  ' + p.file + ':' + p.line + '  ' + p.name + ' = …');
+    console.log('      ' + p.text);
+  }
+  process.exitCode = 1;
+}

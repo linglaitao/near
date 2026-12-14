@@ -475,7 +475,6 @@ struct SandboxPage: View {
         guard !scanning else { return }
         scanning = true
         scanError = nil
-        if allowInode { inodeProgress = 0 }
         // **别在主线程枚举** —— 它虽然几十毫秒，但容器多的机器上会更多，
         // 而且它内部有文件系统调用。
         //
@@ -506,7 +505,6 @@ struct SandboxPage: View {
             scanError = why
         }
         scanning = false
-        inodeProgress = nil
         // **扫描结果落盘**：AI 通过 MCP 那三个工具要读它。
         // 不落盘的话模型每次调用都要重扫一遍，而重扫是几百毫秒起
         NearWorseQuery.persistSnapshot(containers)

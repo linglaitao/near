@@ -720,6 +720,24 @@ enum NearWorseQuery {
 
     private typealias FSGetPath = @convention(c) (UnsafeMutablePointer<CChar>, Int,
                                                   UnsafeMutablePointer<fsid_t>, UInt64) -> Int
+    /// `int statfs(const char *, struct statfs *)`
+    ///
+    /// **必须走 dlsym，不能直接写 `statfs(path, &sfs)`。**
+    /// Swift 里 `statfs` 同时是结构体名和函数名，直接调用会被解析成
+    /// 「用参数构造一个 statfs 结构体」，报的是：
+    ///   `argument passed to call that takes no arguments`
+    ///   `referencing operator function '==' on 'BinaryInteger' requires that
+    ///    'statfs' conform to 'BinaryInteger'`
+    /// 限定 `Darwin.statfs` 也救不了 —— 它指的仍是类型
+    private typealias StatFSFn = @convention(c) (UnsafePointer<CChar>,
+                                                 UnsafeMutablePointer<statfs>) -> Int32
+
+    private static let statfsFn: StatFSFn? = {
+        guard let h = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(h) }
+        guard let p = dlsym(h, "statfs") else { return nil }
+        return unsafeBitCast(p, to: StatFSFn.self)
+    }()
 
     private static let fsgetpathFn: FSGetPath? = {
         guard let h = dlopen(nil, RTLD_LAZY) else { return nil }
@@ -768,9 +786,14 @@ enum NearWorseQuery {
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
         }
-        // 卷 fsid 从根目录 statfs 拿（statfs 不是 open，不碰任何文件内容）
+        // 卷 fsid 从根目录 statfs 拿（statfs 不是 open，不碰任何文件内容）。
+        // **用 dlsym 取来的函数指针**，直接写 `statfs(...)` 会被当成构造结构体
+        guard let statfsCall = statfsFn else {
+            return ([], "inode: 取不到 statfs 符号")
+        }
         var sfs = statfs()
-        guard Darwin.statfs(rootApplication, &sfs) == 0 else {
+        let ok = rootApplication.withCString { statfsCall($0, &sfs) }
+        guard ok == 0 else {
             return ([], "inode: statfs(\(rootApplication)) 失败，errno=\(errno)")
         }
         var fsid = sfs.f_fsid

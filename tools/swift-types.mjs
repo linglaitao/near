@@ -95,7 +95,45 @@ for (const f of files) {
   });
 }
 
+// ---------- 结构体名和函数名撞车：`statfs(path, &x)` 这种写法编不过 ----------
+//
+// **真实栽过**：写 `Darwin.statfs(rootApplication, &sfs) == 0`，编译报
+//   `argument passed to call that takes no arguments`
+//   `referencing operator function '==' on 'BinaryInteger' requires that
+//    'statfs' conform to 'BinaryInteger'`
+//
+// 原因：`statfs` 在 Swift 里同时是**结构体名**和**C 函数名**。
+// 直接调用会被解析成「用参数构造一个 statfs 结构体」——
+// 加 `Darwin.` 前缀也救不回来（`Darwin.statfs` 指的仍是那个类型）。
+// 唯一正确写法是 `dlsym` 取函数指针再调。
+//
+// 同类陷阱：`stat` / `time` / `clock` / `utime` 这些「结构体与函数同名」的
+const BAD_TYPENAME_CALL = [
+  { re: /\b(?:Darwin\.)?statfs\s*\([A-Za-z_]/, fix: 'dlsym 取 statfs 函数指针' },
+  { re: /\b(?:Darwin\.)?\bstat\s*\([A-Za-z_&]/, fix: 'dlsym 取 stat 函数指针' }
+];
+const typeCallHits = [];
+for (const f of files) {
+  const lines = readFileSync(join(DIR, f), 'utf8').split('\n');
+  lines.forEach((raw, i) => {
+    const t = raw.trim();
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
+    const code = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+    for (const { re, fix } of BAD_TYPENAME_CALL) {
+      // `statfs()` 零参是合法的（造一个空结构体），只有带参数才是误用
+      if (re.test(code)) typeCallHits.push(`${f}:${i + 1}  ${t.slice(0, 80)}  → ${fix}`);
+    }
+  });
+}
+
 console.log('CGRect 变量：' + ([...rectVarsAny()].join(', ') || '（无）'));
+if (!typeCallHits.length) {
+  console.log('✓ 没有「结构体名当函数调」的（statfs/stat 这类同名陷阱）');
+} else {
+  console.log('\n同名陷阱 ' + typeCallHits.length + ' 处：');
+  for (const h of typeCallHits) console.log('  ' + h);
+  problems.push({ file: '（见上）', line: 0, why: '结构体名当函数调', text: '' });
+}
 if (!genericHits.length) {
   console.log('✓ 没有 Set<AnyObject> 这类泛型约束不满足的写法');
 } else {
