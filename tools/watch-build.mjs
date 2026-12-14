@@ -14,10 +14,27 @@ if (!id) { console.log('用法：node tools/watch-build.mjs <buildId>'); process
 // token 在 workspace 根（near-repo 的上一级），不在 near-repo 里
 const token = readFileSync('../.codemagic.token', 'utf8').trim();
 
+// **先直连，直连失败再走代理。**
+//
+// 主人说「高峰期梯子特别卡」—— 代理一抽风就是：
+//   curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed
+// 一轮 20 次轮询连着失败，脚本最后打印「没抠到 error: 行」，
+// 看着像构建挂了，其实压根没问到。
+//
+// api.codemagic.io 直连是通的（实测），所以默认 --noproxy，
+// 省掉那层本来就不需要的代理；直连真不行了再退回 7897
 function api(path) {
-  return execFileSync('curl.exe', ['-sS', '-x', 'http://127.0.0.1:7897', '-m', '90',
+  const base = ['-sS', '-m', '90',
     '-H', 'x-auth-token: ' + token,
-    'https://api.codemagic.io' + path], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    'https://api.codemagic.io' + path];
+  try {
+    return execFileSync('curl.exe', ['--noproxy', '*', ...base],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  } catch (e) {
+    // 直连失败 → 走代理再试一次
+    return execFileSync('curl.exe', ['-x', 'http://127.0.0.1:7897', ...base],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  }
 }
 
 const sleep = (ms) => new Promise((s) => setTimeout(s, ms));
