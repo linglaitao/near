@@ -236,6 +236,24 @@ check('四处返回都换成了 Fallible',
       (wq.match(/-> Fallible</g) || []).length >= 4,
       '还有地方在用 Result');
 
+// ---------- ⑥··· if let 绑非可选 ----------
+//
+// **这是第三次云端构建挂掉的直接原因**：
+// `if let why = NearWorseQuery.availability(), !why.isEmpty { ... }`
+// 而 `availability()` 返回的是**非可选 String**（空的 = 能用）：
+// `initializer for conditional binding must have Optional type, not 'String'`
+//
+// 判据：凡是被 `if let x = ...` 绑的函数，返回值必须是可选的
+console.log('\n— if let 只能绑可选 —');
+const pageSrc = readFileSync('ios/Near/SandboxPage.swift', 'utf8');
+check('availability() 不被 if let 绑（它返回非可选 String）',
+      !/if let \w+ = NearWorseQuery\.availability\(\)/.test(pageSrc),
+      'availability 返回非可选 String，if let 编不过');
+check('versionIssue() 可以被 if let 绑（它返回 String?）',
+      /static func versionIssue\(\) -> String\?/.test(wq));
+check('availability() 明确返回非可选（空的 = 能用）',
+      /static func availability\(\) -> String \{/.test(wq));
+
 // ---------- ⑦ 端口固定（主人：每次重进端口都换，ai 还要扫描才行）----------
 console.log('\n— MCP 端口固定 —');
 const mcp = readFileSync('ios/Near/NearMCPServer.swift', 'utf8');

@@ -99,7 +99,18 @@ runCase('基线去掉（假绿回来了）', () => {
   return original.replace(from, 'let baseline = false');
 });
 
-// **Result<T, String> 加回去** —— 这版第二次云端构建挂在这（String 不符合 Error）
+// **if let 绑非可选** —— 第三次云端构建挂在这
+runCase('availability() 被 if let 绑（编不过那个坑）', () => {
+  const path = 'ios/Near/SandboxPage.swift';
+  const src = readFileSync(path, 'utf8');
+  const from = 'let blockReason = NearWorseQuery.availability()\n            if !blockReason.isEmpty {';
+  if (!src.includes(from)) return null;
+  return {
+    file: 'SandboxPage.swift',
+    text: src.replace(from,
+      'if let blockReason = NearWorseQuery.availability(), !blockReason.isEmpty {')
+  };
+});
 runCase('Result<[Container], String> 加回去（编不过那个坑）', () => {
   const from = 'static func listContainers(classes: [UInt64] = [1, 2]) -> Fallible<[Container]>';
   if (!original.includes(from)) return null;

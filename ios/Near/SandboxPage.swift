@@ -169,13 +169,19 @@ struct SandboxPage: View {
             .padding(.vertical, 14)
 
             // 前提不齐时把「为什么开不了」说清楚，别让人点了没反应
-            if let why = NearWorseQuery.availability(), !why.isEmpty {
+            //
+            // **`availability()` 返回的是非可选 String**（空的 = 能用）——
+            // 所以不能 `if let why = ...`。这里先算成局部常量再判空。
+            // （上一版就是 `if let` 写法，`initializer for conditional binding
+            // must have Optional type, not 'String'`，第三次构建挂在这儿）
+            let blockReason = NearWorseQuery.availability()
+            if !blockReason.isEmpty {
                 Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                 HStack(spacing: 8) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(.caption))
                         .foregroundStyle(Palette.failDeep)
-                    Text("这台机器上用不了：\(why)")
+                    Text("这台机器上用不了：\(blockReason)")
                         .font(.system(.caption2))
                         .foregroundStyle(Palette.inkSoft)
                         .fixedSize(horizontal: false, vertical: true)
