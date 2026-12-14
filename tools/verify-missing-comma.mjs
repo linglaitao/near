@@ -32,8 +32,15 @@ function missingComma(text) {
   //
   // 真正容易漏逗号的地方只有一处：**数组字面量里连续塞同一个构造器**。
   // 所以判据收窄成：上一行以 `)` 结尾（不是 `}`），下一行以
-  // `SettingRow(` / `NearParam(` / `SettingGroup(` / `AppShortcut(` 开头 —— 那就必须有逗号
-  const CTORS = ["SettingRow(", "NearParam(", "SettingGroup(", "AppShortcut("];
+  // `SettingRow(` / `NearParam(` / `SettingGroup(` 开头 —— 那就必须有逗号
+  //
+  // **`AppShortcut(` 不列。** `AppShortcutsProvider.appShortcuts` 是个
+  // @resultBuilder（`@AppShortcutBuilder`），里面多个 `AppShortcut(...)`
+  // **挨着写、不加逗号**才是对的。我加逗号那次反而编挂：
+  //   `Intents.swift:148:10: error: Consecutive statements on a line must be
+  //    separated by ';'`
+  // —— 那正是这条判据「以为该加逗号」加出来的。
+  const CTORS = ["SettingRow(", "NearParam(", "SettingGroup("];
   for (let i = 1; i < lines.length; i++) {
     const a = lines[i - 1].replace(/\/\/.*$/, "").trimEnd();
     const b = lines[i].replace(/\/\/.*$/, "");
@@ -100,6 +107,27 @@ const concat = [
 ].join("\n");
 if (missingComma(concat).length === 0) console.log("PASS  ④ 字符串拼接换行不误报");
 else { bad++; console.log("FAIL  ④ 拼接被误报：" + missingComma(concat).join(" | ")); }
+
+// ⑤ **@resultBuilder 里那种挨着写、不加逗号的写法不许误报。**
+//
+// `AppShortcutsProvider.appShortcuts` 就是这种：多个 `AppShortcut(...)`
+// 连着写才对。我给它加逗号那次反而编挂
+// （`Consecutive statements on a line must be separated by ';'`）。
+// 判据把 `AppShortcut(` 剔出去了，这条证它真的不报
+const builder = [
+  "static var appShortcuts: [AppShortcut] {",
+  "    AppShortcut(",
+  "        intent: A(),",
+  '        shortTitle: "a"',
+  "    )",
+  "    AppShortcut(",
+  "        intent: B(),",
+  '        shortTitle: "b"',
+  "    )",
+  "}",
+].join("\n");
+if (missingComma(builder).length === 0) console.log("PASS  ⑤ result builder 里不加逗号不误报");
+else { bad++; console.log("FAIL  ⑤ result builder 被误报：" + missingComma(builder).join(" | ")); }
 
 if (bad) {
   console.log(`\n反向验证没过 ${bad} 项 —— 判据不可信`);

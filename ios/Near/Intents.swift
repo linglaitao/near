@@ -145,19 +145,19 @@ struct NearShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "问一句",
             systemImageName: "bubble.left"
-        ),
+        )
         AppShortcut(
             intent: NewSessionIntent(),
             phrases: ["给\(.applicationName)开个新会话"],
             shortTitle: "新会话",
             systemImageName: "square.and.pencil"
-        ),
+        )
         AppShortcut(
             intent: OpenEngineIntent(),
             phrases: ["打开\(.applicationName)引擎"],
             shortTitle: "引擎界面",
             systemImageName: "bolt.horizontal.circle"
-        ),
+        )
         AppShortcut(
             intent: ToggleTorchIntent(),
             phrases: ["用\(.applicationName)开手电", "用\(.applicationName)关手电"],
