@@ -74,7 +74,13 @@ const BAD_GENERIC = [
   { re: /Set<AnyObject>/, fix: '`NSSet` + `.allObjects`' },
   { re: /\bSet<Any\b/, fix: '`NSSet` + `.allObjects`' },
   { re: /Dictionary<AnyObject,/, fix: '`NSDictionary` + 转换' },
-  { re: /\[AnyObject:\s*AnyObject\]/, fix: '`NSDictionary` + 转换' }
+  { re: /\[AnyObject:\s*AnyObject\]/, fix: '`NSDictionary` + 转换' },
+  // **`NSSet.allObjects` 是 `[Any]`，不是 `[AnyObject]`。**
+  // 直接赋给 `[AnyObject]` 编不过：
+  //   `cannot assign value of type '[Any]' to type '[AnyObject]'`
+  // 这是紧跟上面那条之后栽的第二个 —— 我当时想当然以为 allObjects 给 [AnyObject]
+  { re: /=\s*[A-Za-z_][A-Za-z0-9_]*\.allObjects\s*$/, fix: '`.allObjects.map { $0 as AnyObject }`' },
+  { re: /=\s*[A-Za-z_][A-Za-z0-9_]*\.allObjects\s*\)/, fix: '`.allObjects.map { $0 as AnyObject }`' }
 ];
 const genericHits = [];
 for (const f of files) {

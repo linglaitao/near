@@ -737,9 +737,13 @@ enum NearWorseQuery {
             } else if let s = coll as? NSSet {
                 // **必须走 `NSSet`，不能写 `Set<AnyObject>`。**
                 // Swift 的 `Set` 要求 `Element: Hashable`，而 `AnyObject` 不满足 ——
-                // 那是编译期错（`type 'AnyObject' does not conform to protocol 'Hashable'`），
-                // 云端排队二十分钟才发现。`NSSet.allObjects` 给的就是 `[AnyObject]`
-                list = s.allObjects
+                // 那是编译期错（`type 'AnyObject' does not conform to protocol 'Hashable'`）。
+                //
+                // **而且 `NSSet.allObjects` 的类型是 `[Any]`，不是 `[AnyObject]`** ——
+                // 直接赋给 `[AnyObject]` 又是一条编不过（`cannot assign value of
+                // type '[Any]' to type '[AnyObject]'`）。要再过一道 map。
+                // 这两个错连着栽了两趟云端构建，都记在 swift-types 的判据里了
+                list = s.allObjects.map { $0 as AnyObject }
                 notArray += 1
             } else {
                 continue
