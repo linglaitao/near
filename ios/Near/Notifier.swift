@@ -81,6 +81,8 @@ final class Notifier {
     /// 她说完了。只有在后台才推，前台有界面看
     func reply(session: String, preview: String) {
         guard !AppVisibility.isForeground else { return }
+        // 总开关 / 分类开关关着就别发（`设置 → 通用 → 通知` 那四行）
+        guard NearNotifyPrefs.allows(NearNotifyPrefs.doneKey) else { return }
         let t = preview.replacingOccurrences(of: "\n", with: " ")
         // 没有会话名时拿**应用名**兜底，所以这里跟着 Info.plist 走，
         // 不写死名字 —— 改一次应用名，通知标题自动跟上
@@ -94,6 +96,7 @@ final class Notifier {
 
     func failed(_ why: String) {
         guard !AppVisibility.isForeground else { return }
+        guard NearNotifyPrefs.allows(NearNotifyPrefs.failKey) else { return }
         Task { await post(title: "这轮没弄成", body: String(why.prefix(120)), id: "near.fail") }
     }
 
@@ -111,6 +114,7 @@ final class Notifier {
     /// 跟「说完了」是两回事：说完了可以不催，**卡住了必须叫人**
     func needsApproval(tool: String?, reason: String?) {
         guard !AppVisibility.isForeground else { return }
+        guard NearNotifyPrefs.allows(NearNotifyPrefs.approvalKey) else { return }
         var bits: [String] = []
         if let tool, !tool.isEmpty { bits.append("她要跑「\(tool)」") }
         else { bits.append("她要你确认一下") }
@@ -129,6 +133,7 @@ final class Notifier {
     /// id 也要分开 —— 同一个 id 会互相顶掉
     func hasQuestion(text: String) {
         guard !AppVisibility.isForeground else { return }
+        guard NearNotifyPrefs.allows(NearNotifyPrefs.questionKey) else { return }
         Task {
             await post(title: "问你一句", body: String(text.prefix(90)),
                        id: "near.question")
@@ -140,4 +145,42 @@ final class Notifier {
 enum AppVisibility {
     /// 默认当后台：只有 RootView 明确报告 active 才改
     static var isForeground = true
+}
+
+// MARK: - 四类通知的开关
+
+/// 四类通知各自的开关（`设置 → 通用 → 通知` 那四行）。
+///
+/// **默认全开**：以前这四类是无条件发的，主人没说话就不该改他的行为。
+/// 存在 UserDefaults（App 偏好，不是引擎值）。
+///
+/// 为什么单独一个 enum 而不是塞进 `AppStore.toggles`：`Notifier` 是
+/// 非隔离的（`Task` 里调），读不了 `@Published` 的字典 —— 那边读
+/// 会撞并发。UserDefaults 本身线程安全，从这里读最省事
+enum NearNotifyPrefs {
+
+    /// 四类 + 总开关的 key。跟 `SettingsData.notifyPage` 那几行的 toggle key 对上
+    static let masterKey = "notify.master"
+    static let doneKey = "notify.done"
+    static let failKey = "notify.fail"
+    static let approvalKey = "notify.approval"
+    static let questionKey = "notify.question"
+
+    static func isOn(_ key: String) -> Bool {
+        // 没写过 = 默认开（`object(forKey:)` 为 nil 说明没设置过）
+        let d = UserDefaults.standard
+        if d.object(forKey: "near." + key) == nil { return true }
+        return d.bool(forKey: "near." + key)
+    }
+
+    /// 总开关 + 分类开关都开着才算开
+    static func allows(_ categoryKey: String) -> Bool {
+        guard isOn(masterKey) else { return false }
+        return isOn(categoryKey)
+    }
+
+    /// 写一个（`AppStore` 的 toggle binding 会调）
+    static func set(_ key: String, _ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "near." + key)
+    }
 }

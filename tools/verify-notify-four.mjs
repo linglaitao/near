@@ -48,13 +48,22 @@ const rules = {
   // 真的接进了状态写入点
   wired: (s) => /case \.waitingApproval:[\s\S]{0,300}?needsApproval\(/.test(s)
     && /case \.waitingQuestion:[\s\S]{0,300}?hasQuestion\(/.test(s),
+  // **四类开关要真生效**：每类发之前都要过 `allows(NearNotifyPrefs.xxxKey)`
+  // 只看调用点 —— 常量的声明（`static let doneKey = …`）本身就含这个串，
+  // 拿 `includes` 去查全会是 true（这条第一版就栽了）
+  gatedDone: (s) => s.includes("NearNotifyPrefs.allows(NearNotifyPrefs.doneKey)"),
+  gatedFour: (s) =>
+    ["doneKey", "failKey", "approvalKey", "questionKey"]
+      .filter((k) => s.includes("NearNotifyPrefs.allows(NearNotifyPrefs." + k + ")")).length === 4,
+  allowsMaster: (s) => /guard isOn\(masterKey\)/.test(s),
 };
 
 const cases = [
   { name: "① 现状", notifier, store, want: {
       hasApproval: true, hasQuestion: true, hasReply: true, hasFailed: true,
       hasEngine: true, separateIds: true, quietInForeground: true,
-      onlyOnChange: true, carriesTool: true, wired: true } },
+      onlyOnChange: true, carriesTool: true, wired: true,
+      gatedDone: true, gatedFour: true, allowsMaster: true } },
   { name: "② 审批通知没写（卡住了不叫人）",
     notifier: notifier.replace("func needsApproval(", "func needsApprovalX("),
     store, want: { hasApproval: false } },
@@ -79,13 +88,30 @@ const cases = [
   { name: "⑧ 写了但没接进状态写入点",
     notifier, store: store.replace("needsApproval(tool: a?.toolName, reason: a?.reason)", "// 没接"),
     want: { wired: false } },
+  { name: "⑨ 四类开关少接一类（那一类永远发）",
+    notifier: notifier.replace("NearNotifyPrefs.allows(NearNotifyPrefs.questionKey)", "true"),
+    store, want: { gatedFour: false } },
+  { name: "⑩ 总开关没接（关了一类别的还在推）",
+    // 把 allows 里那行总开关闸去掉 —— 就是「只看分类、不看总开关」的退化写法
+    notifier: notifier.replace("guard isOn(masterKey) else { return false }", "// 不看总开关"),
+    store, want: { allowsMaster: false } },
 ];
 
 let bad = 0;
 for (const c of cases) {
   const got = {};
-  for (const k of Object.keys(rules)) got[k] = rules[k](/^(has|separate|quiet|carries)/.test(k) ? c.notifier : c.store);
-  // 上面几个判据里 separateIds/quietInForeground 读 notifier，其余 wired/onlyOnChange 读 store
+  // 分发：读**通知侧正文**的判据给 notifier（四类、id、前台闸、工具名、四类开关），
+  // 读**调用点**的给 store（onlyOnChange、wired）。
+  // 原来只列了 has/separate/quiet/carries —— 后来加的 gated/allows 全被派给了 store，
+  // 于是永远 false。按「看哪一边」显式写，别靠前缀猜
+  const fromNotifier = new Set([
+    "hasApproval", "hasQuestion", "hasReply", "hasFailed", "hasEngine",
+    "separateIds", "quietInForeground", "carriesTool",
+    "gatedDone", "gatedFour", "allowsMaster",
+  ]);
+  for (const k of Object.keys(rules)) {
+    got[k] = rules[k](fromNotifier.has(k) ? c.notifier : c.store);
+  }
   for (const k of Object.keys(c.want)) {
     const ok = got[k] === c.want[k];
     if (!ok) bad++;

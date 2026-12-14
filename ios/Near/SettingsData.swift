@@ -459,12 +459,27 @@ enum SettingsData {
     // 通知/朗读/语音输入根本没有代码去读它。按「不许留死开关」的规矩，
     // 一律改成明确说清楚，不再给一个按下去什么都不发生的开关
 
+    /// **通知这页现在是真的了。** 以前两行都写「App 未实现」——
+    /// 但 `Notifier` 早就有了（授权 + 四类通知），缺的只是「让主人关掉某一类」。
+    ///
+    /// 四类的 key 跟 `NearNotifyPrefs` 那几个常量一一对应；
+    /// 写进 UserDefaults 后 `Notifier` 发之前会读它
     static let notifyPage = SettingPage(title: "通知", groups: [
+        SettingGroup(title: "四类通知", rows: [
+            SettingRow(label: "总开关", kind: .toggle(key: "notify.master", on: true),
+                       desc: "关掉就全静音 —— 只有 App 不在前台时才发", value: "开"),
+            SettingRow(label: "任务完成", kind: .toggle(key: "notify.done", on: true),
+                       desc: "她说完了一轮回复", value: "开"),
+            SettingRow(label: "任务失败", kind: .toggle(key: "notify.fail", on: true),
+                       desc: "这一轮没弄成，要说原因", value: "开"),
+            SettingRow(label: "需要确认", kind: .toggle(key: "notify.approval", on: true),
+                       desc: "审批卡：她要跑命令 / 改文件，卡住等你点头", value: "开"),
+            SettingRow(label: "有新问题", kind: .toggle(key: "notify.question", on: true),
+                       desc: "提问卡：她有个问题要问你", value: "开")
+        ]),
         SettingGroup(rows: [
-            SettingRow(label: "通知", kind: .readonly(value: "App 未实现"),
-                                                   desc: "通知权限和发送都还没写，现在改成开也不会有通知",
-                       value: "App 未实现"),
-            SettingRow(label: "跳系统设置", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "跳系统设置", kind: .action(cta: "去", go: nil),
+                       desc: "通知权限没给时，从这儿跳过去")
         ])
     ])
 

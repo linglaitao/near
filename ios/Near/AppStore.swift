@@ -2445,8 +2445,25 @@ final class AppStore: ObservableObject {
 
     func binding(toggle key: String, fallback: Bool) -> Binding<Bool> {
         Binding(
-            get: { [weak self] in self?.toggles[key] ?? fallback },
-            set: { [weak self] v in self?.toggles[key] = v }
+            // **通知开关走 `NearNotifyPrefs`（UserDefaults 直存）。**
+            //
+            // `Notifier` 在 `Task` 里跑、不是 `@MainActor`，读不了这个
+            // `@Published` 字典。所以两边共享 UserDefaults ——
+            // 开关写进去，`Notifier` 发之前读一遍
+            get: { [weak self] in
+                if key.hasPrefix("notify.") {
+                    let d = UserDefaults.standard
+                    if d.object(forKey: "near." + key) == nil { return fallback }
+                    return d.bool(forKey: "near." + key)
+                }
+                return self?.toggles[key] ?? fallback
+            },
+            set: { [weak self] v in
+                if key.hasPrefix("notify.") {
+                    NearNotifyPrefs.set(key, v)
+                }
+                self?.toggles[key] = v
+            }
         )
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
 
@@ -545,6 +546,17 @@ struct SettingsView: View {
                     editingRow = r
                     editText = ChatService.shared.modelName
                     showEditor = true
+                    return
+                }
+                // **通知权限没给时的引导。** 以前这行是「App 未实现」——
+                // 现在跳 App 自己的设置页（比跳设置首页少翻四层）
+                if r.label == "跳系统设置" {
+                    if let u = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(u)
+                        showToast("跳到系统设置了，回来点一下就知道有没有生效")
+                    } else {
+                        showToast("跳不过去（系统没给这个地址）")
+                    }
                     return
                 }
                 if let go = go { push(go) } else { showToast("\(r.label)还没接上") }
