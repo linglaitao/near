@@ -3102,7 +3102,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                             // **不 await 它。** 回补是旁路：这一帧照常往下走，
                             // 补回来的那几条会经同一个 reducer 落地（seq 去重兜底）
                             Task { @MainActor [weak self] in
-                                await self?.repairGap(sessionId: sessionId, from: from, to: to)
+                                // **`sessionId` 在这层是可选属性，要拆开** ——
+                                // 直接传会报 `value of optional type 'String?' must be unwrapped`
+                                guard let sid = self?.sessionId, !sid.isEmpty else { return }
+                                await self?.repairGap(sessionId: sid, from: from, to: to)
                             }
                         }
                         followCursor = seq

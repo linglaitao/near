@@ -219,26 +219,33 @@ enum SettingsData {
     /// **不放任何写死的数字**（写死就是编，编出来的数比空着更糟）
     static let usagePage = SettingPage(title: "用量明细", groups: [
         SettingGroup(title: "这一轮累计", rows: [
-            SettingRow(label: "输入", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "tokenUsage.totals.uncachedInputTokens —— 没走缓存的那部分"),
-            SettingRow(label: "输出", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "tokenUsage.totals.outputTokens"),
-            SettingRow(label: "命中缓存", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "tokenUsage.totals.cacheReadTokens，这部分最便宜")
+            SettingRow(label: "输入", kind: .readonly(value: "读引擎"),
+                       desc: "tokenUsage.totals.uncachedInputTokens —— 没走缓存的那部分",
+                       value: "读引擎"),
+            SettingRow(label: "输出", kind: .readonly(value: "读引擎"),
+                       desc: "tokenUsage.totals.outputTokens",
+                       value: "读引擎"),
+            SettingRow(label: "命中缓存", kind: .readonly(value: "读引擎"),
+                       desc: "tokenUsage.totals.cacheReadTokens，这部分最便宜",
+                       value: "读引擎")
         ]),
         SettingGroup(title: "上下文占用", rows: [
-            SettingRow(label: "系统提示", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "contextBreakdown.breakdown.systemTokens"),
-            SettingRow(label: "工具定义", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "contextBreakdown.breakdown.toolsTokens —— 工具越多这块越大"),
-            SettingRow(label: "对话正文", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "contextBreakdown.breakdown.messageTokens"),
-            SettingRow(label: "窗口", kind: .readonly(value: "读引擎"), value: "读引擎",
-                       desc: "contextPressure.contextWindow，模型能吃多少")
+            SettingRow(label: "系统提示", kind: .readonly(value: "读引擎"),
+                       desc: "contextBreakdown.breakdown.systemTokens",
+                       value: "读引擎"),
+            SettingRow(label: "工具定义", kind: .readonly(value: "读引擎"),
+                       desc: "contextBreakdown.breakdown.toolsTokens —— 工具越多这块越大",
+                       value: "读引擎"),
+            SettingRow(label: "对话正文", kind: .readonly(value: "读引擎"),
+                       desc: "contextBreakdown.breakdown.messageTokens",
+                       value: "读引擎"),
+            SettingRow(label: "窗口", kind: .readonly(value: "读引擎"),
+                       desc: "contextPressure.contextWindow，模型能吃多少",
+                       value: "读引擎")
         ]),
         SettingGroup(rows: [
-            SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"), value: "—",
-                       desc: "token 数是引擎报的，钱的事它不管")
+            SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"),
+                       desc: "token 数是引擎报的，钱的事它不管", value: "—")
         ])
     ])
 

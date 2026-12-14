@@ -28,8 +28,11 @@ struct PluginPage: View {
             // 免得主人点了半天才发现「装不了」
             boundaries
 
-            if let err = list.lastError, list.plugins.isEmpty {
-                errorCard(err)
+            if list.lastError != nil, list.plugins.isEmpty {
+                // `errorCard` 是 computed property（没参数），不是函数 ——
+                // 这里原来写成 `errorCard(err)`，编译报
+                // `cannot call value of non-function type 'some View'`
+                errorCard
             }
 
             if !list.plugins.isEmpty {
