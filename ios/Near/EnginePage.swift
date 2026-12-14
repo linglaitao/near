@@ -274,7 +274,16 @@ struct EnginePage: View {
         if store.unknownEvents.isEmpty {
             lines.append("没有。引擎发过来的帧都认出来了")
         } else {
-            for e in store.unknownEvents { lines.append("· " + e) }
+            // **`unknownEvents` 里是结构体，不是字符串**（`UnknownEvent`：
+            // `at` / `type` / `summary`）。直接 `"· " + e` 编不过：
+            // binary operator '+' cannot be applied to 'String' 和 'UnknownEvent'
+            //
+            // 诊断包里要的是「哪个类型、出现几次」—— 逐个列 `summary` 会把
+            // 300 字符的原始 JSON 灌进文件，几十条就是几十 KB 噪声
+            for e in store.unknownEvents {
+                let t = e.type.isEmpty ? "（没给类型）" : e.type
+                lines.append("· \(t)  @ \(Self.shortTime(e.at))")
+            }
         }
 
         head("分片类型")
@@ -310,6 +319,17 @@ struct EnginePage: View {
                 }
             }
         }
+    }
+
+    /// 诊断包里用的短时间（`06:44:12`）。
+    ///
+    /// **不用 `ISO8601DateFormatter` 造静态实例**：那样每个文件一份 formatter，
+    /// 而且 `DateFormatter` 不是线程安全的。诊断包只在主线程拼一次，
+    /// 就地造一个、用完丢掉最省事
+    private static func shortTime(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: d)
     }
 
     /// 机型标识。`uname` 的 `machine` 比 `UIDevice.model` 细（后者全是 "iPhone"）

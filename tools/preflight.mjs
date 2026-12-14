@@ -60,6 +60,7 @@ const CHECKS = [
   ['反向验证 · 没有死开关', 'tools/verify-no-dead-toggles.mjs', null],
   ['反向验证 · 非隔离类不裸写 @Published', 'tools/verify-unisolated-published.mjs', null],
   ['反向验证 · 相邻构造器之间不缺逗号', 'tools/verify-missing-comma.mjs', null],
+  ['反向验证 · 字符串不拼结构体', 'tools/verify-string-plus-struct.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];
