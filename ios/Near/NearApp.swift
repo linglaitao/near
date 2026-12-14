@@ -57,17 +57,21 @@ struct NearApp: App {
                         // 没 describe 过的话 `namespace("mcp-manager")` 是 nil，
                         // 登记会静默跳过 —— 先把设置拉一遍
                         await EngineSettings.shared.refresh()
-                        // MCP 的端口是 .ready 回调里才有的，通常几十毫秒，
-                        // 但别赌，等一小会儿
+                        // **等端口，更要等"登记真的写进去"。**
+                        //
+                        // 原来这个循环 break 出去就 `return` —— 它等的是**端口**
+                        // 不是**登记成功**。而端口几十毫秒就有，于是第一轮就冲出去
+                        // 调一次 sync 然后收工：那一刻引擎可能刚起、describe 还没
+                        // 落地，登记失败就再也没人重试（`AppStore` 那条引擎 ready
+                        // 链里也没有这一步），整个生命周期都不登记
                         for _ in 0..<12 {
                             let p = NearMCPServer.shared.port
                             if p > 0 {
-                                await NearMCPRegister.sync(port: p)
-                                return
+                                if await NearMCPRegister.sync(port: p) { return }
                             }
                             try? await Task.sleep(nanoseconds: 250_000_000)
                         }
-                        NSLog("[near-mcp] 3 秒内没拿到端口，这次不登记了")
+                        NSLog("[near-mcp] 3 秒内没登记成功，交给引擎 ready 那一轮再对账")
                     }
                 }
             }

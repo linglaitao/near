@@ -12,6 +12,9 @@
 //
 // 用法：node tools/ui-check.mjs
 import { readFileSync, readdirSync } from 'node:fs';
+// 模型清单那几条判据住在单独一份模块里，反向验证取同一份 ——
+// 两边各抄一遍就会分家，反向验证验的只是它自己的影子
+import * as rules from './model-catalog-rules.mjs';
 
 const js = readFileSync('ios/Resources/web/live2d.js', 'utf8');
 const store = readFileSync('ios/Near/AppStore.swift', 'utf8');
@@ -113,6 +116,40 @@ check('「开始」把选中的模型真的发出去',
       /store\.modelCatalog\.first \{ \$0\.id == newModel \}/.test(newSheet)
       && /selectModel\(picked\)/.test(newSheet),
       '选了不传 = 看着能选、选了没用');
+
+// ---------- ②b 模型清单的 args 与身份（上一版「换不了模型」的真根因） ----------
+//
+// 主人报：「在前端换不了模型」「前端显示模型 引擎没报」。
+// 两处都错在**照别的接口抄**：
+//   · `session/modelCatalog` 的 args 抄成了 `["_request": [:]]`
+//     —— 那是 `session/list` 的要求，这个接口 `parameters: []`，
+//        多一个字段就是 `gateway/arguments-invalid: unexpected "_request"`，
+//        清单永远空，面板只剩一行「引擎没给模型清单」
+//   · 设置页拿复合 `id`（provider/model）比裸 `currentModelId`，永远不相等
+console.log('\n— 模型清单的 args 与身份 —');
+const settingsSrc = readFileSync('ios/Near/EngineSettings.swift', 'utf8');
+const engineViewSrc = readFileSync('ios/Near/EngineSettingsView.swift', 'utf8');
+// **判据住在 `model-catalog-rules.mjs`，不在这儿。**
+//
+// 上一版反向验证自己抄了一份正则，两边逐渐分家：ui-check 收紧了、
+// 反向验证还在用宽松版，于是「把错抄回去」时一个说红一个说绿 ——
+// 反向验证验的是真断言还是它自己的影子，就说不清了
+check('session/modelCatalog 的 args 是空对象（不带 _request）',
+      rules.modelCatalogArgsOk(settingsSrc),
+      '`_request` 是 session/list 的要求；这个接口 parameters: []，'
+        + '多一个字段就是 unexpected "_request" → 清单永远空');
+check('清单失败不静默 return（要写进 modelCatalogError）',
+      rules.writesCatalogError(settingsSrc),
+      '原来 `guard ... else { return }` 连 lastWriteError 都不写');
+check('界面读 modelCatalogError（不是只写不读）',
+      rules.readsCatalogError(engineViewSrc, chat),
+      'lastWriteError 就是这么变成死字段的：写进去，没人读');
+check('设置页的选中态比的是 provider + modelId（不是复合 id 比裸 id）',
+      rules.identityOk(engineViewSrc),
+      '复合键比裸值永远不相等 → 勾选永不亮、当前项永不禁用');
+check('清单空了有「重新拉一次」的自救入口',
+      rules.hasReload(store, chat),
+      '清单只在引擎 running 时拉一次，失败就再也没有第二次机会');
 check('新会话面板的权限档读引擎真值（不再写死「完全权限」）',
       !/Text\("完全权限"\)/.test(newSheet) && /store\.currentMode\.shortName/.test(newSheet),
       '写死的「完全权限」在引擎是只读时就是假信息');
@@ -283,7 +320,6 @@ check('死函数 switchRow 已删',
 // 视图不能直接碰 EngineSettings（@MainActor），清单镜像在 store 里
 check('走引擎时模型列引擎真清单（store.modelCatalog）',
       /if engineMode \{[\s\S]{0,400}let catalog = store\.modelCatalog/.test(chat));
-const settingsSrc = readFileSync('ios/Near/EngineSettings.swift', 'utf8');
 check('选模型真发 settings/update（provider + model 一起写）',
       /await store\.selectModel\(m\)/.test(chat) &&
       /func selectModel\(_ id: String, provider: String\) async/.test(settingsSrc) &&

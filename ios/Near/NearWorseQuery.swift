@@ -513,19 +513,37 @@ enum NearWorseQuery {
     // 「这台机器上都有哪些容器」，它直接把路径回给你 —— 不碰任何文件内容，
     // 也不改自己的 Caches。所以它比 `grantAccess` 安全得多，单独一条路。
     //
-    // class 口径照 `WQAccess.m:1033` 的 `1...14`：
-    //   1 = 用户 App（我们要的就是这个）
-    //   2 = App 扩展（share extension、widget 那些）
-    //   3 = 系统 daemon 的容器
-    //   … 其余到 14 是各种系统域
-    // 具体哪个号对应什么，苹果没公开文档，只能按实测：**1 号最多、最像 App**。
+    // **三位一体的口径，缺一个就是 0 个容器。** 主人装上一版报了
+    // 「系统没回任何容器」—— 根因不在私有符号（那些都取到了），而在这三处：
+    //
+    //   ① **class 要扫 1...14，不是 1、2。**
+    //      WQManager 原话（`WQAccess.m:1012-1015`）："Classes are not relied on:
+    //      every class is asked and paths are sorted by their parent."
+    //      class 号会随系统版本漂移，能不能列到别人的容器取决于**签名权限**，
+    //      跟 class 无关。只扫 1、2 拿到 0 或 1 个是必然
+    //   ② **要按三个根分组。** 根见 `roots`（`WQAccess.m:850-855`）。
+    //      不在三根里的路径（AppGroup 等）不算 App 容器，直接丢
+    //   ③ **路径要 norm 到 `/private/var/...`。** `wq_norm`（`WQAccess.m:321-326`）
+    //      干的就是这件事。不做的话拿到 `/private/var/...` 而根写 `/var/...`，
+    //      `parent == root` 永远不成立 —— **每一条路都"成功"返回 0 个**，
+    //      静默失败，最难查
+    //
+    // **还要一层降级。** WQ 的判据是 `[listed[roots[0]] count] > 1`
+    // （`WQAccess.m:1298`，注意是 `>` 不是 `>=`）：只回本 App 自己那一个容器
+    // 等于没放开，必须降级到 LaunchServices API。iOS 26+ 上这条极常见
+
+    /// 三个容器根。顺序有意义（`roots[0]` 是 App，判据只看它）
+    static let rootApplication = "/private/var/mobile/Containers/Data/Application"
+    static let rootPluginKit = "/private/var/mobile/Containers/Data/PluginKitPlugin"
+    static let rootDaemon = "/private/var/mobile/Containers/Data/InternalDaemon"
+    static let roots: [String] = [rootApplication, rootPluginKit, rootDaemon]
 
     /// 一个容器。给界面和模型都能读的扁平结构
     struct Container: Identifiable, Equatable {
         var id: String { path }
-        /// 容器根目录，例如 `/var/mobile/Containers/Data/Application/<uuid>`
+        /// 容器根目录，**已 norm 成 `/private/var/...`**
         var path: String
-        /// 枚举时它属于哪个 class（1 通常是 App）
+        /// 枚举时它属于哪个 class（1 通常是 App；走 LaunchServices 来的填 0）
         var cls: UInt64
         /// 路径末尾那一段（`<uuid>` 或 bundle 目录名）
         var name: String { (path as NSString).lastPathComponent }
@@ -533,39 +551,120 @@ enum NearWorseQuery {
         var parent: String { (path as NSString).deletingLastPathComponent }
     }
 
-    /// 枚举一次。**同步、几十毫秒**，不申请任何扩展、不碰 Caches
+    /// 路径归一。**必须跟 `roots` 用同一个函数**，否则两边写法一不一致就全军覆没。
     ///
-    /// - Parameter classes: 要扫哪几个 class，默认 1（App）+ 2（扩展）
-    /// - Returns: 成功给清单（可能是空数组：系统封了）；失败给一句话
-    static func listContainers(classes: [UInt64] = [1, 2]) -> Fallible<[Container]> {
+    /// 等价 `wq_norm`（`WQAccess.m:321-326`）：`standardizingPath` + `/var` → `/private/var`。
+    /// 双向幂等 —— 传进来已经是 `/private/var` 的原样返回
+    static func norm(_ raw: String) -> String {
+        guard !raw.isEmpty else { return raw }
+        var p = (raw as NSString).standardizingPath
+        if p == "/var" { p = "/private/var" }
+        else if p.hasPrefix("/var/") { p = "/private" + p }
+        return p
+    }
+
+    /// 枚举一次。
+    ///
+    /// - Returns: 成功给清单；失败给一句话。
+    ///   **`trail` 带上每一路分别回了什么** —— 主人再报「0 个」时，
+    ///   界面上直接能看出断在第几路，不用再猜一轮
+    static func listContainers() -> Fallible<[Container]> {
+        let report = listContainersReport()
+        return report.list
+    }
+
+    /// 带过程记录的版本（`SandboxPage` 用它显示「断了在哪一步」）
+    static func listContainersReport() -> (list: Fallible<[Container]>, trail: [String]) {
+        var trail: [String] = []
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        trail.append("iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+            + " \(osBuildNumber())")
+
+        // ① containermanager，扫 1...14
+        let m = mcmList()
+        trail.append(m.note)
+        let mcmApps = m.list.filter { $0.parent == rootApplication }.count
+        // 判据同 `WQAccess.m:1298`：**> 1** 才采信。
+        // 只有自己那一个容器 = 没放开，必须降级
+        if mcmApps > 1 {
+            trail.append("采用 containermanager（App 容器 \(mcmApps) 个）")
+            return (.ok(m.list), trail)
+        }
+        trail.append("containermanager 只给了 \(mcmApps) 个 App 容器（> 1 才采信），降级")
+        trail.append("降级目标：LaunchServices 路线（iOS 27 上系统域可达性变了，没做）")
+        // ② LaunchServices 那一路还没做 —— 如实说，不假装扫过。
+        //    WQ 的 lsapi 路线见 `WQAccess.m:967-1010`，需要 objc_msgSend + LSApplicationWorkspace；
+        //    再往下的 csstore / inode 全盘扫代价更大（分钟到小时级）。
+        //    这三路都排在这个文件之后再做，先把「扫 1..14 + 分组 + norm」这三件事对上台
+        if !m.list.isEmpty {
+            trail.append("返回 containermanager 拿到的 \(m.list.count) 个（不完整，仅作参考）")
+            return (.ok(m.list), trail)
+        }
+        let why = m.note + (symbols == nil
+            ? "；私有符号一层就没过（这个系统版本对不上）" : "")
+        return (.no(why), trail)
+    }
+
+    /// containermanager 一路：class 扫 1...14，按三根过滤，路径 norm
+    private static func mcmList() -> (list: [Container], note: String) {
         guard let s = symbols else {
-            return .no(handle == nil
-                ? "containermanager 拉不起来（这个系统版本可能没有这个 dylib）"
+            return ([], handle == nil
+                ? "containermanager 拉不起来（这个系统版本可能没这个 dylib）"
                 : "基础私有符号缺了（系统版本对不上）")
         }
         guard let iterate = s.iterate, let getPath = s.getPath else {
-            return .no("枚举用的两个符号取不到（container_query_iterate_results_sync "
+            return ([], "枚举用的两个符号取不到（container_query_iterate_results_sync "
                 + "/ container_object_get_path）—— 这个系统版本上列不了清单")
         }
         var out: [Container] = []
         var seen = Set<String>()
-        for cls in classes {
-            guard let query = s.create() else { continue }
+        var perClass: [String] = []
+        var createFailures: [UInt64] = []
+        var outsideRoots = 0
+
+        // **1...14 全问。** 见 `WQAccess.m:1033`
+        for cls in UInt64(1)...UInt64(14) {
+            guard let query = s.create() else {
+                createFailures.append(cls)
+                continue
+            }
             s.setClass(query, cls)
+            var count = 0
             // **块里只读路径字符串，不碰文件** —— 不 open、不 stat，
-            // 所以这一步不存在「读到别人内容」的问题
+            // 所以这一步不存在「读到别人内容」的问题（同 `WQAccess.m:1039-1047`）
             iterate(query, { obj in
                 guard let cstr = obj.flatMap({ getPath($0) }) else { return true }
-                let p = String(cString: cstr)
-                guard !p.isEmpty, !seen.contains(p) else { return true }
-                seen.insert(p)
-                out.append(Container(path: p, cls: cls))
+                let raw = String(cString: cstr)
+                guard !raw.isEmpty else { return true }
+                count += 1
+                let p = norm(raw)
+                let parent = (p as NSString).deletingLastPathComponent
+                // 不在三根里的（AppGroup、SystemData 那些）不是 App 容器
+                guard roots.contains(parent) else {
+                    outsideRoots += 1
+                    return true
+                }
+                if seen.insert(p).inserted {
+                    out.append(Container(path: p, cls: cls))
+                }
                 // **必须 true**：false 会让枚举提前停掉
                 return true
             })
             s.free(query)
+            if count > 0 { perClass.append("\(cls):\(count)") }
         }
-        return .ok(out)
+        out.sort { $0.path < $1.path }
+        let apps = out.filter { $0.parent == rootApplication }.count
+        let plugs = out.filter { $0.parent == rootPluginKit }.count
+        let daemons = out.filter { $0.parent == rootDaemon }.count
+        var note = "containermanager: \(apps) App / \(plugs) 扩展 / \(daemons) daemon"
+        note += "（按 class " + (perClass.isEmpty ? "none" : perClass.joined(separator: " ")) + "）"
+        if !createFailures.isEmpty {
+            note += "；create() 失败 class "
+                + createFailures.map(String.init).joined(separator: ",")
+        }
+        if outsideRoots > 0 { note += "；非三根的 \(outsideRoots) 个未计入" }
+        return (out, note)
     }
 
     /// 按 class 分堆计数，给界面一句话用

@@ -955,6 +955,8 @@ final class AppStore: ObservableObject {
         // 设置页能读是因为它整个 `struct` 都标了 `@MainActor`
         let catalog = settings.modelCatalog
         if modelCatalog.map(\.id) != catalog.map(\.id) { modelCatalog = catalog }
+        let catalogErr = settings.modelCatalogError
+        if modelCatalogError != catalogErr { modelCatalogError = catalogErr }
         let cur = settings.currentModelId ?? ""
         if currentModelId != cur { currentModelId = cur }
         let prov = settings.currentProvider ?? ""
@@ -981,6 +983,10 @@ final class AppStore: ObservableObject {
 
     /// 引擎支持的模型清单（跨 provider，`EngineModelEntry.provider` 说明属于哪家）
     @Published private(set) var modelCatalog: [EngineModelEntry] = []
+    /// **清单为什么是空的**（`session/modelCatalog` 失败原因）。
+    ///
+    /// 「引擎没模型」和「请求被拒」在界面上长得一样，但治的方向相反
+    @Published private(set) var modelCatalogError: String?
     /// 引擎现在用的模型 id（`agent-default-model.model`）
     @Published private(set) var currentModelId: String = ""
     /// 引擎现在用的 provider（`agent-default-model.provider`）——
@@ -999,7 +1005,30 @@ final class AppStore: ObservableObject {
             return
         }
         approvalNotice = nil
+        // **写完重读清单，不靠回包猜。**
+        //
+        // `settings/update` 的 schema 里 `model` / `provider` 都是 `z.string()`，
+        // **不校验这个模型存不存在**（实测：写 `no-such-model` 也回 ok:true）。
+        // 所以「写成功」不等于「切成了一个能用的模型」——
+        // 只有重读一次 catalog、看目标还在不在 `routableProviders` 里，才算真的切了
+        await EngineSettings.shared.refresh()
+        await EngineSettings.shared.refreshModelCatalog()
         refreshModelTitle()
+    }
+
+    /// **重拉模型清单。** 清单空了或者主人想刷新时点这个。
+    ///
+    /// 原来没有这个入口：清单只在引擎 `.running` 那一次拉
+    /// （`AppStore.swift:1240`），失败就再也没有第二次机会
+    @MainActor
+    func reloadModelCatalog() async {
+        await EngineSettings.shared.refreshModelCatalog()
+        refreshModelTitle()
+        if let why = EngineSettings.shared.modelCatalogError {
+            approvalNotice = why
+        } else if modelCatalog.isEmpty {
+            approvalNotice = "清单拉到了，但引擎里一个可路由的模型都没有 —— 去引擎设置里配 provider 或 key"
+        }
     }
 
     /// 当前权限档 → `currentMode`。
@@ -1218,6 +1247,17 @@ final class AppStore: ObservableObject {
                         // 引擎起来了才是拉真值的时候：模型清单 + 权限档。
                         // 之前这两样都是写死的假数据，界线就在这儿
                         await EngineSettings.shared.refresh()
+                        // **MCP 端点对账。**
+                        //
+                        // 引擎每次重启都会从 settings document 读回
+                        // `mcp-manager.servers.near-local.url`；而 App 这边的
+                        // listener 是在 `NearApp.init` 里就 start 的 —— 端口拿到
+                        // 的那一刻引擎还没起来，`settings/describe` 也还没回来，
+                        // 那次登记必然放弃。这里是**唯一"引擎确定活着、settings
+                        // 确定读得到"的时刻**，必须补一次，否则整个生命周期
+                        // 都不会再登记（模型看不见任何工具 —— 主人报的
+                        // 「模型自己都不知道自己能调用」）
+                        await NearMCPRegister.ensureRegistered()
                         await EnginePermission.shared.refreshCatalog()
                         // **权限档也自愈。** 引擎记的默认档可能是已经被删掉的
                         // 僵尸值 —— 它不报错，只是每次新建会话都回落。

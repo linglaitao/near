@@ -420,12 +420,42 @@ final class EngineSettings: ObservableObject {
 
     // MARK: 读
 
+    /// 正在跑的那一次 refresh。并发调用者**等同一个 Task**，而不是空跑返回。
+    ///
+    /// 原来这里是 `guard !loading else { return }` —— 并发调用方拿到的是
+    /// 「什么都没发生」，而调用方（`NearMCPRegister.sync` 要判 mcp-manager
+    /// 这个域在不在）会据此认为「namespaces 就是空的」。
+    /// 引擎变 `.running` 那一刻 `AppStore` 和 `NearApp` 两条链都会 refresh，
+    /// 撞上就是必现
+    private var refreshInFlight: Task<Void, Never>?
+    /// 正在跑的那一次 refresh 的票号。
+    ///
+    /// **`Task` 不能直接用 `==` 比**（它不 Equatable），所以用一张票：
+    /// 只有「自己起的那一趟」才清 `refreshInFlight`，
+    /// 否则会把别人刚起的那份清掉、下一轮又多起一次
+    private var refreshTicket: UInt64 = 0
+
     /// 拉一次 `settings/describe`。
     ///
     /// 不抛错：失败落 `lastError`，界面只读 `namespaces` / `lastError` 两个状态
     func refresh() async {
-        guard !loading else { return }
+        if let running = refreshInFlight {
+            await running.value
+            return
+        }
+        refreshTicket &+= 1
+        let mine = refreshTicket
+        let task = Task { @MainActor in await self.performRefresh() }
+        refreshInFlight = task
+        await task.value
+        if refreshTicket == mine { refreshInFlight = nil }
+    }
 
+    private func performRefresh() async {
+        // **不再需要 `guard !loading`。** 它原来是为了防重入，而现在
+        // `refresh()` 已经把并发调用者并到同一个 Task 上了 —— 这层已经串行。
+        // 留着它反而是个坑：一旦某条路径绕过 `refresh()` 直接进来，
+        // 它又会「静默空跑」，而那正是要修的病
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else {
             lastError = "引擎没跑（没有 baseUrl / token），设置读不到"
@@ -586,6 +616,13 @@ final class EngineSettings: ObservableObject {
     ///   ③ 名字和说明都是引擎给的
     ///   ④ 起不来的 provider 出现在 `failures` 里，可以如实显示
     @Published private(set) var modelCatalog: [EngineModelEntry] = []
+    /// **清单为什么是空的。**
+    ///
+    /// 界面上一句「引擎没给模型清单」把两件事混成了一件：
+    ///   · 引擎真没模型（要去配 provider / key）
+    ///   · 请求被拒 / 引擎没起（要去修别的地方）
+    /// 这两件治的方向完全相反。所以失败原因单独存一份给界面读
+    @Published private(set) var modelCatalogError: String?
     /// 引擎报的「这个 provider 起不来」的原因（`failures`）
     @Published private(set) var modelFailures: [String] = []
     /// 引擎当前的默认 provider + model（`default`）
@@ -596,14 +633,35 @@ final class EngineSettings: ObservableObject {
     @MainActor
     func refreshModelCatalog() async {
         guard let base = NearEngine.shared.baseUrl,
-              let token = NearEngine.shared.token else { return }
+              let token = NearEngine.shared.token else {
+            lastWriteError = "引擎没跑，模型清单读不到"
+            return
+        }
         do {
             let reply = try await EngineState.shared.httpClient.call(
                 base: base, token: token,
                 endpoint: "session/modelCatalog",
-                args: ["_request": [String: Any]()]
+                // **args 必须是空对象，不能包一层 `_request`。**
+                //
+                // 这个接口的 descriptor 是 `parameters: []`
+                // （`dsh-api-session-controller/lib/typert.host.js:2200-2212`），
+                // 严格字段匹配 —— 多一个字段就直接回：
+                //   `gateway/arguments-invalid: unexpected "_request"`
+                //
+                // 我原来这里是照 `session/list` 抄的 `["_request": [:]]`。
+                // 但那是**另一个接口**的要求（`session/list` 确实要 `_request`，
+                // 少了会报 `missing "_request"`）。抄错一次的结果是：
+                // 清单永远是空 → 面板只渲染一行「引擎没给模型清单」→ 主人点不到任何模型
+                // （他的原话：「在前端换不了模型」「前端显示模型 引擎没报」）
+                args: [:]
             )
-            guard let value = reply.value as? [String: Any] else { return }
+            guard let value = reply.value as? [String: Any] else {
+                // **不许静默 return。** 原来这里连 lastWriteError 都不写，
+                // 界面上「引擎没给模型清单」和「RPC 被拒」长得一模一样，
+                // 排查时只能靠猜
+                lastWriteError = "modelCatalog 回包不是对象（引擎版本对不上？）"
+                return
+            }
             var out: [EngineModelEntry] = []
             for group in value["groups"] as? [[String: Any]] ?? [] {
                 let gid = group["id"] as? String ?? ""
@@ -625,6 +683,7 @@ final class EngineSettings: ObservableObject {
                 }
             }
             modelCatalog = out
+            modelCatalogError = out.isEmpty ? "引擎回了清单，但里面一个模型都没有" : nil
             modelFailures = (value["failures"] as? [[String: Any]] ?? []).compactMap { f in
                 guard let n = f["name"] as? String ?? (f["id"] as? String) else { return nil }
                 let m = (f["message"] as? String) ?? ""
@@ -635,17 +694,33 @@ final class EngineSettings: ObservableObject {
                 engineDefaultModel = d["model"] as? String ?? ""
             }
         } catch {
-            lastWriteError = Self.describe(error)
+            // **失败要说清是失败。** 界面上「引擎没模型」和「RPC 被拒」
+            // 是两件完全不同的事（一个要换模型、一个要修请求），
+            // 原来两种都显示成同一句「引擎没给模型清单」
+            let why = Self.describe(error)
+            modelCatalogError = "清单拉不到：\(why)"
+            lastWriteError = why
         }
     }
     var currentProvider: String? { string("agent-default-model", "provider") }
     var currentModelId: String? { string("agent-default-model", "model") }
     var currentReasoningEffort: String? { string("agent-default-model", "reasoningEffort") }
 
-    /// 当前模型在清单里的那一条（拿不到就 nil，界面别编一个）
+    /// **当前模型在清单里的那一条。**
+    ///
+    /// 判据要跟 `EngineModelEntry` 的身份一致：**provider + modelId 两样都得上**。
+    /// 只比 `modelId` 的话，两家 provider 有同名模型时会拿到别人家那一条，
+    /// 界面上就显示成「用它」但其实 provider 不对
     var currentModelEntry: EngineModelEntry? {
-        guard let id = currentModelId else { return nil }
-        return modelCatalog.first { $0.modelId == id }
+        guard let id = currentModelId, !id.isEmpty else { return nil }
+        let prov = currentProvider ?? ""
+        if let hit = modelCatalog.first(where: { $0.modelId == id && $0.provider == prov }) {
+            return hit
+        }
+        // provider 没配上（引擎给的 settings 里 provider 空）→ 退回只比 modelId，
+        // 但只有唯一一条命中才算，有歧义就老实返回 nil 让界面显示原始 id
+        let loose = modelCatalog.filter { $0.modelId == id }
+        return loose.count == 1 ? loose[0] : nil
     }
 
     /// 切模型 = 一次 `settings/update("agent-default-model", {"provider":…, "model": id})`

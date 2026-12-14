@@ -87,22 +87,45 @@ enum NearMCPRegister {
         return tools.compactMap { $0["name"] as? String }
     }
 
-    /// 登记（或就地更新）一条。失败只打日志，不弹窗、不挡启动
-    static func sync(port: UInt16) async {
+    /// 上一次**成功**写进 mcp-manager 的端口。用来做幂等：值没变就不必再写一遍
+    static let registeredPortKey = "near.mcp.registeredPort"
+
+    /// 登记（或就地更新）一条。
+    ///
+    /// 跟以前三点不同：
+    ///   ① `namespace` 为 nil **不再当成"引擎没有这个域"** —— 先主动 refresh 再判，
+    ///      因为引擎刚起来那几十毫秒里它一定是 nil，那是**时序**不是**事实**。
+    ///      以前这里只 NSLog 一句就 return，而全仓只有 4 个调用点，
+    ///      跳过一次就等于整个生命周期都不登记 —— 模型从此看不见任何工具
+    ///      （主人说的「模型自己都不知道自己能调用」）
+    ///   ② 返回值改成 Bool，调用方知道成没成
+    ///   ③ 成功后把端口记进 UserDefaults，重复调用是幂等空转
+    @discardableResult
+    static func sync(port: UInt16, attempts: Int = 3) async -> Bool {
         guard port > 0 else {
             NSLog("[near-mcp] 端口还是 0，等下一轮再登记")
-            return
+            return false
         }
         // 先握手，通了才登记
         if let why = await probe(port: port) {
             NSLog("[near-mcp] 自测没过（\(why)），这次不登记 —— 让引擎连一个不存在的端点，好过连一个半坏的")
-            return
+            return false
         }
         let settings = EngineSettings.shared
 
-        guard let ns = settings.namespace("mcp-manager") else {
-            NSLog("[near-mcp] 引擎没有 mcp-manager 这个域，跳过登记")
-            return
+        // **这一步是关键。** 引擎起来之前 namespaces 是空的，`namespace()` 必然 nil。
+        // 以前那是「静默放弃」，现在先主动拉一次，还是空就再看几眼
+        var ns = settings.namespace("mcp-manager")
+        var tries = 0
+        while ns == nil, tries < attempts {
+            tries += 1
+            await settings.refresh()
+            ns = settings.namespace("mcp-manager")
+            if ns == nil { try? await Task.sleep(nanoseconds: 400_000_000) }
+        }
+        guard let ns else {
+            NSLog("[near-mcp] 拉 \(attempts) 次仍没有 mcp-manager 这个域，本次不登记（下次引擎 ready / 进前台会再试）")
+            return false
         }
 
         // 先把用户现有的 servers 读出来。
@@ -117,13 +140,25 @@ enum NearMCPRegister {
         if entry["startupTimeoutMs"] == nil { entry["startupTimeoutMs"] = 8000 }
         servers[serverName] = entry
 
+        // **端口和 url 都已经对齐过就别再写了。**
+        // `mcp-manager` 用 `deepEqualJson` 比 entry 快照，同值重写既不 remount
+        // 也不重拉 `tools/list`（`dsh-mcp-manager/lib/index.js:393-398`）——
+        // 写了等于白发一次设置，还会顶一次 revision
+        if UserDefaults.standard.integer(forKey: registeredPortKey) == Int(port),
+           let existing = (ns.value["servers"] as? [String: Any])?[serverName] as? [String: Any],
+           existing["url"] as? String == "http://127.0.0.1:\(port)/mcp" {
+            return true
+        }
+
         let failure = await settings.update(ns: "mcp-manager",
                                             patch: ["servers": servers])
         if let failure {
             NSLog("[near-mcp] 登记失败：\(failure)")
-        } else {
-            NSLog("[near-mcp] 已登记 near-local → http://127.0.0.1:\(port)/mcp")
+            return false
         }
+        UserDefaults.standard.set(Int(port), forKey: registeredPortKey)
+        NSLog("[near-mcp] 已登记 near-local → http://127.0.0.1:\(port)/mcp")
+        return true
     }
 
     /// 撤掉登记（调试用：想知道「工具不在」是不是这条引起的，先关它）
@@ -136,19 +171,31 @@ enum NearMCPRegister {
         NSLog("[near-mcp] 已撤销登记")
     }
 
+    /// **每个"引擎可能刚就绪"的时机都可以无脑调它。** 幂等、便宜、失败只 NSLog。
+    ///
+    /// 跟 `sync` 的区别只有一点：它自己去看端口，调用方不用知道 MCP 起来没
+    static func ensureRegistered() async {
+        let port = await MainActor.run { NearMCPServer.shared.port }
+        guard port > 0 else {
+            NSLog("[near-mcp] 对账时端口还是 0：MCP listener 没起来")
+            return
+        }
+        _ = await sync(port: port)
+    }
+
     /// **让引擎重拉一次工具表。**
     ///
     /// 场景：设置里打开了「读写别的 App 容器」开关 —— 那三条工具这时才进
-    /// `NearAbilityRegistry.builtins`，但引擎手上是上一次 `tools/list` 的缓存，
-    /// 不推它一下，模型要等下次自己刷新才知道多了三条。
+    /// `NearAbilityRegistry.builtins`，但引擎手上是上一次 `tools/list` 的缓存。
     ///
-    /// 做法：把同一个 url **再写一遍**。值没变，但 `settings/update` 会让引擎
-    /// 重读 mcp-manager 这个域，顺带重拉清单。
-    /// 这一下不重连、不重启引擎，代价就是一次设置写。
+    /// **注意：同值重写推不动。** 我上一版注释里说「把同一个 url 再写一遍就会
+    /// 重读 mcp-manager 顺带重拉清单」—— 那是错的。`mcp-manager` 用
+    /// `deepEqualJson` 比 entry 快照，值没变就既不 retire 也不 remount，
+    /// 更不会去拉 `tools/list`（`dsh-mcp-manager/lib/index.js:393-398`）。
+    /// 所以这里先把"已登记端口"的标记清掉，让幂等短路失效，才真的写出一次
     static func reannounceTools() async {
-        let port = await MainActor.run { NearMCPServer.shared.port }
-        guard port > 0 else { return }
-        await sync(port: port)
-        NSLog("[near-mcp] 工具表变了，已推动引擎重拉（port \(port)）")
+        UserDefaults.standard.removeObject(forKey: registeredPortKey)
+        await ensureRegistered()
+        NSLog("[near-mcp] 工具表变了，已重写登记推动引擎重拉")
     }
 }

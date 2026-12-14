@@ -64,10 +64,21 @@ final class NearMCPServer {
 
     func start() {
         guard listener == nil else { return }
-        // 上次成功过的那个排前面 —— 大多数情况第一发就中
-        let last = UInt16(UserDefaults.standard.integer(forKey: Self.lastPortKey))
+        // **上次成功过的那个无条件排第一。**
+        //
+        // 原来这里的条件是 `!candidates.contains(last)` —— 意思是「上次那个号
+        // 不在固定列表里才排前面」。可它十有八九就在列表里（47831~47835），
+        // 于是每次都被丢掉、又从 47831 试起：上次绑 47833、这次绑 47831，
+        // 那条 UserDefaults 记录等于白存。**"我记了端口"和"端口不漂"在这里分了家**
+        //
+        // 顺带把溢出挡住：原写法 `UInt16(Int)` 在值 > 65535 时是**崩溃**，不是 nil
+        let stored = UserDefaults.standard.integer(forKey: Self.lastPortKey)
+        let last = (stored > 0 && stored <= Int(UInt16.max)) ? UInt16(stored) : 0
         var candidates = Self.preferredPorts
-        if last > 0, !candidates.contains(last) { candidates.insert(last, at: 0) }
+        if last > 0 {
+            candidates.removeAll { $0 == last }
+            candidates.insert(last, at: 0)
+        }
         tryListen(candidates, index: 0)
     }
 
@@ -84,9 +95,18 @@ final class NearMCPServer {
             params.allowLocalEndpointReuse = true
             // 绑指定端口。`requiredLocalEndpoint` 同时保证只监听回环，
             // 局域网里别人扫不到
+            //
+            // **不许用 `?? .any` 兜底。** 候选表是编译期常量，`rawValue` 为 nil
+            // 只可能是表被写坏了；兜到 `.any` 就是「悄悄退回随机端口」——
+            // 症状跟端口漂移一模一样，还更难查。宁可跳过这个候选
+            guard let endpointPort = NWEndpoint.Port(rawValue: wanted) else {
+                NSLog("near-mcp: 候选端口 \(wanted) 不合法，跳过")
+                tryListen(candidates, index: index + 1)
+                return
+            }
             params.requiredLocalEndpoint = NWEndpoint.hostPort(
                 host: .ipv4(.loopback),
-                port: NWEndpoint.Port(rawValue: wanted) ?? .any
+                port: endpointPort
             )
             let l = try NWListener(using: params)
             l.newConnectionHandler = { [weak self] conn in
@@ -117,7 +137,7 @@ final class NearMCPServer {
                     //   · 端口是真拿到了才登记（不会写进一个 0）
                     //   · 端口换号（被占用试下一个）时，这里会自动跟着改
                     Task { @MainActor in
-                        await NearMCPRegister.sync(port: p)
+                        await NearMCPRegister.ensureRegistered()
                     }
                 case .failed(let e):
                     NSLog("near-mcp: 端口 \(wanted) 起不来（\(e)），试下一个")
@@ -374,20 +394,22 @@ final class NearMCPServer {
     /// （以前误写 `workspace/AGENTS.md` 那次是全局的，连普通闲聊都被要求「提目标」）
     static var instructions: String {
         // **每一句都要挣自己的位置。** 这段话进每一轮请求的上下文，
-        // 而且排在历史前面 —— 改一个字就断缓存。所以上限 900 字节
-        // （`system-ability-check` 会守着），只留不写就必犯错的东西
+        // 而且排在历史前面 —— 改一个字就断缓存。只留不写就必犯错的东西
+        //
+        // 正文约 560 字节，`instructionBudget` 是引擎上限 32768 的**四分之一**。
+        // 三处数字以前互相矛盾（注释里写的 900、常量 8000、引擎 32768），
+        // 现在只认两个：**引擎 32768 是硬门**，我们必须低于它；
+        // 8000 是我们自己的地板，超了就截断。这就够了
         let full = """
             These tools read this iPhone. They run in the app, not in your bash sandbox.
 
             1. Call them as tools: `mcp__near-local__<name>`. No `phone_info` command exists, \
             and "not in PATH" proves nothing.
-            2. **Call the tool directly — never hand-roll an HTTP client.** Writing a script and \
-            POSTing `/mcp` costs two extra turns; the endpoint answers in ~10 ms.
+            2. **Call the tool directly — never hand-roll an HTTP client.** A script that POSTs \
+            `/mcp` costs two extra turns and proves nothing about the tools.
             3. **One call per intent, not per item.** For several at once use `character_apply`.
-            4. On "no permission": send the user to Settings → 能力 → 系统权限; don't retry \
-            until they confirm.
-            5. `container_*` exist only after the user enables 设置 → 能力 → 读写别的 App 容器. \
-            Absent means off — say so, never route around it via shell.
+            4. "No permission" means the user must grant it in Settings → 能力 → 系统权限. \
+            Say so; don't retry until they confirm.
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——

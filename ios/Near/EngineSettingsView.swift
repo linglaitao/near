@@ -782,7 +782,19 @@ struct EngineModelPage: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 6)
-                                if model.id == settings.currentModelId {
+                                // **判据必须跟 `EngineModelEntry` 的身份一致。**
+                                //
+                                // `model.id` 是 `provider/model` 复合键（`uniqueId`），
+                                // 而 `currentModelId` 是 `agent-default-model.model` 的
+                                // **裸 modelId** —— 拿这两个比永远不相等：
+                                // 勾选永远不亮、`disabled` 也永远不生效，
+                                // 于是「点当前这条」会真的发一次多余的写。
+                                //
+                                // 复合对复合、裸对裸，两样都要对上：
+                                // provider 相同 + modelId 相同
+                                let isCurrent = model.modelId == settings.currentModelId
+                                    && model.provider == (settings.currentProvider ?? "")
+                                if isCurrent {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(.callout))
                                         .foregroundStyle(Palette.green)
@@ -795,7 +807,8 @@ struct EngineModelPage: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPressStyle())
-                        .disabled(busy || model.id == settings.currentModelId)
+                        .disabled(busy || (model.modelId == settings.currentModelId
+                                           && model.provider == (settings.currentProvider ?? "")))
 
                         if index < catalog.count - 1 {
                             Divider()

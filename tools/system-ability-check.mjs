@@ -248,7 +248,10 @@ check('instructions 三个要点齐（工具不是命令 / 前缀 / 权限怎么
       /Call them as tools/.test(mcp) &&
       mcp.includes('not in PATH') &&
       mcp.includes('mcp__near-local__') &&
-      mcp.includes('no permission'));
+      // **大小写不敏感。** 原来这里是 `includes('no permission')` ——
+      // 文案改成句首大写的 `"No permission"` 它就红了。
+      // 「要点在不在」不该被一个字母的大小写判死
+      /no permission/i.test(mcp));
 // **长度盯住**：这段话进每一轮请求，涨一倍就是账单涨一倍
 const instr = (() => {
   const i = mcp.indexOf('static var instructions: String {');

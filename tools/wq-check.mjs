@@ -268,7 +268,20 @@ check('端口被占用时会试下一个（不是直接放弃）',
       /tryListen\(candidates, index: index \+ 1\)/.test(mcp),
       '固定端口之后必须处理占用');
 check('端口 ready 后主动重登记（不然引擎拿着死地址）',
-      /self\.port = p[\s\S]{0,900}?NearMCPRegister\.sync\(port: p\)/.test(mcp));
+      // 幂等入口改名叫 `ensureRegistered` 之后，这里要跟着认 ——
+      // 断言绑的应该是「ready 之后真的去登记了」，不是「调了哪个函数名」
+      /self\.port = p[\s\S]{0,1200}?NearMCPRegister\.(sync\(port: p\)|ensureRegistered\(\))/.test(mcp));
+// **端口候选表排序。** 原来的条件是 `!candidates.contains(last)` ——
+// 「上次那个号不在固定列表里才排前面」，而它十有八九就在列表里，
+// 于是每次都被丢掉、又从第一个试起 → 端口每次都换。
+// 这条断言就是盯死那个写反的布尔
+check('上次端口无条件排第一（不是「不在列表里才排」）',
+      /if last > 0 \{\s*\n\s*candidates\.removeAll \{ \$0 == last \}\s*\n\s*candidates\.insert\(last, at: 0\)/
+        .test(mcp),
+      '写成 `if last > 0, !candidates.contains(last)` 就等于记录白存、端口照漂');
+check('端口 rawValue 失败不退回 .any（否则静默变随机端口）',
+      !/Port\(rawValue: wanted\) \?\? \.any/.test(mcp),
+      '兜到 .any 的症状跟端口漂移一模一样，还更难查');
 
 // ---------- ⑧ 沙盒工具只在开关打开时进表 ----------
 console.log('\n— 沙盒工具的开关与风险提示 —');
@@ -299,6 +312,36 @@ check('扫描结果落盘（模型不用每次重扫）',
       /persistSnapshot/.test(readFileSync('ios/Near/NearWorseQuery.swift', 'utf8')) &&
       /currentContainers/.test(sandboxAbility),
       '落盘在 NearWorseQuery，工具侧要用 currentContainers 读它');
+
+// ---------- ⑨ 枚举口径三件事（上一版 0 个容器的真根因） ----------
+//
+// 主人装完上一版报：「系统没回任何容器」。私有符号全取到了 ——
+// 错在**口径**：只扫 class 1、2，不分组，不 norm。
+// 这三条少任何一条，结果都是「每一条路都成功返回 0 个」，静默失败
+console.log('\n— 枚举口径（少一条就是 0 个容器）—');
+const wqSrc = readFileSync('ios/Near/NearWorseQuery.swift', 'utf8');
+check('class 扫 1...14（不是只扫 1、2）',
+      /for cls in UInt64\(1\)\.\.\.UInt64\(14\)/.test(wqSrc),
+      'WQManager 原话 "Classes are not relied on: every class is asked"'
+        + '（WQAccess.m:1012-1015）：class 号会随版本漂移，只扫 1、2 拿到 0 或 1 个是必然');
+check('按三个根过滤（App / PluginKit / InternalDaemon）',
+      /rootApplication\s*=/.test(wqSrc) && /rootPluginKit\s*=/.test(wqSrc) && /rootDaemon\s*=/.test(wqSrc) &&
+      /roots\.contains\(parent\)/.test(wqSrc),
+      '不在三根里的（AppGroup、SystemData）不是 App 容器');
+check('路径 norm 到 /private/var（不做就 parent 永远匹配不上）',
+      /p\.hasPrefix\("\/var\/"\) \{ p = "\/private" \+ p \}/.test(wqSrc),
+      '拿到 /private/var 而根写 /var 时，parent == root 永远不成立 ——'
+        + ' 每一条路都"成功"返回 0 个，最难查');
+check('roots 本身也是 norm 之后的形态',
+      /rootApplication = "\/private\/var/.test(wqSrc),
+      '根写 /private/var 是 norm 之后的形态，两边必须一致');
+check('判据是 App 容器 > 1（只回自己那一个 = 没放开，要降级）',
+      /mcmApps > 1/.test(wqSrc),
+      'WQAccess.m:1298 是 `> 1` 不是 `>= 1` —— 差这一格就是 near 现在 0 个的根因之一');
+check('扫不到时把每一路的原因交出来（不是一个「不生效」）',
+      /listContainersReport/.test(wqSrc) && /trail\.append\(/.test(wqSrc) &&
+      /trail/.test(sandboxPage),
+      '只说「不生效」等于什么都没说，主人只能再贴一次截图、我这边再猜一轮');
 
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

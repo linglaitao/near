@@ -159,6 +159,20 @@ struct ChatView: View {
         engineMode ? store.modelTitle : ChatService.shared.displayName
     }
 
+    /// 模型清单要画几行。空清单也算一行（那一行是「引擎没给清单」的说明字）。
+    ///
+    /// **为什么需要它**：`ScrollView` 竖直方向没有固有高度 —— 只给
+    /// `.frame(maxHeight: 320)` 它会被上界压住、又没有被内容撑起，最后塌成 0，
+    /// 一行都不显示。所以高度必须自己算成确定值（见 `plusSheet`）
+    private var modelRowCount: Int {
+        engineMode ? max(store.modelCatalog.count, 1) : ModelChoice.all.count
+    }
+
+    /// 权限档清单要画几行。空清单也是一行（「档位未读到」）
+    private var modeRowCount: Int {
+        max(AgentMode.all.count, 1)
+    }
+
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
@@ -2975,18 +2989,46 @@ struct ChatView: View {
                         // **必须限高 + 能滚。** 引擎有 16 个以上模型，一次全摊开
                         // 会把整块面板撑到屏幕外，什么都点不着（主人报的
                         // 「选择模型直接全部打开了把屏幕全挡住了」）。
-                        // 320pt 大约能放 5~6 行，再多就滚
+                        //
+                        // **但只写 `.frame(maxHeight: 320)` 就把列表写没了。**
+                        // ScrollView 在竖直方向没有固有高度：给它一个「上限」
+                        // 不等于给了高度，父容器（VStack 里那个 `if`）又是
+                        // 按内容定高的循环 —— 于是它塌成 0，一行都不画。
+                        // 主人原话：「改了就不显示了」。必须是**确定高度**
                         ScrollView {
                             VStack(spacing: 0) {
                                 if engineMode {
                                     let catalog = store.modelCatalog
                                     if catalog.isEmpty {
-                                        Text("引擎没给模型清单（模型清单读不到）")
-                                            .font(.system(.caption))
-                                            .foregroundStyle(Palette.dim)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .padding(.horizontal, 18)
-                                            .padding(.vertical, 12)
+                                        // 原来这里只有一句「引擎没给模型清单」，
+                                        // 而 RPC 被拒（我照 `session/list` 抄了个
+                                        // 多余的 `_request`）和引擎真没模型
+                                        // 显示成同一句话 —— 主人看到的就是
+                                        // 「前端显示模型 引擎没报」，无从下手
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            Text(store.modelCatalogError
+                                                 ?? "引擎没给模型清单（清单读不到）")
+                                                .font(.system(.caption))
+                                                .foregroundStyle(Palette.dim)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            // **给一条自救的路。**
+                                            //
+                                            // 清单原来只在引擎变 `.running` 时拉一次
+                                            // （`AppStore.swift:1240`）；那一次要是失败，
+                                            // 之后整个生命周期都没有第二次机会，
+                                            // 主人还看不出「再点一下能救回来」
+                                            Button {
+                                                Haptics.tap()
+                                                Task { @MainActor in await store.reloadModelCatalog() }
+                                            } label: {
+                                                Text("重新拉一次清单")
+                                                    .font(.system(.caption, weight: .medium))
+                                                    .foregroundStyle(Palette.link)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 12)
                                     } else {
                                         ForEach(catalog) { m in
                                             // **「现在用它」和选中态必须同一个判据。**
@@ -3029,7 +3071,13 @@ struct ChatView: View {
                             }
                             .padding(.bottom, 6)
                         }
-                        .frame(maxHeight: 320)
+                        // **高度按行数算，不是「上限 320」。**
+                        //
+                        // 一行 `plusOption` 是 `minHeight 48`，加 6pt 收尾。
+                        // 三行以内就按实际行数给高度，再多封顶 320 交给滚动 ——
+                        // `ScrollView` 在竖直方向没有固有高度，只给 `maxHeight`
+                        // 它会被压在两者之间塌成 0（主人：「改了就不显示了」）
+                        .frame(height: min(CGFloat(max(modelRowCount, 1)) * 48 + 6, 320))
                     }
                 }
                 .contentCard(radius: 18)
@@ -3176,7 +3224,9 @@ struct ChatView: View {
                             }
                             .padding(.bottom, 6)
                         }
-                        .frame(maxHeight: 320)
+                        // 同模型那块：`ScrollView` 必须给确定高度，不能只给上限。
+                        // 权限档的副标题是两行，所以一行按 70 算
+                        .frame(height: min(CGFloat(max(modeRowCount, 1)) * 70 + 6, 320))
                     }
                 }
                 .contentCard(radius: 18)
@@ -3971,12 +4021,13 @@ struct RichText: View {
         return Self.splitBlocks(text)
     }
 
-    /// 把切好的块写进缓存。**在 `body` 里调**（`body` 是 `@MainActor`），
-    /// 不能在计算属性里写 `@State` —— 那是「渲染期改状态」，SwiftUI 会警告
+    /// 把切好的块写进缓存。**不许在 `body` 里调。**
     ///
-    /// **解析也在这儿一次算完。** 不能让 `attributed()` 顺手写缓存：
-    /// 那个函数在 `body` 求值期间被调，往 `@State` 里写会触发下一轮刷新，
-    /// 下一轮又写 —— 无限递归
+    /// 上一版就是在 `body` 里 `let _ = refreshCacheIfNeeded()` ——
+    /// 那是**渲染期改状态**。流式时引擎一秒推几十片正文，每一片都让
+    /// `body` 重算，重算时又写 `@State`，SwiftUI 立刻把整棵气泡树标脏再算一遍，
+    /// 主线程被自己的循环打满 —— 主人报的「有时候会卡住什么都点不了」就是它。
+    /// 现在只从 `.onChange(of:)` / `.task` 里进（那是主线程的合法时机）
     private func refreshCacheIfNeeded() {
         guard cacheKey != text else { return }
         // **先算、先存，最后才改键。**
@@ -4009,8 +4060,6 @@ struct RichText: View {
     }
 
     var body: some View {
-        // 先把这一版文本的切块/解析结果落进缓存，再画
-        let _ = refreshCacheIfNeeded()
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 if block.table, let model = MarkdownTableModel.parse(block.body) {
@@ -4041,6 +4090,13 @@ struct RichText: View {
                 }
             }
         }
+        // **缓存只在「文本变了」这个时机填，绝不在 `body` 里填。**
+        //
+        // `.task(id:)` 在首次出现和 `id` 变化时各跑一次，跑在 main actor 上，
+        // 但已经不在渲染期了 —— 它写 `@State` 是合法的，只会触发下一帧。
+        // 首帧没命中缓存也没关系：`blocks` / `attributed` 都有自己算的兜底路径，
+        // 只是那一帧贵一点
+        .task(id: text) { refreshCacheIfNeeded() }
     }
 }
 

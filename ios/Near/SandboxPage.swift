@@ -41,6 +41,9 @@ struct SandboxPage: View {
     /// 扫描结果
     @State private var containers: [NearWorseQuery.Container] = []
     @State private var scanError: String?
+    /// 每一路枚举分别回了什么。**扫不到东西时这一层才是关键**
+    /// —— 主人贴回来的那句话原来只有「不生效」，现在断点在这里看得见
+    @State private var trail: [String] = []
     @State private var scanning = false
     @State private var scannedAt: Date?
     /// 打开开关前的二次确认
@@ -250,6 +253,24 @@ struct SandboxPage: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+
+            // **过程记录。** 扫到 0 个或者失败时，光一句「不生效」没法排查；
+            // 这里把每一路分别回了什么原样摆出来（class 分布、非三根丢了几个、
+            // 断在哪一路），主人截图一发就知道下一步该修哪儿
+            if !trail.isEmpty {
+                Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(trail.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(Palette.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
         }
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(.regularMaterial))
@@ -259,8 +280,7 @@ struct SandboxPage: View {
         if let scanError { return scanError }
         if scanning { return "正在问系统容器表…" }
         guard !containers.isEmpty else {
-            return "没扫到容器。可能是这条越界办法在这台机器上不通 —— "
-                + "看上面那行前提，红的就是卡住的地方。"
+            return "没扫到容器。看下面那段过程记录，红的就是卡住的地方。"
         }
         return NearWorseQuery.summarize(containers) + "。"
             + "AI 现在能用 container_list / container_ls / container_read 三个工具读它们。"
@@ -329,14 +349,19 @@ struct SandboxPage: View {
         // **别在主线程枚举** —— 它虽然几十毫秒，但容器多的机器上会更多，
         // 而且它内部有文件系统调用
         let result = await Task.detached(priority: .userInitiated) {
-            NearWorseQuery.listContainers()
+            NearWorseQuery.listContainersReport()
         }.value
-        switch result {
+        trail = result.trail
+        switch result.list {
         case .ok(let list):
             containers = list
             scannedAt = Date()
             if list.isEmpty {
-                scanError = "系统没回任何容器 —— 这套办法在这台机器 / 这个系统版本上不生效。"
+                // **只说「不生效」等于什么都没说。**
+                // 主人上一版报的那句「系统没回任何容器」就是这么来的 ——
+                // 他把这句原样贴回来，我这边也只能再猜一轮。
+                // 现在把每一路分别回了什么摆出来，断在第几步一眼看得见
+                scanError = "系统没回任何容器。下面是每一路分别回了什么："
             }
         case .no(let why):
             containers = []
@@ -350,8 +375,7 @@ struct SandboxPage: View {
         //
         // 那三条工具是「开关打开才进表」的（`NearAbilityRegistry.builtins`），
         // 而引擎那边缓存了上一次 `tools/list` 的结果 —— 不主动通知，
-        // 模型得等下次自己刷新才知道多了三条。
-        // 这里借 mcp-manager 的登记动作把引擎推一下：它重读配置时会重拉清单
+        // 模型得等下次自己刷新才知道多了三条
         await NearMCPRegister.reannounceTools()
     }
 
