@@ -127,11 +127,18 @@ struct SystemPermissionPage: View {
                            ? "一个都没有 —— 重签把 entitlements 剥掉了"
                            : "\(r.signedGroups.count) 个（\(r.fromSecTask ? "SecTask 读到" : "从 Mach-O 签名段扫出")）："
                              + r.signedGroups.joined(separator: "、")),
-            SandboxRow(ok: r.hasOurGroup,
-                       title: "near 要用的那个",
-                       detail: r.hasOurGroup
-                           ? NearSandboxProbe.groupID
-                           : "\(NearSandboxProbe.groupID) 不在签名名单里"),
+            // **这一行判「有没有任何一个 group」，不判「有没有我们那个名字」。**
+            //
+            // WQManager 自己就是从签名里挑**第一个能打开容器的**（`WQAccess.m:93-101`），
+            // 名字根本不重要。主人自签的 5 个 group 里没有 `group.com.near.app.WQ` ——
+            // 按老判据这行会红、整页判「不可行」，而实际上这条路是通的。
+            // `NearWorseQuery.resolvedGroupID` 也用同一套顺序挑
+            SandboxRow(ok: r.hasAnyGroup,
+                       title: "实际会用的那个 group",
+                       detail: r.hasAnyGroup
+                           ? "\(r.effectiveGroup ?? "—")"
+                             + (r.hasOurGroup ? "（就是首选那个）" : "（首选那个不在名单里，用这个）")
+                           : "签名里一个 group 都没有"),
             SandboxRow(ok: r.dylibLoaded,
                        title: "containermanager",
                        detail: r.dylibLoaded ? "能 dlopen" : "dlopen 失败"),

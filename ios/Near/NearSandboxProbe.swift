@@ -83,8 +83,15 @@ enum NearSandboxProbe {
             if signedGroups.isEmpty {
                 return "签名里一个 App Group 都没有 —— 重签把 entitlements 剥掉了"
             }
-            if !hasOurGroup {
-                return "签名里没有 \(NearSandboxProbe.groupID) —— 描述文件里得先勾上 App Groups"
+            // **这里不再要求「必须是我们那个名字」。**
+            //
+            // 原来的判据是 `signedGroups.contains(groupID)` —— 于是主人自签的
+            // 5 个 group（里面没有 `group.com.near.app.WQ`）会被判成「走不通」，
+            // 而实际上 WQManager 自己就是从签名里**挑第一个能打开容器的**
+            // （`WQAccess.m:93-101`），名字根本不重要。
+            // 有任何一个 group 就够做 Caches 交换
+            if !hasAnyGroup {
+                return "签名里没有任何可用的 App Group"
             }
             if !dylibLoaded {
                 return "containermanager 拉不起来 —— 这个系统版本可能已经没有这个 dylib"
@@ -101,8 +108,24 @@ enum NearSandboxProbe {
             return ""
         }
 
-        /// 我们想用的那个 group 在不在签名名单里
+        /// 我们**首选**的那个 group 在不在签名名单里。
+        /// 不在也不影响能用（换成名单里别的），只用来提示
         var hasOurGroup: Bool { signedGroups.contains(NearSandboxProbe.groupID) }
+
+        /// 签名里**至少有一个** group —— 这才是能不能往下走的判据
+        var hasAnyGroup: Bool { !signedGroups.isEmpty }
+
+        /// 实际会拿来用的那个 group（首选是我们那个，其次挑容器能打开的）
+        var effectiveGroup: String? {
+            if signedGroups.contains(NearSandboxProbe.groupID) {
+                return NearSandboxProbe.groupID
+            }
+            let fm = FileManager.default
+            for g in signedGroups where fm.containerURL(forSecurityApplicationGroupIdentifier: g) != nil {
+                return g
+            }
+            return signedGroups.first
+        }
     }
 
     /// 量一遍。**同步、极快**，几十毫秒，可以直接在界面里调

@@ -40,8 +40,45 @@ import Foundation
 // 符号在不在、系统版本封没封，都是运行时才知道的。
 enum NearWorseQuery {
 
-    /// 我们申请的那个 group 名（跟 `Near.entitlements` 里必须一模一样）
+    /// **期望的 group 名**（`Near.entitlements` 里写的那个，仅供参考）。
+    ///
+    /// **真正的 group 必须从签名里现读，不能用这个常量。**
+    ///
+    /// 栽过：主人自签的 p12 里带了 5 个 group，**没有** `group.com.near.app.WQ`
+    /// —— 因为那个名字得在描述文件的 App Groups 白名单里、且签名时被保留。
+    /// 我们写死这个常量，`containerURL(forSecurityApplicationGroupIdentifier:)`
+    /// 就必然返回 nil，整条路在第一行断掉：扫不到容器、也读不了任何文件。
+    ///
+    /// WQManager 自己就是现读的（`WQAccess.m:86-101`）：
+    ///   · `SecTaskCopyValueForEntitlement` 取出**签名里全部** app group
+    ///   · 逐个 `containerURL(...)` 试，**第一个能打开的**就是它要用的那个
+    /// 所以这里照它做：`resolvedGroupID` 现算，`groupID` 只当「首选」提示
     static let groupID = "group.com.near.app.WQ"
+
+    /// 签名里声明了的全部 app group（`SecTask` 读不到时退回扫 Mach-O 签名段）
+    static var signedGroupIDs: [String] { NearSandboxProbe.measure().signedGroups }
+
+    /// 真正拿来申请扩展的那个 group：**先在签名名单里挑，再挑容器能打开的**。
+    ///
+    /// 顺序照 `WQAccess.m:93-101`：
+    ///   ① 签名白名单里有 `group.com.near.app.WQ` → 优先用它
+    ///   ② 否则用「容器能打开」的第一个（交换 Caches 那条路必须能打开）
+    ///   ③ 都不能打开就退第一个名字 —— 容器可能根本不存在，
+    ///      `swap` 会当场给 `Library/Caches` 建符号链接，不靠系统先建好
+    ///
+    /// - Returns: nil = 签名里一个 group 都没有，这条路彻底不通
+    static var resolvedGroupID: String? {
+        let signed = signedGroupIDs
+        if signed.isEmpty { return nil }
+        if signed.contains(groupID) { return groupID }
+        let fm = FileManager.default
+        // ② 能打开容器的优先（省一步，也说明这个 group 真被系统认了）
+        for g in signed where fm.containerURL(forSecurityApplicationGroupIdentifier: g) != nil {
+            return g
+        }
+        // ③ 都打不开：容器可能压根没建，`swap` 会自己建链
+        return signed.first
+    }
 
     private static let managerPath = "/usr/lib/system/libsystem_containermanager.dylib"
 
@@ -204,9 +241,19 @@ enum NearWorseQuery {
                 : "私有符号缺了（系统版本对不上）")
         }
         // group 容器拿不到就是真不可用：后面换软链要靠它
+        //
+        // **必须用 `resolvedGroupID`（签名里现读的），不能写死常量。**
+        // 主人自签的 5 个 group 里没有 `group.com.near.app.WQ` ——
+        // 写死就是这一步必挂（`describe(-1)` 那句「签名里没有这个 App Group」）
+        guard let gid = resolvedGroupID else {
+            return .failed(code: -1, why: "签名里一个 App Group 都没有 —— "
+                + "重签把 entitlements 剥掉了；描述文件里得先勾上 App Groups")
+        }
         guard let groupRoot = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
-            return .failed(code: -1, why: describe(-1))
+                .containerURL(forSecurityApplicationGroupIdentifier: gid) else {
+            // 走到这儿说明签名里有 gid，但系统没给容器 ——
+            // 可以继续（`swap` 会自己建链），但要把这句话带出去
+            return .failed(code: -1, why: "签名里有 \(gid)，但系统不给它容器")
         }
         let caches = groupRoot.appendingPathComponent("Library/Caches")
         let preserved = groupRoot.appendingPathComponent(".wq-caches-preserved")
@@ -294,7 +341,14 @@ enum NearWorseQuery {
         defer { s.free(query) }
         s.setClass(query, classAppGroup)
         // group 名要包成 xpc string 交进去。**只借指针，不用解引用**
-        let ids = groupID.withCString { s.xpcString($0) }
+        //
+        // **这里也必须是签名里现读的那个。** 写死常量时 query 会拿一个
+        // 签名里不存在的 group 去查 —— 结果是「拿不到 token」，
+        // 而真正的原因是名字错了，看起来却像「这套办法失效了」
+        guard let gid = resolvedGroupID else {
+            return .failed(code: -1, why: "签名里一个 App Group 都没有")
+        }
+        let ids = gid.withCString { s.xpcString($0) }
         s.setGroups(query, ids)
         s.setPart(query, partLibraryCaches)
         s.setFlags(query, flags)
@@ -425,8 +479,10 @@ enum NearWorseQuery {
     /// 这比崩一次严重得多。marker 在就说明「上次没换回来」
     @discardableResult
     static func recoverIfNeeded() -> String? {
-        guard let groupRoot = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return nil }
+        // 用现读的 group（写死常量在自签机上必然 nil，残留永远收拾不了）
+        guard let gid = resolvedGroupID,
+              let groupRoot = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: gid) else { return nil }
         let caches = groupRoot.appendingPathComponent("Library/Caches")
         let preserved = groupRoot.appendingPathComponent(".wq-caches-preserved")
         gate.lock()
@@ -464,8 +520,9 @@ enum NearWorseQuery {
     }
 
     private static func clearMarker() {
-        guard let groupRoot = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return }
+        guard let gid = resolvedGroupID,
+              let groupRoot = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: gid) else { return }
         let caches = groupRoot.appendingPathComponent("Library/Caches")
         try? FileManager.default.removeItem(at: markerURL(caches))
     }
@@ -982,8 +1039,9 @@ enum NearWorseQuery {
     // 而且**只存路径字符串**，不存任何文件内容
 
     private static var snapshotURL: URL? {
-        guard let groupRoot = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return nil }
+        guard let gid = resolvedGroupID,
+              let groupRoot = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: gid) else { return nil }
         let library = groupRoot.appendingPathComponent("Library")
         if !FileManager.default.fileExists(atPath: library.path) {
             try? FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)

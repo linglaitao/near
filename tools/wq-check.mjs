@@ -366,7 +366,38 @@ check('扫不到时把每一路的原因交出来（不是一个「不生效」�
       /trail/.test(sandboxPage),
       '只说「不生效」等于什么都没说，主人只能再贴一次截图、我这边再猜一轮');
 
-// ---------- ⑩ MCM 空的时候必须降级到 LaunchServices ----------
+// ---------- ⑪ group 名必须现读，不许写死 ----------
+//
+// 主人自签的 p12 里带 5 个 group，**没有** `group.com.near.app.WQ` ——
+// 而那个名字得在描述文件白名单里、且签名时被保留。写死它，
+// `containerURL(forSecurityApplicationGroupIdentifier:)` 必然 nil，
+// 整条路第一行就断：扫不到容器、也读不了任何文件。
+//
+// WQManager 自己就是现读的（`WQAccess.m:86-101`）：从签名里取全部 group，
+// 逐个试容器，**第一个能打开的就是它要用的那个**。名字根本不重要
+console.log('\n— group 名现读（不许写死）—');
+check('有 resolvedGroupID（从签名名单里挑）',
+      /static var resolvedGroupID: String\?/.test(wqSrc),
+      '写死 group 名 = 自签机上一行就断');
+check('resolvedGroupID 优先首选名、其次挑容器能打开的',
+      // **局部变量名是 `signed`，不是 `signedGroups`** —— 我上一版照属性名写，
+      // 于是这条永远红。红着的断言会被人当噪音跳过，比没有还坏
+      /if signed\.contains\(groupID\) \{ return groupID \}/.test(wqSrc) &&
+      /for g in signed where fm\.containerURL\(forSecurityApplicationGroupIdentifier: g\) != nil/.test(wqSrc),
+      '照 WQAccess.m:93-101：逐个试，第一个能打开的就是它用的');
+check('申请扩展时用现读的 group（不是常量）',
+      /guard let gid = resolvedGroupID else \{[\s\S]{0,200}?let ids = gid\.withCString/.test(wqSrc),
+      'query 拿一个签名里不存在的 group 去查 → 拿不到 token，看着像「办法失效」');
+check('容器路径也用现读的 group',
+      // 三个用到 containerURL 的地方都必须先取 gid
+      (wqSrc.match(/guard let gid = resolvedGroupID/g) || []).length >= 3,
+      '写死常量时这几次必然 nil，残留永远收拾不了');
+check('探针判「有任何一个 group」而不是「有那个名字」',
+      /var hasAnyGroup: Bool \{ !signedGroups\.isEmpty \}/.test(
+        readFileSync('ios/Near/NearSandboxProbe.swift', 'utf8')) &&
+      !/signature 里没有 |签名里没有 \\\(NearSandboxProbe\.groupID\)/.test(
+        readFileSync('ios/Near/NearSandboxProbe.swift', 'utf8')),
+      '按老判据，主人 5 个 group 会被判「走不通」，而这条路实际是通的');
 //
 // 主人 27.2.1 实测：`containermanager: 0 App / 0 FE / 0 daemon (class none)` ——
 // class 1..14 一个都没回。`WQAccess.m:1296-1298` 的判据就是「只回自己那一个

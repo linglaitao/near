@@ -158,14 +158,19 @@ struct SandboxPage: View {
              detail: r.osPatched
                 ? "\(r.osLabel) —— 已被苹果封堵，后面全绿也没用"
                 : "\(r.osLabel) —— 这个版本还能用"),
-            // **硬门是「签名里有没有 group」，不是「容器能不能打开」**
-            (ok: r.hasOurGroup,
+            // **判据是「有没有任何一个 group」，不是「有没有我们那个名字」。**
+            //
+            // WQManager 自己就是从签名里挑第一个能打开容器的（`WQAccess.m:93-101`），
+            // 名字不重要。主人自签的 5 个 group 里没有 `group.com.near.app.WQ`，
+            // 按老判据会被判成「走不通」，而实际上这条能走
+            (ok: r.hasAnyGroup,
              title: "签名里的 App Group",
-             detail: r.hasOurGroup
-                ? "有 \(NearSandboxProbe.groupID)"
-                : (r.signedGroups.isEmpty
-                    ? "一个都没有 —— 重签把 entitlements 剥掉了"
-                    : "\(r.signedGroups.count) 个，但没有 \(NearSandboxProbe.groupID)")),
+             detail: r.hasAnyGroup
+                ? (r.hasOurGroup
+                    ? "有 \(NearSandboxProbe.groupID)"
+                    : "\(r.signedGroups.count) 个，没有 \(NearSandboxProbe.groupID)，"
+                      + "用名单里第一个能打开的：\(r.effectiveGroup ?? "—")")
+                : "一个都没有 —— 重签把 entitlements 剥掉了"),
             (ok: r.dylibLoaded,
              title: "containermanager",
              detail: r.dylibLoaded ? "能 dlopen" : "dlopen 失败（这版对不上）"),
