@@ -24,7 +24,11 @@ const sleep = (ms) => new Promise((s) => setTimeout(s, ms));
 
 let last = '';
 let build = null;
-for (let i = 0; i < 60; i++) {
+// **要等得比构建本身久。** 云端一趟 20~30 分钟（解 Flutter 依赖 + pod install +
+// archive），而这里原来是 60 次 × 15 秒 = **15 分钟** —— 每趟都在构建完成前
+// 就自己退出，输出「status -> waiting / 没抠到 error: 行」，看着像构建挂了，
+// 其实是脚本先放弃了。120 次 × 15 秒 = 30 分钟
+for (let i = 0; i < 160; i++) {
   try {
     build = JSON.parse(api('/builds/' + id)).build;
   } catch (e) {

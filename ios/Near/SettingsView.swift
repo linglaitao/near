@@ -25,6 +25,9 @@ struct SettingsView: View {
     /// 而扫描状态住在进程级单例里。不订阅的话值变了这页不会重算 ——
     /// 主人看到的是一个冻住的百分比，比不显示还糟
     @ObservedObject private var sandboxScan = NearSandboxScan.shared
+    /// **订阅余额。** 首页那张卡上的钱是异步拉回来的，
+    /// 不订阅的话拉到了这页也不重算 —— 会一直显示「读不到」
+    @ObservedObject private var balanceReader = NearBalanceReader.shared
     @State private var editText: String = ""
     @State private var showEditor = false
     /// 红色行需要点两次才生效。不用 alert 是有原因的：
@@ -226,6 +229,10 @@ struct SettingsView: View {
         .task {
             // 进设置就顺手把引擎那边的值读一遍（拉过就不再拉，页面里还有「重读」）
             if engineSettings.namespaces.isEmpty { await engineSettings.refresh() }
+            // **余额也顺手拉一次。** 它不在 settings 里，是账户平台那条
+            // （`account/getBalance`），所以不能靠上面那次 refresh 带出来。
+            // 读不到会写 `lastError`，界面照实说「读不到」，不摆 ¥0.00
+            await balanceReader.refresh()
         }
     }
 
@@ -269,7 +276,12 @@ struct SettingsView: View {
                     Text(ov.name)
                         .font(.system(.body, weight: .semibold))
                         .foregroundStyle(Palette.ink)
-                    Text(ov.balance)
+                    // **余额那一行现在是真账。**
+                    //
+                    // 以前写死「本机引擎 · 不记账」—— 半对：token 确实是引擎报的，
+                    // 但钱在账户平台那边有真数（`account/getBalance`）。
+                    // 读不到就照实说读不到，**不摆 ¥0.00**（那会让人以为钱没了）
+                    Text(balanceLine(fallback: ov.balance))
                         .font(.system(.caption))
                         .foregroundStyle(Palette.dim)
                     HStack(spacing: 6) {
@@ -300,6 +312,20 @@ struct SettingsView: View {
         var s = "本机 · " + e.phase.label
         if let v = e.installedVersion, !v.isEmpty { s += " · " + v }
         return s
+    }
+
+    /// 首页那张卡上的余额一行。**三档，一档都不编**：
+    ///   读到了 → 真账（赠送单独标出来）
+    ///   读失败 → 「余额读不到 · 原因」
+    ///   还没读 → 兜底那句（`ov.balance`）
+    ///
+    /// 为什么不像别处那样「失败就留旧值」：余额是**会变**的，
+    /// 显示一个过期的数字比显示「读不到」更误导
+    private func balanceLine(fallback: String) -> String {
+        let r = NearBalanceReader.shared
+        if let b = r.balance, !b.isEmpty { return b.summaryLine }
+        if let err = r.lastError { return "余额读不到 · " + err }
+        return fallback
     }
 
     private func heroCard(_ hero: HeroCard) -> some View {
