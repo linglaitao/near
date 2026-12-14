@@ -904,6 +904,15 @@ enum NearWorseQuery {
         var out: [Container] = []
         var seen = Set<String>()
         var doneCount: Int64 = 0
+        // **领块的游标必须是共享的。**
+        //
+        // 原来这个 `c` 写在 `concurrentPerform` 闭包**里面** —— 每个 worker
+        // 各有一份、各自从 0 开始领块，于是**每个 worker 都把全部 chunks 扫了一遍**：
+        //   · 工作量翻成 workers 倍（四核 = 4 倍时间，等于白多线程）
+        //   · `doneCount` 也跟着翻倍，进度条跑到 102%（主人看到的）
+        // 照 `WQAccess.m:774` 的 `dispatch_apply`，计数是闭包外共享的。
+        // 现在挪出来，跟 `out` / `doneCount` 同一把锁
+        var nextChunk: Int64 = 0
 
         // `DispatchQueue.concurrentPerform` 就是 Swift 里 `dispatch_apply` 的等价物：
         // 它同步等所有 worker 跑完，所以函数返回时结果一定齐
@@ -912,12 +921,11 @@ enum NearWorseQuery {
             var localSeen = Set<String>()
             var buf = [CChar](repeating: 0, count: 1200)
             var localFid = fsid
-            var c: Int64 = 0
             while true {
                 // 领块：同一个下标只能被一个 worker 拿到
                 lock.lock()
-                let mine = c
-                c += 1
+                let mine = nextChunk
+                nextChunk += 1
                 lock.unlock()
                 guard mine < chunks else { break }
                 let first = scanFrom + mine * chunk
