@@ -128,7 +128,7 @@ enum SettingsData {
                 SettingRow(label: "字号", kind: .readonly(value: "跟系统走"),
                            desc: "全 App 跟系统的「文字大小」（设置 → 显示与亮度 → 文字大小）走。"
                                + "这里再压一档会盖掉你在系统里调的无障碍字号，所以不做",
-                           value: "跟系统走")
+                           value: "跟系统走"),
                 SettingRow(label: "状态条", kind: .toggle(key: "statusBar", on: true), value: "开")
             ]),
             SettingGroup(title: "通用", rows: [
