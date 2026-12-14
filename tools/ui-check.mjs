@@ -226,8 +226,16 @@ const svcSrc2 = readFileSync('ios/Near/EngineChatService.swift', 'utf8');
 const svcCode2 = svcSrc2.split('\n')
   .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
   .join('\n');
-check('不再拿 index 判跳号（会误杀正常正文）',
-      !svcCode2.includes('stream/gap') && !svcCode2.includes('liveNextIndex'));
+// **这条查的是「别拿 index 判跳号」，不是「别出现 gap 这个词」。**
+//
+// 原来判据是 `!includes('stream/gap')` —— 后来真加了按 **seq** 判缺口的
+// 回补（`stream/gap-unrepaired` / `liveNextIndex` 都没关系），那个子串
+// 一出现就假红。判据要钉在**判别依据**上：
+//   · 不许出现 `liveNextIndex`（那是按块编号推片序号的变量）
+//   · 不许出现 `expect: index` 这种拿 index 当期望值的写法
+const usesIndexGap = /liveNextIndex/.test(svcCode2)
+  || /expect["']?\s*:\s*[A-Za-z_.]*index\b/.test(svcCode2);
+check('不再拿 index 判跳号（会误杀正常正文）', !usesIndexGap);
 check('follow + assistantStream 还在', svcSrc2.includes('"session/follow"') &&
       svcSrc2.includes('"assistantStream": true'));
 

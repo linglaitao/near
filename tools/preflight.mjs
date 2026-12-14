@@ -42,6 +42,7 @@ const CHECKS = [
   ['反向验证 · 压缩要说一句', 'tools/verify-compaction-notice.mjs', null],
   ['反向验证 · 插件清单页', 'tools/verify-plugin-page.mjs', null],
   ['反向验证 · 主线程块边界', 'tools/verify-mainactor-block.mjs', null],
+  ['反向验证 · 流式缺片自愈', 'tools/verify-gap-repair.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];

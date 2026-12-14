@@ -606,6 +606,26 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 靠它跳过；不跳的话同一条消息会上两次屏
     private var followCursor = -1
 
+    /// **缺口回补的状态。**
+    ///
+    /// `session/follow` 的增量帧带 `seq`，正常是连续 +1。跳号说明中间那几条
+    /// **丢了**（socket 抖动 / 引擎那侧读循环被挤掉）—— 丢掉的可能正好是
+    /// 「她那句回复的正文」或「工具结果」，界面上就是**说话说到一半断掉**，
+    /// 而且看着不像报错，像是她不理人。
+    ///
+    /// 回补手段只有 `session/page`（`beforeSeq` × `throughSeq`，**没有 `afterSeq`**，
+    /// 见 `dsh-api-session-controller/lib/typert.host.js` 的 page 参数 schema）。
+    /// 所以缺口这样补：`beforeSeq = 跳到的那个 seq`，取回它前面一页，
+    /// 只要覆盖到缺口下界就够了。
+    ///
+    /// **同时只允许一条回补**：缺口连发时每帧都去打一页，会把引擎打爆 ——
+    /// 那也是主人报过的「ai 调用系统 api 好慢」的一种
+    private var gapRepairing = false
+    /// 最近一次发起回补的缺口下界（诊断页看）
+    private(set) var lastGapFrom: Int?
+    /// 补回来过几次（诊断页看：这个数在涨说明链路真的在丢帧）
+    private(set) var gapRepairedCount = 0
+
     /// 这一轮正在流式输出的活字（`assistantStream` 给的那种）。
     /// **`index` 是「内容块编号」，不是「片序号」。**
     ///
@@ -2683,9 +2703,58 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         return (error as NSError).domain == NSURLErrorDomain
     }
 
+    // MARK: - 缺口回补
+
+    /// 补一段 seq 缺口。
+    ///
+    /// `session/page` 只认 `beforeSeq`（排他）+ `throughSeq`（含），**没有 `afterSeq`**
+    /// —— 所以要取 `from…to`，就传 `beforeSeq = to + 1`、`throughSeq = to`：
+    /// 拿回「to 之前那些」，里面必然包含 `from…to`。
+    ///
+    /// 补回来的记录**喂同一个 reducer 和同一个继续器**，跟正常帧没区别 ——
+    /// `seenSeqs` 会兜住重叠那几条，不会上两遍屏
+    private func repairGap(sessionId: String, from: Int, to: Int) async {
+        guard !gapRepairing else { return }
+        gapRepairing = true
+        defer { gapRepairing = false }
+        guard let t = target, !sessionId.isEmpty else { return }
+
+        do {
+            let reply = try await EngineState.shared.httpClient.call(
+                base: t.base,
+                token: t.token,
+                endpoint: "session/page",
+                args: ["request": [
+                    "address": ["kind": "session", "sessionId": sessionId],
+                    "beforeSeq": to + 1,
+                    // 按消息条数算，给大一点：一段缺口里可能夹着几十条
+                    // 引擎内部事件（request/header、request/context…）
+                    "maxMessages": max(8, min(60, to - from + 1))
+                ]]
+            )
+            guard let value = reply.value as? [String: Any],
+                  let records = value["records"] as? [[String: Any]] else { return }
+            var fed = 0
+            for record in records {
+                guard let wire = EngineSessionEvent(record: record) else { continue }
+                guard let seq = wire.seq, seq >= from, seq <= to else { continue }
+                emitEngineEvent(wire)
+                fed += 1
+            }
+            if fed > 0 { gapRepairedCount += 1 }
+            NSLog("near-engine: 缺口 \(from)…\(to) 补回 \(fed) 条")
+        } catch {
+            // **补不上也不能静默。** 缺口没补的意思是界面上少了一段 ——
+            // 让诊断页能看见，别让人以为内容本来就长这样
+            NSLog("near-engine: 缺口 \(from)…\(to) 没补上（\(error)）")
+            recordUnknown("stream/gap-unrepaired",
+                          raw: ["from": from, "to": to],
+                          note: "回补失败：\(error)")
+        }
+    }
+
     /// 订阅某个会话的事件流：帧里带 assistant/* —— 正文就在那儿
-    private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
-        _ = t
+    private func observe(_ t: (base: String, token: String), sessionId: String) async throws {        _ = t
         // **先关旧的那条，等它真的发出去。** 同 `openEventStream`：本地覆盖
         // streamId 不等于停服务端，旧 follow 不走就成了僵尸流
         // （帧全落 other-stream，还顺带推进 followCursor）
@@ -3022,6 +3091,20 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 会把已经收过的再给一遍 —— 只处理比游标新的
                     if let seq = event["seq"] as? Int {
                         if seq <= followCursor { continue }
+                        // **跳号 = 中间几条丢了，要回补。**
+                        //
+                        // 正常是 +1。`followCursor >= 0` 才判（第一次收到的
+                        // 那条前面本来就没有「上一条」可接，拿它判会误报一次缺口）
+                        if followCursor >= 0, seq > followCursor + 1 {
+                            let from = followCursor + 1
+                            let to = seq - 1
+                            self.lastGapFrom = from
+                            // **不 await 它。** 回补是旁路：这一帧照常往下走，
+                            // 补回来的那几条会经同一个 reducer 落地（seq 去重兜底）
+                            Task { @MainActor [weak self] in
+                                await self?.repairGap(sessionId: sessionId, from: from, to: to)
+                            }
+                        }
                         followCursor = seq
                     }
                     // 先把**原始事件**递给 reducer：界面上的气泡和运行态只有它一处产出。
