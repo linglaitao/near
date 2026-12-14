@@ -873,7 +873,11 @@ enum NearWorseQuery {
         // 新装的 App 只会落在后面。没有记录 / 换了卷就从 1 开始全扫
         let resumeFrom = inodeHighWater(fsid: fsid) ?? 1
         let scanFrom = max(1, min(resumeFrom, maxInode))
-        let total = maxInode - scanFrom + 1
+        // **`total` 可能是 0。** 上次已经扫到 `maxInode`（或更远）时
+        // `maxInode - scanFrom + 1` 会算成 0 甚至负数，而下面进度是
+        // `Double(d) / Double(total)` —— 除以 0 得到 NaN，界面上是个
+        // 永远填不满的进度条。夹到至少 1，同时 `chunks` 那头也会自然变 0（不扫）
+        let total = max(1, maxInode - scanFrom + 1)
 
         // 前缀按 C 字符串备好：每块要频繁比对，不能每行都造 String
         let prefixes: [String] = roots
@@ -882,6 +886,15 @@ enum NearWorseQuery {
         // **分块并发。** 块大小照 `WQAccess.m:774`
         let chunk: Int64 = 32768
         let chunks = (total + chunk - 1) / chunk
+        // **真没得扫就直接收工。**
+        //
+        // 增量扫的下界已经越过 `maxInode` 时（上次扫完到现在没新装东西），
+        // `scanFrom > maxInode` —— 这时候跑一块也是空转，而且
+        // `first...last` 那个区间是反的（last < first），
+        // 内层 while 一次都不进。显式返回比让它白跑一块干净
+        if scanFrom > maxInode {
+            return ([], "inode: 上次已扫到 \(maxInode)，这次没有新增区间（没装新 App 就不用重扫）")
+        }
         let cores = ProcessInfo.processInfo.activeProcessorCount
         // 全盘扫用 `cores - 2`（省两颗核，手机不那么热），至少 1 个
         let workers = max(1, min(8, cores > 2 ? cores - 2 : 1))

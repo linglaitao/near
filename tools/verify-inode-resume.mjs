@@ -16,8 +16,12 @@ const rules = {
   resume: (s) => /let resumeFrom = inodeHighWater\(fsid: fsid\) \?\? 1/.test(s),
   // 真的用了这个起点
   usesResume: (s) => /let first = scanFrom \+ mine \* chunk/.test(s),
-  // total 按剩下的那段算（进度条才对）
-  totalSpan: (s) => /let total = maxInode - scanFrom \+ 1/.test(s),
+  // total 按剩下的那段算（进度条才对）。
+  // **要夹到至少 1**：上次扫到 maxInode 时 `maxInode - scanFrom + 1` 是 0，
+  // 进度 `d / total` 就是除以 0 → NaN，界面上是个永远填不满的进度条
+  totalSpan: (s) => /let total = max\(1, maxInode - scanFrom \+ 1\)/.test(s),
+  // 真没得扫就早退（不然区间是反的，白跑一块）
+  earlyOut: (s) => /if scanFrom > maxInode \{/.test(s),
   // 扫完写回上界
   saves: (s) => /saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
   // 换卷不复用旧下界
@@ -30,7 +34,11 @@ const rules = {
     /let usedInode = result\.trail\.contains \{ \$0\.hasPrefix\("inode:"\) \}/.test(s) &&
     /merged\.append\(c\)/.test(s),
   // 失败不许抹掉上一次的结果
-  keepsOnFail: (s) => /case \.no\(let why\):[\s\S]{0,400}?if self\.containers\.isEmpty \{ self\.scanError = why \}/.test(s),
+  keepsOnFail: (s) =>
+    /case \.no\(let why\):[\s\S]{0,600}?if self\.containers\.isEmpty \{\s*\n\s*self\.scanError = why/.test(s),
+  // 有旧结果时失败也要说出来（不能装没事）
+  failStillReported: (s) =>
+    /上面还是上一次的结果/.test(s),
 };
 
 const cases = [
@@ -38,7 +46,8 @@ const cases = [
     name: "① 现状",
     wq, scan,
     want: { resume: true, usesResume: true, totalSpan: true, saves: true,
-            fsidBound: true, resets: true, merges: true, keepsOnFail: true },
+            fsidBound: true, resets: true, merges: true, keepsOnFail: true,
+            earlyOut: true, failStillReported: true },
   },
   {
     name: "② 退回每次从头扫（下界写死 1）",
@@ -54,7 +63,7 @@ const cases = [
   },
   {
     name: "④ 进度按全量算（百分比永远跑不满）",
-    wq: wq.replace("let total = maxInode - scanFrom + 1", "let total = maxInode"),
+    wq: wq.replace("let total = max(1, maxInode - scanFrom + 1)", "let total = maxInode"),
     scan,
     want: { totalSpan: false },
   },
@@ -85,10 +94,17 @@ const cases = [
   {
     name: "⑨ 失败就清空（一次失败换掉一份可用数据）",
     wq,
+    // 把整个 .no 分支换成「一律清空」—— 就是退化写法
     scan: scan.replace(
-      "if self.containers.isEmpty { self.scanError = why }",
+      /if self\.containers\.isEmpty \{\s*\n\s*self\.scanError = why\s*\n\s*\} else \{[\s\S]*?\n                \}/,
       "self.containers = []\n                self.scanError = why"),
     want: { keepsOnFail: false },
+  },
+  {
+    name: "⑩ 有旧结果时失败装没事（不说这次没扫到）",
+    wq,
+    scan: scan.replace("上面还是上一次的结果", ""),
+    want: { failStillReported: false },
   },
 ];
 
@@ -103,6 +119,8 @@ for (const c of cases) {
     resets: rules.resets(c.scan),
     merges: rules.merges(c.scan),
     keepsOnFail: rules.keepsOnFail(c.scan),
+    earlyOut: rules.earlyOut(c.wq),
+    failStillReported: rules.failStillReported(c.scan),
   };
   for (const k of Object.keys(c.want)) {
     const ok = got[k] === c.want[k];

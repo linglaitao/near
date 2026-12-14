@@ -129,8 +129,18 @@ final class NearSandboxScan: ObservableObject {
                 //
                 // 这次没扫到不代表上次扫到的不存在（比如刚好 inode 那一路探不到上界）。
                 // 全部清空等于「用一次失败换掉一份可用的数据」，
-                // 主人回头看到空列表，会以为东西被删了
-                if self.containers.isEmpty { self.scanError = why }
+                // 主人回头看到空列表，会以为东西被删了。
+                //
+                // **但失败要说出来** —— 内存里还有旧结果时也不能装没事：
+                // trail 已经在上面写进去了（`self.trail = result.trail`），
+                // 界面上能看到每一路分别回了什么
+                if self.containers.isEmpty {
+                    self.scanError = why
+                } else {
+                    // 有旧结果：列表留着，但状态说清「这次没扫到新的」
+                    self.scanError = "这次没扫到（\(why)）—— 上面还是上一次的结果"
+                    self.scannedAt = Date()
+                }
             }
             self.scanning = false
             self.inodeProgress = nil
