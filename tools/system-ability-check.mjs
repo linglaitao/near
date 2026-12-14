@@ -245,13 +245,24 @@ check('MCP initialize 带 instructions（唯一能单独喂模型的通道）',
 // 只查「三个要点在不在」，不查原句 —— 原句以后会改措辞，
 // 绑死原句等于每次改文案都要跟着改断言（那反过来会让人不愿意改文案）
 check('instructions 三个要点齐（工具不是命令 / 前缀 / 权限怎么说）',
-      /Call them as tools/.test(mcp) &&
+      // **判"要点在不在"，不绑死原句。**
+      // 这条原来写 `Call them as tools`，我一改成 `Call them as \`mcp__…\``
+      // 它就红了 —— 而那个要点（「是工具不是 shell 命令」）还在。
+      // 绑死句式 = 每次改文案都要改断言，反过来让人不愿意改文案
+      /Call them as/i.test(mcp) &&
       mcp.includes('not in PATH') &&
       mcp.includes('mcp__near-local__') &&
-      // **大小写不敏感。** 原来这里是 `includes('no permission')` ——
-      // 文案改成句首大写的 `"No permission"` 它就红了。
-      // 「要点在不在」不该被一个字母的大小写判死
       /no permission/i.test(mcp));
+// **instructions 要报出「你到底有哪几条工具」。**
+//
+// 主人问：「你想过没有，ai 知不知道自己能用？每次都要我引导」。
+// 上一版说明只讲"怎么调"，没讲"你有什么" —— 模型只能靠 `tools/list`，
+// 而那个在上下文里排得远，一忙就当不存在，然后去 shell 找命令。
+// 这条断言盯的是「名单真的从表里现取」，不是手抄
+check('instructions 列出当前工具名单（从 NearAbilityRegistry 现取）',
+      /NearAbilityRegistry\.all\.map\(\\\.name\)/.test(mcp) &&
+      /You have \\\(names\.count\) tools/.test(mcp),
+      '不列名单 = 模型不知道自己能调用，每次都要主人引导');
 // **长度盯住**：这段话进每一轮请求，涨一倍就是账单涨一倍
 const instr = (() => {
   const i = mcp.indexOf('static var instructions: String {');

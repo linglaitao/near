@@ -19,6 +19,12 @@ struct SettingsView: View {
         _stack = State(initialValue: [entry])
     }
     @State private var editingRow: SettingRow?
+    /// **订阅沙盒扫描状态。**
+    ///
+    /// 设置页主列表那行「读写别的 App 容器」要显示实时进度，
+    /// 而扫描状态住在进程级单例里。不订阅的话值变了这页不会重算 ——
+    /// 主人看到的是一个冻住的百分比，比不显示还糟
+    @ObservedObject private var sandboxScan = NearSandboxScan.shared
     @State private var editText: String = ""
     @State private var showEditor = false
     /// 红色行需要点两次才生效。不用 alert 是有原因的：
@@ -529,11 +535,25 @@ struct SettingsView: View {
     ///
     /// 引擎相关的行 → 一律从 `EngineSettings` 读（它是引擎那边的镜像，本地不留副本）；
     /// App 自己的 → 读本地。**没有第三种来源**，也不许在这里编值
+    /// **标 `@MainActor`。** 下面会读 `NearSandboxScan.shared.summary`，
+    /// 而那是 `@MainActor` 隔离的类型 —— 从非隔离函数里直接读是**编译错**
+    /// （`swift-actor` 那条判据抓到的就是这个）。
+    /// `body` 本身是 `@MainActor`，所以加这层完全不影响调用点
+    @MainActor
     private func liveValue(_ r: SettingRow) -> String? {
         if let value = engineValue(r.label) { return value }
         switch r.label {
         case "版本": return "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
         case "Key 环境变量": return engineSettings.string("llm-deepseek", "apiKeyEnv")
+        // **沙盒扫描的进度要在「别的地方」也看得见。**
+        //
+        // 主人原话：「你加个在别的地方也能看见进度」——
+        // 全盘扫要跑几分钟，他不可能一直守在那个页面上。
+        // 这一行读的是 `NearSandboxScan.shared`（进程级单例），
+        // 所以不管他在哪一页，这行的字都会跟着变
+        case "读写别的 App 容器":
+            let s = NearSandboxScan.shared.summary
+            return s.isEmpty ? nil : s
         default: return nil
         }
     }

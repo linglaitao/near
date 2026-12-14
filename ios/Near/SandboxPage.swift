@@ -38,22 +38,23 @@ struct SandboxPage: View {
     //   不该发往引擎（架构规矩：App 偏好留在本地）
     @AppStorage("near.sandbox.enabled") private var enabled = false
 
-    /// 扫描结果
-    @State private var containers: [NearWorseQuery.Container] = []
-    @State private var scanError: String?
-    /// 每一路枚举分别回了什么。**扫不到东西时这一层才是关键**
-    /// —— 主人贴回来的那句话原来只有「不生效」，现在断点在这里看得见
-    @State private var trail: [String] = []
-    @State private var scanning = false
-    /// 全盘扫的进度（0…1）。nil = 没在跑那一路
+    /// **扫描状态住在进程级单例里，不在这个视图里。**
     ///
-    /// **它是主线程写的**：后台 worker 只往 `NearWorseQuery` 里那个带锁的
-    /// 静态进度值塞数字，由 `scan` 里那条轮询搬到 `@State`。
-    /// 直接在 worker 里写 `@State` 是跨线程改状态，SwiftUI 要炸
-    @State private var inodeProgress: Double?
-    @State private var scannedAt: Date?
+    /// 主人报：「我退出那个页面扫描直接断了」——
+    /// 原来是 `@State` + `.task`，而 `.task` 在视图消失时会**取消整个 Task**。
+    /// 搬到 `NearSandboxScan` 之后，退出页面照扫，回来接着看进度；
+    /// 设置页主列表那一行也能显示同一份进度
+    @ObservedObject private var scanState = NearSandboxScan.shared
+
     /// 打开开关前的二次确认
     @State private var confirmOn = false
+
+    private var containers: [NearWorseQuery.Container] { scanState.containers }
+    private var scanError: String? { scanState.scanError }
+    private var trail: [String] { scanState.trail }
+    private var scanning: Bool { scanState.scanning }
+    private var inodeProgress: Double? { scanState.inodeProgress }
+    private var scannedAt: Date? { scanState.scannedAt }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -69,16 +70,23 @@ struct SandboxPage: View {
             Color.clear.frame(height: 8)
         }
         .padding(.horizontal, 16)
-        // 进来时如果已经开着，自动扫一次 —— 主人说的「打开之后会自动扫描」
-        .task { if enabled { await scan() } }
+        // **进来时接着看，不重开一趟。**
+        //
+        // 原来这里是 `.task { if enabled { await scan() } }` —— 两处都错：
+        //   ① 视图一消失 `.task` 就取消，扫描被打断（主人报的「退出去就断了」）
+        //   ② 每次进来都重扫一遍，明明上一趟还没跑完
+        // 现在只在「还没结果、也没在跑」时才起一次
+        .task {
+            if enabled && !scanState.scanning && scanState.containers.isEmpty {
+                scanState.start()
+            }
+        }
         .onChange(of: enabled) { on in
             if on {
-                Task { await scan() }
+                scanState.start()
             } else {
                 // 关掉就清空结果：留着会让人以为还能用
-                containers = []
-                scanError = nil
-                scannedAt = nil
+                scanState.clear()
             }
         }
         .confirmationDialog("确认打开？", isPresented: $confirmOn, titleVisibility: .visible) {
@@ -318,7 +326,7 @@ struct SandboxPage: View {
         VStack(spacing: 0) {
             Button {
                 Haptics.select()
-                Task { await scan() }
+                scanState.start()
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: scanning ? "arrow.triangle.2.circlepath" : "magnifyingglass")
@@ -351,7 +359,7 @@ struct SandboxPage: View {
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             Button {
                 Haptics.select()
-                Task { await scan(allowInode: true) }
+                scanState.start(allowInode: true)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 10) {
@@ -476,66 +484,10 @@ struct SandboxPage: View {
     }
 
     // MARK: 动作
-
-    @MainActor
-    private func scan(allowInode: Bool = false) async {
-        guard !scanning else { return }
-        scanning = true
-        scanError = nil
-        // **别在主线程枚举** —— 它虽然几十毫秒，但容器多的机器上会更多，
-        // 而且它内部有文件系统调用。
-        //
-        // **只传纯值进 detached，不捕获 self。**
-        //
-        // `SandboxPage` 是个 struct，`[self]` 会把整棵视图值搬进后台线程，
-        // 而且 `@State` 在那儿根本写不了。进度住在 `NearWorseQuery` 那个
-        // 带锁的静态值里（后台写、主线程读），这里只做搬运
-        let allow = allowInode
-        NearWorseQuery.scanProgress = nil
-        if allow { inodeProgress = 0 }
-        // 进度搬运：主线程轮询。只在这条路真的在跑时开
-        let pump = allow
-            ? Task { @MainActor in
-                while !Task.isCancelled {
-                    let v = NearWorseQuery.scanProgress
-                    if let v, inodeProgress != v { inodeProgress = (v * 100).rounded() / 100 }
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                }
-            }
-            : nil
-        let result = await Task.detached(priority: .userInitiated) {
-            NearWorseQuery.listContainersReport(allowInode: allow)
-        }.value
-        pump?.cancel()
-        inodeProgress = nil
-        NearWorseQuery.scanProgress = nil
-        trail = result.trail
-        switch result.list {
-        case .ok(let list):
-            containers = list
-            scannedAt = Date()
-            if list.isEmpty {
-                // **只说「不生效」等于什么都没说。**
-                // 主人上一版报的那句「系统没回任何容器」就是这么来的 ——
-                // 他把这句原样贴回来，我这边也只能再猜一轮。
-                // 现在把每一路分别回了什么摆出来，断在第几步一眼看得见
-                scanError = "系统没回任何容器。下面是每一路分别回了什么："
-            }
-        case .no(let why):
-            containers = []
-            scanError = why
-        }
-        scanning = false
-        // **扫描结果落盘**：AI 通过 MCP 那三个工具要读它。
-        // 不落盘的话模型每次调用都要重扫一遍，而重扫是几百毫秒起
-        NearWorseQuery.persistSnapshot(containers)
-        // **让引擎重拉一次工具表。**
-        //
-        // 那三条工具是「开关打开才进表」的（`NearAbilityRegistry.builtins`），
-        // 而引擎那边缓存了上一次 `tools/list` 的结果 —— 不主动通知，
-        // 模型得等下次自己刷新才知道多了三条
-        await NearMCPRegister.reannounceTools()
-    }
+    //
+    // **没有本地 scan() 了。** 扫描逻辑住在 `NearSandboxScan`（进程级单例）——
+    // 放这儿会被 SwiftUI 的 `.task` 生命周期绑住：视图一消失就取消，
+    // 而全盘扫要跑几分钟。主人原话：「我退出那个页面扫描直接断了」
 
     private static func stamp(_ d: Date) -> String {
         let f = DateFormatter()

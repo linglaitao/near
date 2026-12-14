@@ -350,7 +350,7 @@ check('设置页有四类真代价（读别人文件 / 进上下文 / 私有 API
       '风险提示被砍了 —— 那是这功能的唯一门槛');
 check('打开要二次确认（不是点一下就直接开）',
       /confirmationDialog/.test(sandboxPage) && /confirmOn/.test(sandboxPage));
-check('打开后自动扫一遍', /\.onChange\(of: enabled\)[\s\S]{0,300}?await scan\(\)/.test(sandboxPage));
+check('打开后自动扫一遍', /\.onChange\(of: enabled\)[\s\S]{0,300}?scanState\.start\(\)/.test(sandboxPage));
 check('扫描结果落盘（模型不用每次重扫）',
       /persistSnapshot/.test(readFileSync('ios/Near/NearWorseQuery.swift', 'utf8')) &&
       /currentContainers/.test(sandboxAbility),
@@ -410,9 +410,32 @@ check('进度是带锁的静态值（不是跨线程写 @State）',
       /static var scanProgress: Double\?/.test(wqSrc) &&
       /progressLock\.lock\(\)/.test(wqSrc),
       'worker 里写 @State 是跨线程改状态');
+// **进度搬运现在住在单例里**，不在视图里 —— 视图那边只读 `@ObservedObject`。
+// 判据跟着搬：轮询必须在 `NearSandboxScan` 里，而视图不许自己写进度
+const scanSrc = readFileSync('ios/Near/NearSandboxScan.swift', 'utf8');
 check('界面那边轮询搬进度（不直接从后台写 @State）',
-      /NearWorseQuery\.scanProgress/.test(sandboxPage) &&
-      /Task\.sleep\(nanoseconds: 300_000_000\)/.test(sandboxPage));
+      /NearWorseQuery\.scanProgress/.test(scanSrc) &&
+      /Task\.sleep\(nanoseconds: 250_000_000\)/.test(scanSrc),
+      'worker 里写 @State 是跨线程改状态');
+check('扫描状态不在视图里（退出页面不许断）',
+      /@ObservedObject private var scanState = NearSandboxScan\.shared/.test(sandboxPage) &&
+      !/@State private var scanning/.test(sandboxPage) &&
+      !/private func scan\(allowInode/.test(sandboxPage),
+      '状态和 Task 留在视图里，SwiftUI 的 .task 会在视图消失时取消整趟扫描 —'
+        + ' 主人原话「我退出那个页面扫描直接断了」');
+check('设置页主列表也显示进度（别的地方也能看见）',
+      // **剥注释再判。** 我写那个 case 里也有这个名字（解释为什么用它），
+      // 不剥的话把代码删掉这条还绿
+      (() => {
+        const v = readFileSync('ios/Near/SettingsView.swift', 'utf8');
+        const code = v.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+        return /NearSandboxScan\.shared\.summary/.test(code);
+      })(),
+      '全盘扫要几分钟，主人不可能一直守在那页');
+check('进度读数标了 @MainActor（跨隔离域读是编译错）',
+      /@MainActor\s*\n\s*private func liveValue/.test(
+        readFileSync('ios/Near/SettingsView.swift', 'utf8')),
+      'NearSandboxScan 是 @MainActor 类型，非隔离函数里读它编不过');
 //
 // 主人自签的 p12 里带 5 个 group，**没有** `group.com.near.app.WQ` ——
 // 而那个名字得在描述文件白名单里、且签名时被保留。写死它，

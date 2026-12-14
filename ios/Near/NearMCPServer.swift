@@ -396,17 +396,25 @@ final class NearMCPServer {
         // **每一句都要挣自己的位置。** 这段话进每一轮请求的上下文，
         // 而且排在历史前面 —— 改一个字就断缓存。只留不写就必犯错的东西
         //
-        // 正文约 560 字节，`instructionBudget` 是引擎上限 32768 的**四分之一**。
-        // 三处数字以前互相矛盾（注释里写的 900、常量 8000、引擎 32768），
-        // 现在只认两个：**引擎 32768 是硬门**，我们必须低于它；
-        // 8000 是我们自己的地板，超了就截断。这就够了
+        // **主人问过：「你想过没有，ai 知不知道自己能用？每次都要我引导」。**
+        // 想过，而且上一版是错的：说明里只讲"怎么调"，没讲"你有什么"。
+        // 模型看见「These tools read this iPhone」并不能推出自己手里到底有哪几条 ——
+        // 它只能靠 `tools/list`，而那个在上下文里排在很远的地方，
+        // 一忙起来就当不存在，然后去 shell 里找命令。
+        //
+        // 现在把**当前表里的工具名直接列出来**（从 `NearAbilityRegistry` 现取，
+        // 不手抄 —— 手抄必然跟实现分家）。这几十个字节买的是「它不用被提醒」
+        let names = NearAbilityRegistry.all.map(\.name)
+        let roster = names.joined(separator: ", ")
         let full = """
-            These tools read this iPhone. They run in the app, not in your bash sandbox.
+            You have \(names.count) tools for this iPhone. They run in the app, \
+            not in your bash sandbox. `tools/list` shows the full set; the names are:
+            \(roster)
 
-            1. Call them as tools: `mcp__near-local__<name>`. No `phone_info` command exists, \
+            1. Call them as `mcp__near-local__<name>`. No `phone_info` command exists, \
             and "not in PATH" proves nothing.
-            2. **Call the tool directly — never hand-roll an HTTP client.** A script that POSTs \
-            `/mcp` costs two extra turns and proves nothing about the tools.
+            2. **Call the tool directly — never hand-roll an HTTP client.** A script that \
+            POSTs `/mcp` costs two extra turns and proves nothing.
             3. **One call per intent, not per item.** For several at once use `character_apply`.
             4. "No permission" means the user must grant it in Settings → 能力 → 系统权限. \
             Say so; don't retry until they confirm.
