@@ -33,7 +33,18 @@ for (const f of files) {
         // 扫这个类型体内的成员（直到顶格的 }）
         for (let k = j + 1; k < lines.length; k++) {
           if (/^\}/.test(lines[k])) break;
-          const p = lines[k].match(/^\s{4}(?:@Published\s+)?(?:private\(set\)\s+)?(?:var|let)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+          // **成员声明的形状比这一条正则允许的多。**
+          //
+          // 原来的判据只认 `    @Published var x`（@Published 紧贴 var），
+          // 而实际上有三种写法都会被漏掉：
+          //   `@Published private(set) var usage`   ← 中间夹访问控制
+          //   `@Published fileprivate var x`
+          //   `private(set) var x`（没 @Published）
+          // 今晚就吃到了：`EnginePermission.usage` 是
+          // `@Published private(set) var usage`，没进属性表，
+          // 于是 `AppStore.usageFraction` 里那句跨 actor 读一直没被报出来
+          const p = lines[k].match(
+            /^\s{4}(?:@[A-Za-z_]+\s+)*(?:(?:private|fileprivate|internal|public)(?:\(set\))?\s+)*(?:var|let)\s+([A-Za-z_][A-Za-z0-9_]*)/);
           if (p) props.add(p[1]);
         }
         isolated.set(name, props);
@@ -58,11 +69,31 @@ function closureRangesOf(lines) {
     if (!/@MainActor/.test(lines[i])) continue;
     if (/^\s*@MainActor\s*$/.test(lines[i])) continue;      // 属性标注，另算
     if (/Task\s*\{|withAnimation|Button|do\s*\{/.test(lines[i]) || /\bin\s*$/.test(lines[i])) {
-      let depth = 0, started = false, end = lines.length - 1;
+      // **从本行那个 `Task {` 的 `{` 开始算深度，不能从行首。**
+      //
+      // 今晚吃到的：`@Published var currentMode ... { didSet { ... Task { @MainActor in
+      // self.pushPermissionPreset(picked) } } }` —— 这一行上有**两个** `{`
+      // （`didSet {` 和 `Task {`）。从行首起算会把 didSet 那个也算进来，
+      // 于是闭包范围一路扩到外层 `}`，把七十多行外的 `usageFraction`
+      // 也当成了「在 @MainActor 闭包里」，那句真实的跨 actor 读被漏掉
+      const openAt = lines[i].indexOf("{", lines[i].indexOf("Task"));
+      // 第一行**只数那个 `{`**（它一定开了一层），后面的行正常数。
+      //
+      // 取 slice(openAt) 去数是不对的：单行写法 `Task { @MainActor in foo() }`
+      // 同一行既开又合，深度从头到尾都是 0 —— `started` 永远不成立，
+      // 范围就一路扩到几十行后（今晚就是，把 `usageFraction` 也吞了）。
+      // 正确做法：从 openAt 那个 `{` **之后**开始算，深度初始 1
+      let depth = 1, started = true, end = lines.length - 1;
+      if (openAt < 0) { depth = 0; started = false; }
       for (let k = i; k < lines.length; k++) {
-        depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
-        if (depth > 0) started = true;
-        if (started && depth === 0) { end = k; break; }
+        if (k === i) {
+          // 第一行：openAt 之后的字符（不含那个 `{`）
+          const seg = openAt >= 0 ? lines[k].slice(openAt + 1) : lines[k];
+          depth += (seg.match(/{/g) || []).length - (seg.match(/}/g) || []).length;
+        } else {
+          depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
+        }
+        if (depth <= 0) { end = k; break; }
       }
       ranges.push([i, end]);
     }
@@ -164,21 +195,9 @@ for (const f of files) {
   // **哪些行已经被 `Task { @MainActor in` 这类闭包包住了。**
   //
   // 闭包会跨好几十行，只看同一行是查不出来的（会误报）。
-  // 从 `@MainActor` 出现处起算大括号深度，直到闭合，这一段都算安全
-  const closureRanges = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/@MainActor/.test(lines[i])) continue;
-    if (/^\s*@MainActor\s*$/.test(lines[i])) continue;      // 属性标注，另算
-    if (/Task\s*\{|withAnimation|Button|do\s*\{/.test(lines[i]) || /\bin\s*$/.test(lines[i])) {
-      let depth = 0, started = false, end = lines.length - 1;
-      for (let k = i; k < lines.length; k++) {
-        depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
-        if (depth > 0) started = true;
-        if (started && depth === 0) { end = k; break; }
-      }
-      closureRanges.push([i, end]);
-    }
-  }
+  // **直接用 `closureRangesOf`** —— 这段以前是同一份逻辑的第二份拷贝，
+  // 改了一处漏另一处（今晚就是），现在只有一处实现
+  const closureRanges = closureRangesOf(lines);
 
   // View 里的 `Button { ... }` action 本身不写 @MainActor，但 `View.body`
   // 是主 actor 隔离的，闭包跟着继承 —— 这类不算问题。

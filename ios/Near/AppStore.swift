@@ -611,10 +611,24 @@ final class AppStore: ObservableObject {
     /// 上下文用了多少（0…1）。
     ///
     /// **分子分母都来自引擎**（`contextPressure` 的 `projectedTokens` / `contextWindow`），
-    /// 算不出来就是 nil —— 界面那边判 nil 就不显示，不拿本地字数估一个数糊上去
+    /// 算不出来就是 nil —— 界面那边判 nil 就不显示，不拿本地字数估一个数糊上去。
+    ///
+    /// **不标 `@MainActor`，改成在主线程读一次再存。**
+    ///
+    /// 它要读的 `EnginePermission.shared.usage` 是 `@MainActor` 隔离的，
+    /// 而非隔离上下文直接读是编译错。给属性标 `@MainActor` 也不行 ——
+    /// `ChatView.body` 里那句 `if let frac = store.usageFraction` 会变成
+    /// 「非隔离上下文读主 actor 属性」，同一个错换个地方。
+    ///
+    /// 所以：让 `EnginePermission` 在刷新投影时**把比例抄一份给这里**
+    /// （`usagePercent`），界面只读这个非隔离的值
     var usageFraction: Double? {
-        EnginePermission.shared.usage.windowFraction
+        usagePercent
     }
+
+    /// 上下文占用百分比（0…1）。**由 `EnginePermission` 在主线程算好写进来**，
+    /// 这里只存不改 —— 存的是引擎真值算出来的比例，不是本地估的数
+    @Published var usagePercent: Double?
 
     // `pickedModeValue` 整块删了。
     //

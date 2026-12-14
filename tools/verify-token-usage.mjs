@@ -33,9 +33,13 @@ const rules = {
   windowFromEngineOnly: (s) => /guard let w = contextWindow, w > 0 else \{ return nil \}/.test(s),
   // 同一次回包里解析（不为了用量再发一次请求）
   sameRoundTrip: (p) => /usage = NearTokenUsageReader\.parse\(values\)/.test(p),
-  // 空会话要归零，不残留上一条会话的数字
+  // 空会话要归零，不残留上一条会话的数字。
+  //
+  // **替换要钉在整段上**，不能只删一行 —— 空会话分支现在有两件事
+  // （`usage = NearTokenUsage()` 和 `app.usagePercent = nil`），
+  // 删掉后一句前一句还在，「归零」这条断言仍然绿（今晚就吃到了）
   zeroOnEmpty: (p) =>
-    /guard !sessionId\.isEmpty else \{[\s\S]{0,300}?usage = NearTokenUsage\(\)/.test(p),
+    /guard !sessionId\.isEmpty else \{[\s\S]{0,500}?usage = NearTokenUsage\(\)[\s\S]{0,200}?usagePercent = nil/.test(p),
   // 设置页不许再写「引擎不支持」
   pageFixed: (d) => !/用量接口[^]{0,120}引擎不支持/.test(d),
   // 算不出来就不显示（不许写死 0%）
@@ -92,7 +96,8 @@ const cases = [
   {
     name: "⑧ 空会话不归零（残留上一条会话的数）",
     usage,
-    perm: perm.replace("usage = NearTokenUsage()\n            return",
+    // 把空会话分支里**两行归零**都删掉（只删一行另一行还在，断言会假绿）
+    perm: perm.replace(/usage = NearTokenUsage\(\)\n(\s*)if let app = AppStore\.shared \{ app\.usagePercent = nil \}\n(\s*)return/,
                        "return"),
     store, view, data,
     want: { zeroOnEmpty: false },

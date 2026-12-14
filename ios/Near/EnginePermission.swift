@@ -159,6 +159,7 @@ final class EnginePermission: ObservableObject {
             workingDirectory = nil
             // 空会话没有投影 → 用量归零，别留着上一条会话的数字
             usage = NearTokenUsage()
+            if let app = AppStore.shared { app.usagePercent = nil }
             return
         }
         guard let base = NearEngine.shared.baseUrl,
@@ -185,6 +186,18 @@ final class EnginePermission: ObservableObject {
             // 分三次打就是三次往返（主人报过「ai 调用系统 api 好慢」）。
             // 这里顺手拆出来，`AppStore` 那边直接读，不再单独发请求
             usage = NearTokenUsageReader.parse(values)
+            // **顺手把「上下文占了多少」抄一份给 AppStore。**
+            //
+            // 为什么不让 `AppStore` 直接读 `EnginePermission.shared.usage`：
+            // 这个类是 `@MainActor`，而 `AppStore.usageFraction` 被
+            // `ChatView.body` 读 —— `body` 算不算隔离上下文，编译器那边
+            // 两种写法都会在某一侧报「跨 actor 读」。
+            // 这里现算现写，界面那边只读一个普通 `@Published Double?`，
+            // 两边都干净
+            if let app = AppStore.shared {
+                let f = usage.windowFraction
+                if app.usagePercent != f { app.usagePercent = f }
+            }
             lastError = nil
         } catch {
             // 读不到就保持上一次的值，别把界面清空 —— 但要说一声
