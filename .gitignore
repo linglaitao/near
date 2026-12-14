@@ -29,3 +29,9 @@ tools/.mm-endpoint.txt
 
 tools/.ipa-plist.bin
 tools/.git-msg.txt
+
+# 构建步骤日志（`_show-fail-log` 抠 error 时落的临时文件）。
+# **别让它进仓库** —— 里面是 claude 目录下的绝对路径和编译输出，
+# 每趟构建都会变，提交上去就是每轮一条纯噪声 diff
+.build-step.log
+.build-step*.log
