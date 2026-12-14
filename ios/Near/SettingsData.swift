@@ -431,14 +431,27 @@ enum SettingsData {
 
     // MARK: 外观
 
+    /// **主题这三行现在真生效。**
+    ///
+    /// 走 `AppStore.binding(toggle:)` → UserDefaults（`near.glassOn` / `near.animOn`），
+    /// 读取点是 `GlassSurface.glassEnabled` 和 `Motion.animEnabled` ——
+    /// 这两个是全项目模糊和动画的唯一入口，所以开关一改全部跟着变。
+    ///
+    /// 「明暗」那行暂时还是浅色固定（`RootView` 写死 `.light`）——
+    /// 值上不撒谎，但选了不会变，所以标清楚
     static let themePage = SettingPage(title: "主题", groups: [
         SettingGroup(rows: [
             SettingRow(label: "明暗",
                        kind: .segment(key: "themeMode", options: ["浅色", "深色", "跟随系统"], pick: 2),
-                       value: "跟随系统"),
+                       desc: "现在只有浅色 —— 深色配色还没做，选了不会变",
+                       value: "浅色"),
             SettingRow(label: "主色", kind: .sub(go: "color"), value: "海蓝"),
-            SettingRow(label: "玻璃模糊", kind: .toggle(key: "glassOn", on: true), value: "开"),
-            SettingRow(label: "界面动效", kind: .toggle(key: "animOn", on: true), value: "开")
+            SettingRow(label: "玻璃模糊", kind: .toggle(key: "glassOn", on: true),
+                       desc: "关掉省电：一屏四五块玻璃每块都在做模糊采样，弱机型上是笔真开销",
+                       value: "开"),
+            SettingRow(label: "界面动效", kind: .toggle(key: "animOn", on: true),
+                       desc: "关掉后所有切换直接到位（跟系统「减弱动态效果」同一条路）",
+                       value: "开")
         ])
     ])
 

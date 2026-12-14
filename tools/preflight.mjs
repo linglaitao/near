@@ -53,6 +53,7 @@ const CHECKS = [
   // 只能等云端跑二十分钟才发现
   ['反向验证 · SettingRow 参数顺序', 'tools/verify-settingrow-order.mjs', null],
   ['反向验证 · computed property 当函数调', 'tools/verify-computed-call.mjs', null],
+  ['反向验证 · 主题开关真生效', 'tools/verify-theme-switches.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];

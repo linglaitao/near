@@ -2450,8 +2450,13 @@ final class AppStore: ObservableObject {
             // `Notifier` 在 `Task` 里跑、不是 `@MainActor`，读不了这个
             // `@Published` 字典。所以两边共享 UserDefaults ——
             // 开关写进去，`Notifier` 发之前读一遍
+            //
+            // **主题那两个（`glassOn` / `animOn`）同理**：`Motion.spring` 是
+            // 全局函数、不在任何 actor 里，读不了这里的字典。
+            // 所以把「谁能被非隔离代码读到」这件事统一成一条规矩：
+            // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
-                if key.hasPrefix("notify.") {
+                if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
                     return d.bool(forKey: "near." + key)
@@ -2461,6 +2466,9 @@ final class AppStore: ObservableObject {
             set: { [weak self] v in
                 if key.hasPrefix("notify.") {
                     NearNotifyPrefs.set(key, v)
+                }
+                if key == "animOn" || key == "glassOn" {
+                    UserDefaults.standard.set(v, forKey: "near." + key)
                 }
                 self?.toggles[key] = v
             }

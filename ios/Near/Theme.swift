@@ -163,9 +163,26 @@ struct GlassSurface: View {
         max(0, min(1, veil + (thickness - 1) * 0.18))
     }
 
+    /// **「玻璃模糊」开关（`设置 → 外观 → 主题`）。**
+    ///
+    /// 关了就别上模糊材质 —— 平涂一块底。**这真有省电意义**：
+    /// 一屏四五块玻璃，每块都在做模糊采样，弱机型上是笔真开销。
+    ///
+    /// 走 UserDefaults（`AppStore.binding(toggle:)` 把 `glassOn` 同步写进去），
+    /// 因为这里是 `View` 的 body 里算的，不走 actor 也好
+    static var glassEnabled: Bool {
+        let d = UserDefaults.standard
+        if d.object(forKey: "near.glassOn") == nil { return true }
+        return d.bool(forKey: "near.glassOn")
+    }
+
     var body: some View {
         Group {
-            if #available(iOS 26.0, *) {
+            if !Self.glassEnabled {
+                // **关了模糊：平涂一块卡片底**，不带采样。
+                // 排版、圆角、内衬都保留 —— 关掉的是「模糊」不是「这块面板」
+                cardFlat
+            } else if #available(iOS 26.0, *) {
                 if let gid = glassID, let ns = glassNS {
                     glassBase
                         .glassEffectID(gid, in: ns)
@@ -176,6 +193,25 @@ struct GlassSurface: View {
                 fallback(shape: RoundedRectangle(cornerRadius: radius, style: .continuous))
             }
         }
+    }
+
+    /// 「关掉玻璃模糊」时的样子：一块实的卡片底，不做模糊采样
+    private var cardFlat: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(tint == .clear ? Palette.card : tint)
+            .overlay {
+                if innerVeil > 0 {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Palette.veil.opacity(innerVeil))
+                }
+            }
+            .overlay {
+                if border && showsHighlight {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(Color.black.opacity((glow ? 0.10 : 0.07) * thickness),
+                                      lineWidth: (glow ? 1.4 : 1) * thickness)
+                }
+            }
     }
 
     /// iOS 26 的本体：系统玻璃 + 我们自己压的那层薄白和高光边
@@ -270,9 +306,23 @@ enum Motion {
         UIAccessibility.isReduceMotionEnabled
     }
 
+    /// **「界面动效」这个开关（`设置 → 外观 → 主题` 那一行）。**
+    ///
+    /// 走 UserDefaults 直存 —— `Motion.spring` 不在任何 actor 里，
+    /// 读不了 `AppStore` 的 `@Published` 字典。`AppStore.binding(toggle:)`
+    /// 那边把 `animOn` 同步写进 `near.animOn`，这里读。
+    ///
+    /// **没写过 = 开**（跟系统「减弱动态」的语义一致：不去关它就默认有动效）
+    static var animEnabled: Bool {
+        let d = UserDefaults.standard
+        if d.object(forKey: "near.animOn") == nil { return true }
+        return d.bool(forKey: "near.animOn")
+    }
+
     /// 选一个动画：正常走弹簧，减弱动态时走极短的线性
     static func spring(response: Double, dampingFraction: Double) -> Animation {
-        if reduceMotion {
+        // 用户关了动效 / 系统开了「减弱动态」→ 都走「几乎不动的线性」
+        if reduceMotion || !animEnabled {
             // 0.01 秒：肉眼是「直接到位」，但仍然走一次过渡，
             // 不会让 SwiftUI 跳过插值导致内容闪
             return .linear(duration: 0.01)
