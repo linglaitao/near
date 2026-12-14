@@ -732,9 +732,14 @@ enum NearWorseQuery {
             guard let o = app as? NSObject, o.responds(to: selPlugins) else { continue }
             guard let coll = obj(send(app, selPlugins)) else { continue }
             var list: [AnyObject] = []
-            if let a = coll as? [AnyObject] { list = a }
-            else if let s = coll as? Set<AnyObject> {
-                list = Array(s)
+            if let a = coll as? [AnyObject] {
+                list = a
+            } else if let s = coll as? NSSet {
+                // **必须走 `NSSet`，不能写 `Set<AnyObject>`。**
+                // Swift 的 `Set` 要求 `Element: Hashable`，而 `AnyObject` 不满足 ——
+                // 那是编译期错（`type 'AnyObject' does not conform to protocol 'Hashable'`），
+                // 云端排队二十分钟才发现。`NSSet.allObjects` 给的就是 `[AnyObject]`
+                list = s.allObjects
                 notArray += 1
             } else {
                 continue

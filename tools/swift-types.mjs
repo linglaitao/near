@@ -61,7 +61,42 @@ for (const f of files) {
   });
 }
 
+// ---------- Set<AnyObject> 这类「泛型约束不满足」的写法 ----------
+//
+// Swift 的 `Set<Element>` 要求 `Element: Hashable`。`AnyObject` 不满足 ——
+// 这是**编译期错**，上面那套结构检查一条都报不出来，只能等云端构建排队
+// 二十分钟之后在日志里看见一句
+//   `type 'AnyObject' does not conform to protocol 'Hashable'`
+//
+// 已经栽过：写 `coll as? Set<AnyObject>` 想接 `plugInKitPlugins` 的 NSSet 形态。
+// 正确写法是 `as? NSSet` + `.allObjects`
+const BAD_GENERIC = [
+  { re: /Set<AnyObject>/, fix: '`NSSet` + `.allObjects`' },
+  { re: /\bSet<Any\b/, fix: '`NSSet` + `.allObjects`' },
+  { re: /Dictionary<AnyObject,/, fix: '`NSDictionary` + 转换' },
+  { re: /\[AnyObject:\s*AnyObject\]/, fix: '`NSDictionary` + 转换' }
+];
+const genericHits = [];
+for (const f of files) {
+  const lines = readFileSync(join(DIR, f), 'utf8').split('\n');
+  lines.forEach((raw, i) => {
+    // **剥注释。** 解释里会引用这些坏写法（比如本文件的注释）
+    const t = raw.trim();
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
+    for (const { re, fix } of BAD_GENERIC) {
+      if (re.test(raw)) genericHits.push(`${f}:${i + 1}  ${t.slice(0, 90)}  → 改用 ${fix}`);
+    }
+  });
+}
+
 console.log('CGRect 变量：' + ([...rectVarsAny()].join(', ') || '（无）'));
+if (!genericHits.length) {
+  console.log('✓ 没有 Set<AnyObject> 这类泛型约束不满足的写法');
+} else {
+  console.log('\n泛型约束不满足 ' + genericHits.length + ' 处（这类是编不过，不是风格）：');
+  for (const h of genericHits.slice(0, 6)) console.log('  ' + h);
+  problems.push({ file: '（见上）', line: 0, why: 'Set<AnyObject> 之类编不过', text: '' });
+}
 
 function rectVarsAny() {
   const out = new Set();
