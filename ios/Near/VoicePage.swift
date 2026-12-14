@@ -1,4 +1,7 @@
 import SwiftUI
+// **`AVSpeechSynthesizer` / `AVSpeechSynthesisVoice` 在 AVFoundation 里。**
+// SwiftUI 不转发它 —— 少这一行就是 `cannot find type ... in scope`
+import AVFoundation
 
 // MARK: - 「音色」页
 //

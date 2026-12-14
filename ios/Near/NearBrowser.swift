@@ -1,6 +1,9 @@
 import Foundation
 import WebKit
 import Combine
+// `CGRect` 从 CoreGraphics 来。WebKit 会带进来，但**显式写一行更稳** ——
+// 少这一行在某些 SDK 版本上是 `cannot find 'CGRect' in scope`
+import CoreGraphics
 
 // MARK: - 内置浏览器（真的那一个）
 //
