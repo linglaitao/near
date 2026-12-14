@@ -204,10 +204,38 @@ enum SettingsData {
         ])
     ])
 
+    /// **用量页：以前这里写「引擎不支持」，那是错的。**
+    ///
+    /// 引擎自带三个投影（`dsh-token-meter` 的 `usage-projection.js` 与
+    /// `breakdown-projection.js`），`session/projections` 一次全回：
+    ///   · `tokenUsage`       累计四桶（uncachedInput / output / cacheRead / cacheWrite）
+    ///   · `contextBreakdown` 当前留存上下文按性质拆开（system / tools / message）
+    ///   · `contextPressure`  窗口压力（pressure / projected / contextWindow）
+    ///
+    /// 页面上的值在 `SettingsView.usageRows` 里现填 —— 这里只留骨架，
+    /// **不放任何写死的数字**（写死就是编，编出来的数比空着更糟）
     static let usagePage = SettingPage(title: "用量明细", groups: [
+        SettingGroup(title: "这一轮累计", rows: [
+            SettingRow(label: "输入", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "tokenUsage.totals.uncachedInputTokens —— 没走缓存的那部分"),
+            SettingRow(label: "输出", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "tokenUsage.totals.outputTokens"),
+            SettingRow(label: "命中缓存", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "tokenUsage.totals.cacheReadTokens，这部分最便宜")
+        ]),
+        SettingGroup(title: "上下文占用", rows: [
+            SettingRow(label: "系统提示", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "contextBreakdown.breakdown.systemTokens"),
+            SettingRow(label: "工具定义", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "contextBreakdown.breakdown.toolsTokens —— 工具越多这块越大"),
+            SettingRow(label: "对话正文", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "contextBreakdown.breakdown.messageTokens"),
+            SettingRow(label: "窗口", kind: .readonly(value: "读引擎"), value: "读引擎",
+                       desc: "contextPressure.contextWindow，模型能吃多少")
+        ]),
         SettingGroup(rows: [
-            SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"), value: "—"),
-            SettingRow(label: "用量接口", kind: .readonly(value: "引擎不支持"), desc: "settings 里没有计费/用量这个域", value: "引擎不支持")
+            SettingRow(label: "本机引擎不计费", kind: .readonly(value: "—"), value: "—",
+                       desc: "token 数是引擎报的，钱的事它不管")
         ])
     ])
 

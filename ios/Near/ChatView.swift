@@ -774,7 +774,16 @@ struct ChatView: View {
         // 用时只在引擎真给了时间戳时才写（`elapsedKnown`）；不给就不写，
         // 免得摆个不动的死数字看着像卡死
         guard store.elapsedKnown, store.elapsed > 0 else { return head }
-        return head + " · " + Self.durationText(store.elapsed)
+        // **尾巴上挂一句上下文占用。** 主人问过「余额」「token 用量」——
+        // 这条路不占额外高度，正好挂在已经在显示的那行后面。
+        //
+        // 只在引擎真给了 `contextWindow` 才写：没有分母就算不出百分比，
+        // 硬写「上下文 12,000」是个没有参照的数字，看着还不如不写
+        var tail = " · " + Self.durationText(store.elapsed)
+        if let frac = store.usageFraction {
+            tail += " · 上下文 \(Int((frac * 100).rounded()))%"
+        }
+        return head + tail
     }
 
     /// 键盘是不是真压到她身上了。

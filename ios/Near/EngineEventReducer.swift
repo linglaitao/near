@@ -110,6 +110,13 @@ struct EngineReduceDelta {
     var elapsedMs: Double?
     /// 这一条事件有没有真的改变什么。false = 幂等命中或与界面无关的事件
     var changed = false
+    /// **压缩有结果时给一句话。** nil = 这一条事件跟压缩无关。
+    ///
+    /// 上下文压缩会把历史删掉一截换成摘要 —— 那是**主人的历史被改动了**，
+    /// 不吭声他就只会觉得「她怎么忘了我刚才说过什么」。
+    /// 以前 `compaction/*` 全在 `silentTypes` 里当「故意不画」，等于把她失忆
+    /// 这件事藏起来了
+    var compactNote: String?
 }
 
 // MARK: - reducer
@@ -291,6 +298,45 @@ final class EngineEventReducer {
             // `turn/start` 再起来，不在这儿猜
             state = .idle
 
+        case "compaction/summary":
+            // **压缩真发生了，要说一句。**
+            //
+            // 形状（`dsh-compaction-basic/lib/index.js` 的 `commitCompactionBody`）：
+            //   { compactionId, summary, shadowedRange:{start,end},
+            //     shadowedSeqs:[…], shadowedTokenCount, provider, model, usage? }
+            //
+            // 所以「删了多少」引擎自己给了（`shadowedTokenCount`），
+            // 不用自己加 —— 自己加等于编
+            let cut = EngineJSON.int(event.data["shadowedTokenCount"])
+            var note = "上下文压缩了"
+            if let cut, cut > 0 {
+                note += "，删掉 \(NearTokenUsage.num(cut)) 个 token"
+            }
+            let range = event.data["shadowedRange"] as? [String: Any] ?? [:]
+            if let a = EngineJSON.int(range["start"]), let b = EngineJSON.int(range["end"]) {
+                note += "（第 \(a)–\(b) 条记录）"
+            }
+            note += "。压缩前的内容不再在上下文里 —— 要看原文得问我要"
+            delta.compactNote = note
+
+        case "compaction/end":
+            // 结束时才带 error（失败也是 `compaction/end` + error 收口）。
+            //
+            // `error` 是 `errorChain(error)` 的产物 —— 实测是**对象**不是字符串
+            // （链上有 message / code / cause）。直接 `String(describing:)` 一个字典
+            // 会吐成 `["message": Optional("…")]`，界面没法看。所以按 message 取，
+            // 取不到才退回整份
+            if let err = event.data["error"], !(err is NSNull) {
+                delta.compactNote = "上下文压缩失败了："
+                    + EngineChatService.oneLine(Self.errorLine(err), limit: 60)
+            }
+
+        case "compaction/prune":
+            // 只删不改摘要。同样给了 shadowedTokenCount
+            if let cut = EngineJSON.int(event.data["shadowedTokenCount"]), cut > 0 {
+                delta.compactNote = "上下文裁掉 \(NearTokenUsage.num(cut)) 个 token 的旧记录"
+            }
+
         default:
             // 引擎内部账本 / 给模型的系统提示 / 投影快照 —— 都不上气泡。
             // 但**要留痕**：记进 unknownTypes，调试面板能看见
@@ -306,7 +352,8 @@ final class EngineEventReducer {
 
         delta.state = state
         delta.elapsedMs = elapsedMs
-        delta.changed = !delta.upserts.isEmpty || state != previousState
+        // **压缩的提示也算「变了」** —— 上层据此把这句话显示出来
+        delta.changed = !delta.upserts.isEmpty || state != previousState || delta.compactNote != nil
         return delta
     }
 
@@ -334,6 +381,20 @@ final class EngineEventReducer {
         default:
             return .idle
         }
+    }
+
+    /// 引擎给的 error → 一行。
+    ///
+    /// `compaction/end` 的 `error` 是 `errorChain(error)` 的产物，实测是**对象**
+    /// 不是字符串（链上有 message / code / cause）。直接 `String(describing:)`
+    /// 一个字典会吐成 `["message": Optional("…")]`，界面没法看
+    private static func errorLine(_ any: Any) -> String {
+        if let s = any as? String, !s.isEmpty { return s }
+        if let d = any as? [String: Any] {
+            if let m = d["message"] as? String, !m.isEmpty { return m }
+            if let c = d["code"] as? String, !c.isEmpty { return c }
+        }
+        return "引擎没给原因"
     }
 
     // MARK: - user/message
@@ -824,9 +885,12 @@ final class EngineEventReducer {
         "request/header", "request/context",
         "session/title", "session/title-llm-request",
         "agent-preset/selected", "model/selection", "working-directory/change",
-        // —— 引擎声明过、但跑不到界面上 ——
+        // —— 引擎声明过、但跑不到界面上的 ——
         "session/end-seed", "developer/message",
-        "compaction/start", "compaction/end", "compaction/prune", "compaction/summary",
+        // **`compaction/start` 还是不画**：那只是「要压了」，
+        // 压完才有话可说（结果在 `compaction/summary` / `end` / `prune` 里，
+        // 上面那三个 case 已经接了）
+        "compaction/start",
         "feedback/message-delete", "feedback/message-put", "feedback/record",
         "goal/change", "hook/invoked", "hook/result",
         "image/offload", "job/registered", "job/settled",

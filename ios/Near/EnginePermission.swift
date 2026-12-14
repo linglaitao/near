@@ -70,6 +70,9 @@ final class EnginePermission: ObservableObject {
     @Published private(set) var currentValue: String = ""
     /// 会话的工作目录（会话投影 `values.workingDirectory`）——真值，不是写死的
     @Published private(set) var workingDirectory: String?
+    /// 用量（`tokenUsage` / `contextBreakdown` / `contextPressure` 三个投影）。
+    /// **跟权限档同一次请求拿回来的** —— 不为了省一次往返而拆成两条
+    @Published private(set) var usage = NearTokenUsage()
     /// 最近一次读失败的原因（catalog 拿不到时界面要说明白）
     @Published private(set) var lastError: String?
     /// 最近一次写失败的原因
@@ -154,6 +157,8 @@ final class EnginePermission: ObservableObject {
         guard !sessionId.isEmpty else {
             currentValue = ""
             workingDirectory = nil
+            // 空会话没有投影 → 用量归零，别留着上一条会话的数字
+            usage = NearTokenUsage()
             return
         }
         guard let base = NearEngine.shared.baseUrl,
@@ -176,6 +181,10 @@ final class EnginePermission: ObservableObject {
                 currentValue = ""
             }
             workingDirectory = values["workingDirectory"] as? String
+            // **用量在同一次回包里。** 引擎的 projections 一次回所有投影，
+            // 分三次打就是三次往返（主人报过「ai 调用系统 api 好慢」）。
+            // 这里顺手拆出来，`AppStore` 那边直接读，不再单独发请求
+            usage = NearTokenUsageReader.parse(values)
             lastError = nil
         } catch {
             // 读不到就保持上一次的值，别把界面清空 —— 但要说一声

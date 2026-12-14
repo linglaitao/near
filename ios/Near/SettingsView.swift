@@ -554,6 +554,15 @@ struct SettingsView: View {
         case "读写别的 App 容器":
             let s = NearSandboxScan.shared.summary
             return s.isEmpty ? nil : s
+        // **用量那几行。** 全部来自 `EnginePermission.shared.usage`
+        // （`session/projections` 一次回的三个投影），本地一个字都不算
+        case "输入": return NearTokenUsage.num(EnginePermission.shared.usage.uncachedInputTokens)
+        case "输出": return NearTokenUsage.num(EnginePermission.shared.usage.outputTokens)
+        case "命中缓存": return NearTokenUsage.num(EnginePermission.shared.usage.cacheReadTokens)
+        case "系统提示": return NearTokenUsage.num(EnginePermission.shared.usage.systemTokens)
+        case "工具定义": return NearTokenUsage.num(EnginePermission.shared.usage.toolsTokens)
+        case "对话正文": return NearTokenUsage.num(EnginePermission.shared.usage.messageTokens)
+        case "窗口": return NearTokenUsage.num(EnginePermission.shared.usage.contextWindow)
         default: return nil
         }
     }

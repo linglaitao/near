@@ -608,6 +608,14 @@ final class AppStore: ObservableObject {
     /// 正在把引擎给的值写回 `currentMode`（这时候不该再发命令） */
     private var applyingPermissionFromEngine = false
 
+    /// 上下文用了多少（0…1）。
+    ///
+    /// **分子分母都来自引擎**（`contextPressure` 的 `projectedTokens` / `contextWindow`），
+    /// 算不出来就是 nil —— 界面那边判 nil 就不显示，不拿本地字数估一个数糊上去
+    var usageFraction: Double? {
+        EnginePermission.shared.usage.windowFraction
+    }
+
     // `pickedModeValue` 整块删了。
     //
     // 它原本是「主人选了就压过引擎回读」的本地覆盖层，持久化在
@@ -1390,6 +1398,8 @@ final class AppStore: ObservableObject {
         var collected: [ChatItem] = []
         var state = runState
         var elapsedMs: Double?
+        /// 这一批里最后一句压缩提示（一条就够，一批不该有两条压缩）
+        var collectedNote: String?
         // 先攒在本地变量里，这一批收完只赋一次。`characterPhase` 现在是
         // `@Published`（思考块要观察它才知道该折了），一批里改十几次
         // 就是十几次 UI 重算
@@ -1416,8 +1426,17 @@ final class AppStore: ObservableObject {
 
             let delta = reducer.feed(event)
             if !delta.upserts.isEmpty { collected.append(contentsOf: delta.upserts) }
+            // **压缩要说一句。** 上下文被删了一截换成摘要 ——
+            // 不吭声主人只会觉得「她怎么忘了我刚说过什么」。
+            // 走 `approvalNotice`：`AppStore` 里没有自己的 toast 队列，
+            // 这条跟「权限档自愈」「默认模型自愈」同一条通道
+            if let note = delta.compactNote { collectedNote = note }
             state = delta.state
             if let ms = delta.elapsedMs { elapsedMs = ms }
+        }
+
+        if let note = collectedNote {
+            approvalNotice = note
         }
 
         if !collected.isEmpty {
