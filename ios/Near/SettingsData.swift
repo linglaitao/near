@@ -278,18 +278,35 @@ enum SettingsData {
         ])
     ])
 
+    /// **记忆：引擎真没有这一域。**
+    ///
+    /// 核实过：22 个 settings 域里没有 memory / persona 记忆库这种东西。
+    /// `dsh-persona` 是**人格前缀**（往系统提示里插 prefix/suffix），
+    /// 不是「记住主人说过什么」的库 —— 那是两件事，别混着说。
+    ///
+    /// 现在这条记忆由**会话日志**兜着：引擎会把整条对话写进
+    /// `session-log-deepseek`，App 侧靠 `session/page` 翻历史。
+    /// 所以这页不该摆一个空开关，要说清「记忆在哪」——
+    /// 「长期记忆需要引擎加一个域，本地拼不出来」
     static let memoryPage = SettingPage(title: "记忆", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "记忆层", kind: .readonly(value: "引擎不支持"),
-                                                    desc: "settings 的 22 个域里没有记忆这一项；这条线本轮不动",
-                       value: "引擎不支持")
+            SettingRow(label: "记忆层", kind: .readonly(value: "引擎没有这一域"),
+                       desc: "22 个 settings 域里没有「记忆库」。dsh-persona 是人格前缀"
+                           + "（往系统提示插话），不是记住你说过什么 —— 两件事",
+                       value: "引擎没有这一域"),
+            SettingRow(label: "现在靠什么记", kind: .readonly(value: "会话日志"),
+                       desc: "引擎把整条对话写进 session-log-deepseek，App 用 session/page 翻历史。"
+                           + "所以换了会话就不记得上一个会话里说过的话 —— 这是引擎的边界，不是 App 漏做",
+                       value: "会话日志")
         ])
     ])
 
     static let memoryListPage = SettingPage(title: "手帐", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "引擎不支持", kind: .readonly(value: "没有记忆域"),
-                       value: "没有记忆域")
+            SettingRow(label: "没有手帐", kind: .readonly(value: "引擎没有记忆域"),
+                       desc: "跨会话的长期记忆要引擎先有那一层。App 这边没有本地副本 ——"
+                           + "自己攒一份就是第二个真相源，跟引擎里的对不上时谁也说不清谁对",
+                       value: "引擎没有记忆域")
         ])
     ])
 
