@@ -51,6 +51,24 @@ const rules = {
     && s.includes('"browser_click"') && s.includes('"browser_type"'),
   // 没登记的动作不执行
   rejectsUnknown: (s) => s.includes('done("没有这个动作：'),
+  // **没打开过页面时别白建 WebView** —— `index` 返回空、`click`/`type` 说「先 open」。
+  // 一进页面就白建一个几十 MB 的实例，而主人可能只是点开看一眼
+  noLazyBuild: (s) => {
+    const i = s.indexOf("func index() async -> [[String: Any]]");
+    if (i < 0) return false;
+    const seg = s.slice(i, i + 900);
+    return seg.includes("if let existing = web") && seg.includes("return []");
+  },
+  clickGuardsWeb: (s) => {
+    const i = s.indexOf("func click(idx: Int)");
+    if (i < 0) return false;
+    return s.slice(i, i + 500).includes("guard let w = web else");
+  },
+  typeGuardsWeb: (s) => {
+    const i = s.indexOf("func type(idx: Int, text: String)");
+    if (i < 0) return false;
+    return s.slice(i, i + 500).includes("guard let w = web else");
+  },
   // **判据本身**：定义行要跳过。
   //
   // 用「有没有那么一行」来判，**不去匹配那行里的正则转义** ——
@@ -66,7 +84,8 @@ const cases = [
       persistentWebView: true, pointerChain: true, nativeSetter: true,
       atDocumentStart: true, viewport: true, skipInvisible: true,
       schemeGate: true, bridgeLive: true, fourActions: true,
-      rejectsUnknown: true, skipsDefinition: true } },
+      rejectsUnknown: true, skipsDefinition: true,
+      noLazyBuild: true, clickGuardsWeb: true, typeGuardsWeb: true } },
   { name: "② 每次新开 WebView（丢登录态 / 丢路由）",
     browser: browser.replace("if let web { return web }", "// 不复用"),
     ability, tool: actorTool,
@@ -115,6 +134,18 @@ const cases = [
     ability: ability.replace('done("没有这个动作：\\(action)", true)', 'done("ok", false)'),
     tool: actorTool,
     want: { rejectsUnknown: false } },
+  { name: "⑬ index 里白建 WebView（一进页面就吃几十 MB）",
+    browser: browser.replace(
+      "if let existing = web {\n            w = existing\n        } else {\n            return []\n        }",
+      "w = webView()"),
+    ability, tool: actorTool,
+    want: { noLazyBuild: false } },
+  { name: "⑭ click 不判「有没有页面」（为一次错调用白建实例）",
+    browser: browser.replace(
+      'guard let w = web else {\n            return "还没打开任何页面。先用 browser_open 打开一个网址"\n        }',
+      "let w = webView()"),
+    ability, tool: actorTool,
+    want: { clickGuardsWeb: false } },
   { name: "⑫ 判据不再跳过定义行（delegate 撞名会误报）",
     browser, ability,
     // 把「跳过定义行」那句删掉。**按行首关键字切片，不拼正则** ——
@@ -145,6 +176,9 @@ for (const c of cases) {
     bridgeLive: rules.bridgeLive(c.ability),
     fourActions: rules.fourActions(c.ability),
     rejectsUnknown: rules.rejectsUnknown(c.ability),
+    noLazyBuild: rules.noLazyBuild(c.browser),
+    clickGuardsWeb: rules.clickGuardsWeb(c.browser),
+    typeGuardsWeb: rules.typeGuardsWeb(c.browser),
     skipsDefinition: rules.skipsDefinition(c.tool),
   };
   for (const k of Object.keys(c.want)) {

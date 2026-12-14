@@ -249,7 +249,17 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 这也是为什么 `invoke` 里要复查 —— 模型拿着旧编号点，会点错元素
     @MainActor
     func index() async -> [[String: Any]] {
-        let w = webView()
+        // **没打开过页面就直接回空。**
+        //
+        // `webView()` 是惰性建实例 —— 在这里调它就等于「主人还没让模型开过页面，
+        // 却先白建了一个 WKWebView」。那个实例要吃掉几十 MB，
+        // 而且 `BrowserPage` 一进去就会调 `index()`（进页面自动读一次）。
+        let w: WKWebView
+        if let existing = web {
+            w = existing
+        } else {
+            return []
+        }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearIndex ? window.__nearIndex() : null") { v, _ in
                 cont.resume(returning: v)
@@ -263,7 +273,11 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 点一个号。**点完不立刻读** —— 框架改 DOM 是异步的
     @MainActor
     func click(idx: Int) async -> String {
-        let w = webView()
+        // **没打开过页面就说「先 open」**，别为一次错误的调用白建一个 WebView。
+        // 模型照着「点 3 号」直接来是常见情况 —— 那时候它还没 open
+        guard let w = web else {
+            return "还没打开任何页面。先用 browser_open 打开一个网址"
+        }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx)) : null") { v, _ in
                 cont.resume(returning: v)
@@ -290,7 +304,10 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 往一个输入框里填字
     @MainActor
     func type(idx: Int, text: String) async -> String {
-        let w = webView()
+        // 同 `click`：没打开过页面就别白建 WebView
+        guard let w = web else {
+            return "还没打开任何页面。先用 browser_open 打开一个网址"
+        }
         // 走 JSON 编码塞进去，别自己拼引号 —— 文本里有引号就会把脚本拼坏
         guard let data = try? JSONSerialization.data(withJSONObject: [text]),
               let arr = String(data: data, encoding: .utf8) else {
