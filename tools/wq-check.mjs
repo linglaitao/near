@@ -219,5 +219,51 @@ check('仓库里没有 GPL 的 worse_query.m 副本', (() => {
   return !scan('ios');
 })(), '搬 GPL 的 .m 进来 = 整个 near 变 GPL');
 
+// ---------- ⑦ 端口固定（主人：每次重进端口都换，ai 还要扫描才行）----------
+console.log('\n— MCP 端口固定 —');
+const mcp = readFileSync('ios/Near/NearMCPServer.swift', 'utf8');
+check('端口不再绑 .any（每次随机 = 登记失效）',
+      !/port: \.any\)\s*\n/.test(mcp.replace(/NWEndpoint\.Port\(rawValue: wanted\) \?\? \.any/g, '')),
+      '`.any` 会让每次启动换端口，引擎登记的地址就作废');
+check('有一组固定候选端口', /preferredPorts: \[UInt16\] = \[4\d{4}/.test(mcp),
+      '没有固定端口表');
+check('上次成功的端口存进 UserDefaults（下次先试它）',
+      /near\.mcp\.port/.test(mcp) && /lastPortKey/.test(mcp));
+check('端口被占用时会试下一个（不是直接放弃）',
+      /tryListen\(candidates, index: index \+ 1\)/.test(mcp),
+      '固定端口之后必须处理占用');
+check('端口 ready 后主动重登记（不然引擎拿着死地址）',
+      /self\.port = p[\s\S]{0,900}?NearMCPRegister\.sync\(port: p\)/.test(mcp));
+
+// ---------- ⑧ 沙盒工具只在开关打开时进表 ----------
+console.log('\n— 沙盒工具的开关与风险提示 —');
+const abilitySrc = readFileSync('ios/Near/NearAbility.swift', 'utf8');
+const sandboxAbility = readFileSync('ios/Near/NearSandboxAbility.swift', 'utf8');
+const sandboxPage = readFileSync('ios/Near/SandboxPage.swift', 'utf8');
+check('三条容器工具都在表里（开关打开时）',
+      /name: "container_list"/.test(sandboxAbility) &&
+      /name: "container_ls"/.test(sandboxAbility) &&
+      /name: "container_read"/.test(sandboxAbility));
+check('开关关着时不进 builtins（模型根本看不见）',
+      /if #available\(iOS 16\.0, \*\), NearSandboxAbilities\.isEnabled \{[\s\S]{0,200}?list \+= NearSandboxAbilities\.all/.test(abilitySrc),
+      '关着还挂着 = 模型每次都在调一个必失败的工具');
+check('开关是本地 @AppStorage，不发引擎',
+      /@AppStorage\("near\.sandbox\.enabled"\)/.test(sandboxPage),
+      '这是本机许可，不该进引擎设置');
+// **风险提示不许删。** 它不是一个空免责声明，是这个功能唯一的门槛
+check('设置页有四类真代价（读别人文件 / 进上下文 / 私有 API / 系统升级封）',
+      /AI 能读到别的 App 里的文件内容/.test(sandboxPage) &&
+      /会进对话上下文/.test(sandboxPage) &&
+      /App Store 必被拒/.test(sandboxPage) &&
+      /系统升级可能直接封掉/.test(sandboxPage),
+      '风险提示被砍了 —— 那是这功能的唯一门槛');
+check('打开要二次确认（不是点一下就直接开）',
+      /confirmationDialog/.test(sandboxPage) && /confirmOn/.test(sandboxPage));
+check('打开后自动扫一遍', /\.onChange\(of: enabled\)[\s\S]{0,300}?await scan\(\)/.test(sandboxPage));
+check('扫描结果落盘（模型不用每次重扫）',
+      /persistSnapshot/.test(readFileSync('ios/Near/NearWorseQuery.swift', 'utf8')) &&
+      /currentContainers/.test(sandboxAbility),
+      '落盘在 NearWorseQuery，工具侧要用 currentContainers 读它');
+
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);

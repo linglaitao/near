@@ -193,6 +193,14 @@ struct SettingsView: View {
                     ToolListPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "sandbox" {
+                // **读写别的 App 容器。** 这页必须自己管状态：
+                // 开关是本地 UserDefaults（是个「允许」而不是引擎值），
+                // 扫描结果和实测结果都是实时算的，静态行装不下
+                ScrollView(.vertical, showsIndicators: false) {
+                    SandboxPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))

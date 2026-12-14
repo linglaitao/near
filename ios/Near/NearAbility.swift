@@ -231,15 +231,28 @@ enum NearAbilityRegistry {
     /// `NearSystemTools.swift` 里单独声明，这儿只做拼接 —— 一条能力不许
     /// 在两个文件里各写一半
     static var builtins: [NearAbility] {
-        [
+        var list: [NearAbility] = [
             characterApply,
             characterExpress, characterMotion, characterEmotion,
             characterState, characterStatus,
             appContext,
             mapFocus, mapSnapshot
-        ] + NearSystemAbilities.all + [
-            phoneInfo, phoneTap, phoneLaunch, phoneScreenshot
         ]
+        list += NearSystemAbilities.all
+        list += [phoneInfo, phoneTap, phoneLaunch, phoneScreenshot]
+        // **沙盒越界那三条只在打开开关时才进表。**
+        //
+        // 为什么是「进表 / 不进表」而不是「进表但报错就行」：
+        // 工具表是模型看见世界的唯一窗口 —— 关着却还挂着这三条，
+        // 模型会一直试着去调，每次都得吃一句「没打开」的报错，
+        // 白烧一轮推理。**关了就不让它知道有这东西存在**，这才对。
+        //
+        // 开关一变（设置页里打开/关掉），下次 `tools/list` 就会跟着变 ——
+        // 引擎那边重新拉清单即可，不需要重启
+        if #available(iOS 16.0, *), NearSandboxAbilities.isEnabled {
+            list += NearSandboxAbilities.all
+        }
+        return list
     }
 
     // MARK: 角色

@@ -135,4 +135,20 @@ enum NearMCPRegister {
         _ = await settings.update(ns: "mcp-manager", patch: ["servers": servers])
         NSLog("[near-mcp] 已撤销登记")
     }
+
+    /// **让引擎重拉一次工具表。**
+    ///
+    /// 场景：设置里打开了「读写别的 App 容器」开关 —— 那三条工具这时才进
+    /// `NearAbilityRegistry.builtins`，但引擎手上是上一次 `tools/list` 的缓存，
+    /// 不推它一下，模型要等下次自己刷新才知道多了三条。
+    ///
+    /// 做法：把同一个 url **再写一遍**。值没变，但 `settings/update` 会让引擎
+    /// 重读 mcp-manager 这个域，顺带重拉清单。
+    /// 这一下不重连、不重启引擎，代价就是一次设置写。
+    static func reannounceTools() async {
+        let port = await MainActor.run { NearMCPServer.shared.port }
+        guard port > 0 else { return }
+        await sync(port: port)
+        NSLog("[near-mcp] 工具表变了，已推动引擎重拉（port \(port)）")
+    }
 }

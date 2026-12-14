@@ -47,19 +47,47 @@ final class NearMCPServer {
 
     // MARK: 生命周期
 
-    /// 起在 127.0.0.1 的随机端口上。
+    /// **固定端口。** 主人原话：「每次重新进软件端口都会换，ai 还要扫描才行」。
     ///
-    /// 只监听本机：引擎和 App 在同一个进程里，用不着对外开任何东西。
+    /// 以前绑的是 `port: .any` —— 系统每次给一个随机的空闲端口，于是：
+    ///   · 引擎那边登记的 `http://127.0.0.1:<port>/mcp` 每次重开 App 就作废
+    ///   · 得等 `NearMCPRegister.sync` 重跑一轮，模型才知道新地址
+    ///   · 中间那段时间模型手上的工具全是死的（连都连不上）
+    ///
+    /// 现在固定一个高位端口。**只用 1024 以上的私有段**，避开系统保留。
+    /// 万一被别的进程占了（极少），顺着往上试几个，仍然固定在那一段里 ——
+    /// 关键是「同一台设备重启 App 之后大概率还是同一个号」
+    private static let preferredPorts: [UInt16] = [47831, 47832, 47833, 47834, 47835]
+
+    /// 上次成功用的端口。存 UserDefaults：下次启动先试它，命中率最高
+    private static let lastPortKey = "near.mcp.port"
+
     func start() {
         guard listener == nil else { return }
+        // 上次成功过的那个排前面 —— 大多数情况第一发就中
+        let last = UInt16(UserDefaults.standard.integer(forKey: Self.lastPortKey))
+        var candidates = Self.preferredPorts
+        if last > 0, !candidates.contains(last) { candidates.insert(last, at: 0) }
+        tryListen(candidates, index: 0)
+    }
+
+    /// 顺着候选端口试。**失败就试下一个，全失败才认输** ——
+    /// 以前只试一次（`.any` 不会失败），改成固定端口之后必须处理「被占用」
+    private func tryListen(_ candidates: [UInt16], index: Int) {
+        guard index < candidates.count else {
+            NSLog("near-mcp: 候选端口全被占用，MCP 服务起不来")
+            return
+        }
+        let wanted = candidates[index]
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
-            // `NWListener` 没有「告诉我绑哪个地址」的参数，绑回环只能走
-            // `requiredLocalEndpoint`：这么设了之后 listener 只会在 127.0.0.1 上接客，
-            // 局域网里别人扫不到这个端口
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback),
-                                                              port: .any)
+            // 绑指定端口。`requiredLocalEndpoint` 同时保证只监听回环，
+            // 局域网里别人扫不到
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: .ipv4(.loopback),
+                port: NWEndpoint.Port(rawValue: wanted) ?? .any
+            )
             let l = try NWListener(using: params)
             l.newConnectionHandler = { [weak self] conn in
                 self?.accept(conn)
@@ -75,10 +103,29 @@ final class NearMCPServer {
                         return
                     }
                     self.port = p
+                    // **记下来**：下次启动先试它，省一轮
+                    UserDefaults.standard.set(Int(p), forKey: Self.lastPortKey)
                     NSLog("near-mcp: listening on \(self.endpoint)")
+                    // **端口定了就立刻重登记一次。**
+                    //
+                    // 以前只有 `NearApp` 那条启动链会登记一次 —— 那意味着
+                    // 「端口变了但登记没跟上」时，引擎那边拿着一个死地址，
+                    // 模型手上的工具全都连不上（主人说的「每次重进端口都换，
+                    // ai 还要扫描才行」）。
+                    //
+                    // 放到 `ready` 里做，两个好处：
+                    //   · 端口是真拿到了才登记（不会写进一个 0）
+                    //   · 端口换号（被占用试下一个）时，这里会自动跟着改
+                    Task { @MainActor in
+                        await NearMCPRegister.sync(port: p)
+                    }
                 case .failed(let e):
-                    NSLog("near-mcp: listener failed \(e)")
-                    self.stop()
+                    NSLog("near-mcp: 端口 \(wanted) 起不来（\(e)），试下一个")
+                    self.listener?.cancel()
+                    self.listener = nil
+                    // **换下一个候选端口重试**。这是 `.any` 改成固定端口之后
+                    // 必须补的一步：原来永远不会失败，现在会
+                    self.tryListen(candidates, index: index + 1)
                 default:
                     break
                 }
@@ -88,7 +135,8 @@ final class NearMCPServer {
             listener = l
             l.start(queue: queue)
         } catch {
-            NSLog("near-mcp: 起不来 \(error)")
+            NSLog("near-mcp: 端口 \(wanted) 建 listener 失败（\(error)），试下一个")
+            tryListen(candidates, index: index + 1)
         }
     }
 
@@ -331,15 +379,15 @@ final class NearMCPServer {
         let full = """
             These tools read this iPhone. They run in the app, not in your bash sandbox.
 
-            1. Call them as tools: `mcp__near-local__<name>`. There is no `phone_info` command, \
-            and "not in PATH" proves nothing here.
+            1. Call them as tools: `mcp__near-local__<name>`. No `phone_info` command exists, \
+            and "not in PATH" proves nothing.
             2. **Call the tool directly — never hand-roll an HTTP client.** Writing a script and \
-            POSTing `/mcp` yourself costs two extra model turns per call; the endpoint answers \
-            in ~10 ms, so the round-trips are the whole delay.
-            3. **One call per intent, not per item.** Need several things at once? \
-            `character_apply` does them in a single call.
-            4. On "no permission": tell the user to grant it in Settings → 能力 → 系统权限, \
-            and don't retry until they say it's on.
+            POSTing `/mcp` costs two extra turns; the endpoint answers in ~10 ms.
+            3. **One call per intent, not per item.** For several at once use `character_apply`.
+            4. On "no permission": send the user to Settings → 能力 → 系统权限; don't retry \
+            until they confirm.
+            5. `container_*` exist only after the user enables 设置 → 能力 → 读写别的 App 容器. \
+            Absent means off — say so, never route around it via shell.
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——

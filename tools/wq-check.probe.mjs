@@ -11,6 +11,12 @@ import { tmpdir } from 'node:os';
 
 const WQ = 'ios/Near/NearWorseQuery.swift';
 const APP = 'ios/Near/NearApp.swift';
+// wq-check 还会读这几个文件（端口 / 沙盒工具 / 设置页），
+// 反向验证要能改到它们，所以一起拷进临时树
+const EXTRA = ['ios/Near/NearMCPServer.swift',
+               'ios/Near/NearAbility.swift',
+               'ios/Near/NearSandboxAbility.swift',
+               'ios/Near/SandboxPage.swift'];
 const original = readFileSync(WQ, 'utf8');
 const appOriginal = readFileSync(APP, 'utf8');
 const root = join(tmpdir(), 'near-wq-probe-' + process.pid);
@@ -22,6 +28,7 @@ function runCase(name, mutate) {
   mkdirSync(join(root, 'tools'), { recursive: true });
   writeFileSync(join(root, WQ), original);
   writeFileSync(join(root, APP), appOriginal);
+  for (const f of EXTRA) writeFileSync(join(root, f), readFileSync(f, 'utf8'));
   writeFileSync(join(root, 'tools/wq-check.mjs'), readFileSync('tools/wq-check.mjs', 'utf8'));
   const m = mutate();
   if (!m) {
@@ -29,7 +36,12 @@ function runCase(name, mutate) {
     ok = false;
     return;
   }
-  writeFileSync(join(root, WQ), m);
+  // mutate 可以返回字符串（改 WQ）或 { file, text }（改指定文件）
+  if (typeof m === 'string') {
+    writeFileSync(join(root, WQ), m);
+  } else {
+    writeFileSync(join(root, 'ios/Near', m.file), m.text);
+  }
   const r = spawnSync(process.execPath, ['tools/wq-check.mjs'], { cwd: root, encoding: 'utf8' });
   const red = r.status !== 0;
   console.log((red ? 'PASS ' : 'FAIL ') + name + (red ? ' → 检查变红 ✓' : ' → 仍然全绿，没咬住'));
@@ -85,6 +97,26 @@ runCase('基线去掉（假绿回来了）', () => {
   const from = 'let baseline = opens(path)';
   if (!original.includes(from)) return null;
   return original.replace(from, 'let baseline = false');
+});
+
+// **端口改回 .any**：每次随机，引擎登记的地址作废
+runCase('端口改回 .any（每次重进换号）', () => {
+  const path = 'ios/Near/NearMCPServer.swift';
+  const src = readFileSync(path, 'utf8');
+  // 真实写法是跨行的（`port: NWEndpoint.Port(rawValue: wanted) ?? .any`），
+  // 锚点必须照它原样写 —— 第一版按单行找，SKIP 了
+  const from = 'port: NWEndpoint.Port(rawValue: wanted) ?? .any';
+  if (!src.includes(from)) return null;
+  return { file: 'NearMCPServer.swift', text: src.replace(from, 'port: .any') };
+});
+
+// **开关去掉**：关着也进表，模型每次都在调一个必失败的工具
+runCase('沙盒工具无条件进表（关着也挂）', () => {
+  const path = 'ios/Near/NearAbility.swift';
+  const from = readFileSync(path, 'utf8');
+  const marker = 'if #available(iOS 16.0, *), NearSandboxAbilities.isEnabled {';
+  if (!from.includes(marker)) return null;
+  return { file: 'NearAbility.swift', text: from.replace(marker, 'if #available(iOS 16.0, *) {') };
 });
 
 rmSync(root, { recursive: true, force: true });

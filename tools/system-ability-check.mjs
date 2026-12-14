@@ -43,16 +43,26 @@ check('至少扫到 20 条能力（现在这个规模）', declared.length >= 20
 // 现在有两个 `all` 清单：`NearSystemAbilities.all`（时间/设备/内容/反馈）
 // 和 `NearMusicAbilities.all`（音乐那四条）。**不能靠 extension 挂** ——
 // extension 不许放 `static let`，那条下面单独查。
-const builtinsBlock = (() => {
-  const i = all.indexOf('static var builtins');
-  return i < 0 ? '' : all.slice(i, i + 900);
-})();
-const allBlocks = ['enum NearSystemAbilities', 'enum NearMusicAbilities']
-  .map((marker) => {
-    const i = all.indexOf(marker);
-    const j = i < 0 ? -1 : all.indexOf('static var all', i);
-    return j < 0 ? '' : all.slice(j, j + 900);
-  })
+//
+// **别用固定长度切块。** 这里是踩过的：截 900 字，加了注释和 `list +=`
+// 之后真正的内容跑到窗口外，判据就报了一堆假 FAIL。
+// 按大括号配平切到函数尾才可靠
+function blockAt(src, anchor) {
+  const i = src.indexOf(anchor);
+  if (i < 0) return '';
+  let depth = 0, started = false;
+  for (let k = i; k < src.length; k++) {
+    if (src[k] === '{') { depth++; started = true; }
+    else if (src[k] === '}') {
+      depth--;
+      if (started && depth === 0) return src.slice(i, k + 1);
+    }
+  }
+  return src.slice(i);
+}
+const builtinsBlock = blockAt(all, 'static var builtins');
+const allBlocks = ['enum NearSystemAbilities', 'enum NearMusicAbilities', 'enum NearSandboxAbilities']
+  .map((marker) => blockAt(all, marker))
   .join('\n');
 // 每条声明所在的 static let 名字
 const letNames = [...all.matchAll(/static let ([A-Za-z0-9_]+) = NearAbility\(/g)].map((m) => m[1]);

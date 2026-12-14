@@ -55,6 +55,14 @@ enum NearWorseQuery {
     private typealias ExtRelease = @convention(c) (Int64) -> Int32
     /// `xpc_string_create(const char *) -> xpc_object_t`
     private typealias XPCStringCreate = @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
+    /// `container_query_iterate_results_sync(query, bool(^)(xpc_object_t))`
+    ///
+    /// 块参数在 Swift 里用 `@convention(block)` 接。**必须返回 true** ——
+    /// 返回 false 是「提前停止枚举」，WQManager 那边 `WQAccess.m:1039` 一律
+    /// `return true`
+    private typealias CQIterate = @convention(c) (UnsafeMutableRawPointer?, @convention(block) (UnsafeMutableRawPointer?) -> Bool) -> Void
+    /// `container_object_get_path(xpc_object_t) -> const char *`
+    private typealias COGetPath = @convention(c) (UnsafeMutableRawPointer?) -> UnsafePointer<CChar>?
 
     /// 一组取到的函数指针。缺一个就是 nil
     private struct Symbols {
@@ -69,6 +77,10 @@ enum NearWorseQuery {
         let consume: ExtConsume
         let release: ExtRelease
         let xpcString: XPCStringCreate
+        /// 枚举那两个。**分开判**：只做「申请一次」时不需要它们，
+        /// 所以缺了也不算整套不可用（见 `symbols` 的取法）
+        let iterate: CQIterate?
+        let getPath: COGetPath?
     }
 
     /// containermanager 的句柄。
@@ -105,7 +117,11 @@ enum NearWorseQuery {
         guard let xs = global("xpc_string_create", XPCStringCreate.self) else { return nil }
         return Symbols(create: c, setClass: sc, setGroups: sg, setFlags: sf,
                        setPart: sp, single: si, free: fr, copyToken: ct,
-                       consume: con, release: rel, xpcString: xs)
+                       consume: con, release: rel, xpcString: xs,
+                       // **枚举这两个是可选**：不给它俩也能做「申请一次」，
+                       // 只是不能列清单。缺了就在 `listContainers()` 里如实说
+                       iterate: sym("container_query_iterate_results_sync", CQIterate.self),
+                       getPath: sym("container_object_get_path", COGetPath.self))
     }()
 
     // MARK: 常量
@@ -456,10 +472,268 @@ enum NearWorseQuery {
         return false
     }
 
+    // MARK: - 枚举容器清单（「自动扫描软件」）
+    //
+    // **这一步不需要换 Caches、不需要 token。**
+    // 申请扩展是「要读某个路径的内容」才做的；而列清单只是问 containermanager
+    // 「这台机器上都有哪些容器」，它直接把路径回给你 —— 不碰任何文件内容，
+    // 也不改自己的 Caches。所以它比 `grantAccess` 安全得多，单独一条路。
+    //
+    // class 口径照 `WQAccess.m:1033` 的 `1...14`：
+    //   1 = 用户 App（我们要的就是这个）
+    //   2 = App 扩展（share extension、widget 那些）
+    //   3 = 系统 daemon 的容器
+    //   … 其余到 14 是各种系统域
+    // 具体哪个号对应什么，苹果没公开文档，只能按实测：**1 号最多、最像 App**。
+
+    /// 一个容器。给界面和模型都能读的扁平结构
+    struct Container: Identifiable, Equatable {
+        var id: String { path }
+        /// 容器根目录，例如 `/var/mobile/Containers/Data/Application/<uuid>`
+        var path: String
+        /// 枚举时它属于哪个 class（1 通常是 App）
+        var cls: UInt64
+        /// 路径末尾那一段（`<uuid>` 或 bundle 目录名）
+        var name: String { (path as NSString).lastPathComponent }
+        /// 上级目录 —— 用来分堆
+        var parent: String { (path as NSString).deletingLastPathComponent }
+    }
+
+    /// 枚举一次。**同步、几十毫秒**，不申请任何扩展、不碰 Caches
+    ///
+    /// - Parameter classes: 要扫哪几个 class，默认 1（App）+ 2（扩展）
+    /// - Returns: 成功给清单（可能是空数组：系统封了）；失败给一句话
+    static func listContainers(classes: [UInt64] = [1, 2]) -> Result<[Container], String> {
+        guard let s = symbols else {
+            return .failure(handle == nil
+                ? "containermanager 拉不起来（这个系统版本可能没有这个 dylib）"
+                : "基础私有符号缺了（系统版本对不上）")
+        }
+        guard let iterate = s.iterate, let getPath = s.getPath else {
+            return .failure("枚举用的两个符号取不到（container_query_iterate_results_sync "
+                + "/ container_object_get_path）—— 这个系统版本上列不了清单")
+        }
+        var out: [Container] = []
+        var seen = Set<String>()
+        for cls in classes {
+            guard let query = s.create() else { continue }
+            s.setClass(query, cls)
+            // **块里只读路径字符串，不碰文件** —— 不 open、不 stat，
+            // 所以这一步不存在「读到别人内容」的问题
+            iterate(query, { obj in
+                guard let cstr = obj.flatMap({ getPath($0) }) else { return true }
+                let p = String(cString: cstr)
+                guard !p.isEmpty, !seen.contains(p) else { return true }
+                seen.insert(p)
+                out.append(Container(path: p, cls: cls))
+                // **必须 true**：false 会让枚举提前停掉
+                return true
+            })
+            s.free(query)
+        }
+        return .success(out)
+    }
+
+    /// 按 class 分堆计数，给界面一句话用
+    static func summarize(_ list: [Container]) -> String {
+        guard !list.isEmpty else { return "一个容器都没列到" }
+        var byClass: [UInt64: Int] = [:]
+        for c in list { byClass[c.cls, default: 0] += 1 }
+        let parts = byClass.keys.sorted().map { "class \($0)：\(byClass[$0]!) 个" }
+        return "共 \(list.count) 个容器（\(parts.joined(separator: "，"))）"
+    }
+
+    // MARK: - 读一个路径下的东西
+    //
+    // **这才是「碰到别人文件内容」的那一步**，所以要过申请闸门。
+    // 仍然只读：只 `readDirectory` 和 `open(O_RDONLY)`，不写、不删、不改名
+
+    /// 一个目录项
+    struct Entry {
+        var name: String
+        var isDir: Bool
+        var size: Int64
+    }
+
+    /// 列一个目录下的东西（名字 + 是否目录 + 大小）。**只读**
+    ///
+    /// - Returns: 成功给清单；失败给一句话
+    static func listDirectory(_ path: String, limit: Int = 200) -> Result<[Entry], String> {
+        let granted = grantAccess(path: path)
+        // **先把扩展放掉再读？不 —— 要读就得留着它。**
+        // 但我们的 `grantAccess` 会在里面换回 Caches，而扩展是进程级的，
+        // 换回来不影响已经 consume 的 handle。读操作在它返回之后仍然有效
+        switch granted {
+        case .granted:
+            break
+        case .tokenButDenied:
+            return .failure("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .failure("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .failure(why)
+        }
+        let url = URL(fileURLWithPath: path)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
+            return .failure("列不出这个目录（可能没有读权限）")
+        }
+        var out: [Entry] = []
+        for name in names.prefix(limit) {
+            let sub = url.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            _ = FileManager.default.fileExists(atPath: sub.path, isDirectory: &isDir)
+            let size: Int64 = {
+                guard let a = try? FileManager.default.attributesOfItem(atPath: sub.path) else { return 0 }
+                return (a[.size] as? Int64) ?? 0
+            }()
+            out.append(Entry(name: name, isDir: isDir.boolValue, size: size))
+        }
+        return .success(out)
+    }
+
+    /// 读一个文件的内容（**只读**，带大小上限）
+    ///
+    /// 上限是硬要求：不设的话模型读一个 2GB 的视频就把进程撑爆了。
+    /// 256 KB 够读配置、日志、数据库导出这类文本
+    static func readFile(_ path: String, maxBytes: Int = 256 * 1024) -> Result<String, String> {
+        switch grantAccess(path: path) {
+        case .granted: break
+        case .tokenButDenied:
+            return .failure("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .failure("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .failure(why)
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return .failure("这个路径读不到属性")
+        }
+        let size = (attrs[.size] as? Int64) ?? 0
+        if size > Int64(maxBytes) {
+            return .failure("文件 \(size) 字节，超过上限 \(maxBytes) —— "
+                + "太大了，不适合整段读回来")
+        }
+        guard let data = FileManager.default.contents(atPath: path) else {
+            return .failure("读不出来（可能不是普通文件，或者没有读权限）")
+        }
+        // 二进制直接说，别吐一堆乱码给模型
+        if let text = String(data: data, encoding: .utf8) {
+            return .success(text)
+        }
+        return .failure("这个文件不是 UTF-8 文本（\(data.count) 字节，看着是二进制）")
+    }
+
     /// 这台机器上这套办法大概能不能用（只看符号层，不申请任何东西）
     static func availability() -> String {
         if handle == nil { return "containermanager 拉不起来" }
         if symbols == nil { return "私有符号缺了" }
         return ""
+    }
+
+    /// 系统版本上有没有问题。nil = 这个版本还能用
+    ///
+    /// **计算逻辑跟 `NearSandboxProbe` 里那份是同一套口径**
+    /// （`26.7.3+ / 27.3 beta2+ / 27.4+ / 28+ 已封`），但那边是私有实现，
+    /// 这页拿不到，所以在这儿再写一遍。
+    /// **两处不许分家** —— `wq-check` 会同时核这两个文件里的边界值
+    static func versionIssue() -> String? {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let b = osBuildNumber()
+        guard osPatched(version: v, build: b) else { return nil }
+        return "iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+            + (b.isEmpty ? "" : "（\(b)）")
+            + " 上苹果已封堵，这个开关打开了也不会生效"
+    }
+
+    /// 照 Erosion `DeviceInfoHelpers.swift:44-71` 的实测边界
+    private static func osPatched(version v: OperatingSystemVersion, build: String) -> Bool {
+        // iOS 26 上这套机制退化：只能到单个容器，26.7.3 起连这个也封
+        if v.majorVersion == 26 {
+            return v.minorVersion > 7 || (v.minorVersion == 7 && v.patchVersion >= 3)
+        }
+        // 16–25：符号形状没验证过，**当作不可用**（不是「大概能用」）
+        if v.majorVersion < 26 { return true }
+        if v.majorVersion > 27 { return true }
+        if v.minorVersion > 3 { return true }
+        if v.minorVersion == 3 {
+            if v.patchVersion > 0 { return true }
+            let n = build.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            // 27.3 beta 1 还通，beta 2 起封
+            if n.hasPrefix("24C503") { return false }
+            if n.hasPrefix("24C") { return true }
+            return false
+        }
+        return false        // 27.0 / 27.1 / 27.2.x
+    }
+
+    /// `kern.osversion`，例如 `24C5049d`
+    private static func osBuildNumber() -> String {
+        var buf = [CChar](repeating: 0, count: 16)
+        var len = size_t(buf.count - 1)
+        guard sysctlbyname("kern.osversion", &buf, &len, nil, 0) == 0,
+              let s = String(validatingUTF8: buf) else { return "" }
+        return s
+    }
+
+    // MARK: - 扫描结果落盘（给 MCP 工具读）
+    //
+    // **为什么要存一份**：模型通过 `container_list` 那三个工具要读清单，
+    // 每次调用都重扫一遍是几百毫秒 —— 而 MCP 工具是「一问一答」，
+    // 慢一点模型就多等一轮推理。扫描结果变化很少，存一份 JSON 就够。
+    //
+    // 存在 App Group 的 Library 里（不放 Caches：Caches 可能被系统清），
+    // 而且**只存路径字符串**，不存任何文件内容
+
+    private static var snapshotURL: URL? {
+        guard let groupRoot = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return nil }
+        let library = groupRoot.appendingPathComponent("Library")
+        if !FileManager.default.fileExists(atPath: library.path) {
+            try? FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        }
+        return library.appendingPathComponent("near-containers.json")
+    }
+
+    /// 把这次扫描的结果写下来
+    static func persistSnapshot(_ list: [Container]) {
+        guard let url = snapshotURL else { return }
+        let rows: [[String: Any]] = list.map { ["path": $0.path, "cls": $0.cls] }
+        // **只存 views 需要的两个字段** —— 不存 name/parent（能算出来）
+        let payload: [String: Any] = [
+            "at": Date().timeIntervalSince1970,
+            "items": rows
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            try? data.write(to: url)
+        }
+    }
+
+    /// 读上次扫描的结果。没有就 nil（让工具自己决定「要不要现场扫一遍」）
+    static func loadSnapshot() -> (at: Date, list: [Container])? {
+        guard let url = snapshotURL,
+              let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = obj["items"] as? [[String: Any]] else { return nil }
+        let at = Date(timeIntervalSince1970: (obj["at"] as? Double) ?? 0)
+        let list: [Container] = items.compactMap { row in
+            guard let p = row["path"] as? String, !p.isEmpty else { return nil }
+            let cls = UInt64((row["cls"] as? NSNumber)?.uint64Value ?? 1)
+            return Container(path: p, cls: cls)
+        }
+        return (at, list)
+    }
+
+    /// 取清单：**先读落盘那份，没有才现扫**。
+    ///
+    /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
+    static func currentContainers() -> Result<(at: Date, list: [Container]), String> {
+        if let snap = loadSnapshot(), !snap.list.isEmpty { return .success(snap) }
+        switch listContainers() {
+        case .success(let list):
+            persistSnapshot(list)
+            return .success((Date(), list))
+        case .failure(let why):
+            return .failure(why)
+        }
     }
 }
