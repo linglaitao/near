@@ -524,12 +524,20 @@ enum SettingsData {
         ])
     ])
 
+    /// **后台运行这页说实话：没有「保活开关」，这是 iOS 的限制。**
+    ///
+    /// `BackgroundKeeper` 的注释原话：`beginBackgroundTask` 不是后台保活，
+    /// 它只给 30 秒收尾窗口。想常驻只有音乐 / 定位 / 蓝牙那几条路，
+    /// 这个 App 不该走。以前写「App 未实现」有误导 —— 好像以后会做；
+    /// 事实是**这条路走不通**，页面该把这件事说清
     static let bgPage = SettingPage(title: "后台运行", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "保活开关", kind: .readonly(value: "App 未实现"),
-                                                     desc: "BackgroundKeeper 只在引擎跑着的时候挂后台音频，没有这个开关",
-                       value: "App 未实现"),
-            SettingRow(label: "预计耗电", kind: .readonly(value: "每小时 5~10%"), value: "每小时 5~10%")
+            SettingRow(label: "保活开关", kind: .readonly(value: "iOS 不给"),
+                       desc: "iOS 不允许普通 App 长期驻后台 —— 要离开时只争取到约 30 秒收尾时间"
+                           + "（BackgroundKeeper），好让正在写的会话落完盘。这不是开关，是系统给多少算多少",
+                       value: "iOS 不给"),
+            SettingRow(label: "预计耗电", kind: .readonly(value: "不收尾就不耗"),
+                       desc: "那 30 秒是系统窗口，超时会被回收，不会拖着耗电", value: "不收尾就不耗")
         ])
     ])
 
