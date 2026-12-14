@@ -249,7 +249,7 @@ enum NearAbilityRegistry {
         //
         // 开关一变（设置页里打开/关掉），下次 `tools/list` 就会跟着变 ——
         // 引擎那边重新拉清单即可，不需要重启
-        if #available(iOS 16.0, *), NearSandboxAbilities.isEnabled {
+        if NearSandboxAbilities.isEnabled {
             list += NearSandboxAbilities.all
         }
         return list

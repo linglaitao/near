@@ -245,7 +245,7 @@ check('三条容器工具都在表里（开关打开时）',
       /name: "container_ls"/.test(sandboxAbility) &&
       /name: "container_read"/.test(sandboxAbility));
 check('开关关着时不进 builtins（模型根本看不见）',
-      /if #available\(iOS 16\.0, \*\), NearSandboxAbilities\.isEnabled \{[\s\S]{0,200}?list \+= NearSandboxAbilities\.all/.test(abilitySrc),
+      /if NearSandboxAbilities\.isEnabled \{[\s\S]{0,200}?list \+= NearSandboxAbilities\.all/.test(abilitySrc),
       '关着还挂着 = 模型每次都在调一个必失败的工具');
 check('开关是本地 @AppStorage，不发引擎',
       /@AppStorage\("near\.sandbox\.enabled"\)/.test(sandboxPage),

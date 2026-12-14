@@ -22,7 +22,14 @@ import UIKit
 //
 // 所以这页的文案不许写成「高级功能」「开启更多能力」那种轻飘飘的话。
 // 说清代价，让人自己按。
-@available(iOS 16.0, *)
+//
+// **这个 struct 不标 `@available(iOS 16.0, *)`。**
+// 项目部署目标就是 16.0（`project.yml:5`），标了等于白标；更要紧的是
+// 引用它的 `SettingsView` 没标 `@available` —— 两边不一致就是**编不过**
+// （`'SandboxPage' is only available in iOS 16.0 or newer`，而这正是
+// 这一版第一次云端构建挂掉的直接原因）。
+// 里面用到的 `NearWorseQuery` 自己确实有 @available，所以在函数体里用
+// `if #available` 保护，不是靠外层 struct 保护。
 struct SandboxPage: View {
 
     var toast: (String) -> Void

@@ -43,6 +43,18 @@ runCase('权限说明改回中文', () => {
   return true;
 });
 
+// **@available 标注加回去** —— 这版第一次云端构建就挂在这儿：
+// `SandboxPage` 标了 @available，引用它的 SettingsView 没标
+runCase('SandboxPage 加回 @available（编不过那个坑）', () => {
+  const path = 'ios/Near/SandboxPage.swift';
+  const src = readFileSync(path, 'utf8');
+  const from = '\nstruct SandboxPage: View {';
+  if (!src.includes(from)) return null;
+  writeFileSync(join(root, path),
+                src.replace(from, '\n@available(iOS 16.0, *)\nstruct SandboxPage: View {'));
+  return true;
+});
+
 rmSync(root, { recursive: true, force: true });
 console.log(ok ? '\n反向验证咬住' : '\n没咬住');
 process.exit(ok ? 0 : 1);

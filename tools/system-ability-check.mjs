@@ -281,6 +281,27 @@ check('character_apply 支持四样参数（expression/motion/emotion/state）',
       ['expression', 'motion', 'emotion', 'state'].every((k) =>
         new RegExp('NearParam\\("' + k + '"').test(all)),
       '缺一样就摆不全');
+
+// ---------- ⑦ @available 标注不能「两边不一致」----------
+//
+// **这一版第一次云端构建就栽在这儿**：`SandboxPage` 标了
+// `@available(iOS 16.0, *)`，而引用它的 `SettingsView` 没标 ——
+// 报 `'SandboxPage' is only available in iOS 16.0 or newer`，编不过。
+// 项目部署目标本来就是 16.0，这种标注纯属自找麻烦：标了没收益，
+// 漏包一处就挂。判据：**引用方没有 @available 的话，被引用方也不许有**
+const settingsView = readFileSync('ios/Near/SettingsView.swift', 'utf8');
+for (const [file, typeName] of [
+  ['ios/Near/SandboxPage.swift', 'SandboxPage'],
+  ['ios/Near/NearSandboxAbility.swift', 'NearSandboxAbilities'],
+  ['ios/Near/NearWorseQuery.swift', 'NearWorseQuery'],
+]) {
+  const src = readFileSync(file, 'utf8');
+  const declaredAvailable = new RegExp('@available\\(iOS 16\\.0, \\*\\)\\s*\\n(struct|enum|final class) ' + typeName).test(src);
+  const refAvailable = /@available\(iOS 16\.0, \*\)\s*\nstruct SettingsView/.test(settingsView);
+  check(typeName + ' 的 @available 标注跟引用方一致',
+        !(declaredAvailable && !refAvailable),
+        '它标了 @available 但 SettingsView 没标 = 直接引用会编不过');
+}
 check('工具清单页显示公开名（模型实际用它调）',
       toolsPage.includes('static func publicName(') &&
       toolsPage.includes('模型用它调：'));

@@ -227,50 +227,51 @@ struct SystemPermissionPage: View {
             // **只读**：只 `open(O_RDONLY|O_NOFOLLOW)`，不往里写、不删文件。
             // 但它会临时把自己的 `Library/Caches` 换成软链再换回来（改名，不删内容），
             // 中途被杀的话下次启动会自动收拾
-            if #available(iOS 16.0, *) {
-                VStack(alignment: .leading, spacing: 6) {
-                    TextField("别的 App 的容器路径（不要填 near 自己的）", text: $probePath)
-                        .font(.system(.caption2, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 8)
-                            .fill(Palette.wash))
-                    HStack(spacing: 10) {
-                        Button {
-                            Haptics.select()
-                            // **空路径直接说清楚，别让它进去报个看不懂的错。**
-                            // 默认故意空着（填 `/var/mobile/Containers/Data/Application`
-                            // 会一路假绿），所以「没填」是常见状态
-                            let p = probePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !p.isEmpty else {
-                                probeResult = "先填一条别的 App 的容器路径 —— "
-                                    + "填 near 自己的、或者 /var/mobile/Containers/Data/Application "
-                                    + "这种本来就能开的，测出来一律是假绿"
-                                return
-                            }
-                            probeResult = NearWorseQuery.grantAccess(path: p).text
-                        } label: {
-                            Text("实测一次")
-                                .font(.system(.caption2, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(Palette.wash))
+            //
+            // 不需要 `if #available(iOS 16.0, *)` 了：`NearWorseQuery` 自己不再标
+            // @available（它用的都是老 API）。这层壳以前是因为两边标注不一致才要的
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("别的 App 的容器路径（不要填 near 自己的）", text: $probePath)
+                    .font(.system(.caption2, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(Palette.wash))
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.select()
+                        // **空路径直接说清楚，别让它进去报个看不懂的错。**
+                        // 默认故意空着（填 `/var/mobile/Containers/Data/Application`
+                        // 会一路假绿），所以「没填」是常见状态
+                        let p = probePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !p.isEmpty else {
+                            probeResult = "先填一条别的 App 的容器路径 —— "
+                                + "填 near 自己的、或者 /var/mobile/Containers/Data/Application "
+                                + "这种本来就能开的，测出来一律是假绿"
+                            return
                         }
-                        .buttonStyle(.plain)
-                        if let probeResult {
-                            Text(probeResult)
-                                .font(.system(.caption2))
-                                .foregroundStyle(Palette.dim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        probeResult = NearWorseQuery.grantAccess(path: p).text
+                    } label: {
+                        Text("实测一次")
+                            .font(.system(.caption2, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Palette.wash))
+                    }
+                    .buttonStyle(.plain)
+                    if let probeResult {
+                        Text(probeResult)
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 4)
             }
+            .padding(.horizontal, 22)
+            .padding(.top, 4)
         }
         .padding(.top, 4)
     }

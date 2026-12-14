@@ -14,7 +14,10 @@ import Foundation
 // **为什么每条回来都要带「读到了什么」**：模型拿到路径就去读内容，
 // 读到的字会直接进对话上下文发出去。所以每条都要求它说清读了哪个路径，
 // 主人能从对话记录里看出「这次把什么给发出去了」。
-@available(iOS 16.0, *)
+//
+// **不标 `@available`** —— 跟 `NearWorseQuery` 同一条理由：
+// 用的都是老 API，标了只会让 `NearAbilityRegistry.builtins` 那儿漏包一处
+// 就编不过。能不能跑交给运行时（`versionIssue` / `availability`）。
 enum NearSandboxAbilities {
 
     /// 开关。**这是本机许可，不是引擎值** —— 不放引擎
@@ -45,30 +48,38 @@ enum NearSandboxAbilities {
         ]
     ) { a, done in
         guard isEnabled else { disabled(done); return }
+        // **参数在主线程先取成纯值。**
+        //
+        // 不能在 `Task.detached` 里再调 `a.str(...)` —— `NearArgs` 是从主线程
+        // 传进去的，跨隔离域读它的字典会撞「非 Sendable 捕获」。
+        // 取成 String / Int 就没有这个问题（那些是值类型）
+        let needle = (a.str("contains") ?? "").lowercased()
+        let limit = min(max(a.int("limit") ?? 40, 1), 200)
         // **不在主线程枚举**：它内部有文件系统调用
         Task.detached(priority: .userInitiated) {
-            switch NearWorseQuery.currentContainers() {
-            case .failure(let why):
-                await MainActor.run { done("列不出清单：\(why)", true) }
-            case .success(let snap):
-                let needle = (a.str("contains") ?? "").lowercased()
-                let limit = min(max(a.int("limit") ?? 40, 1), 200)
-                var list = snap.list
-                if !needle.isEmpty {
-                    list = list.filter { $0.path.lowercased().contains(needle) }
+            let result = NearWorseQuery.currentContainers()
+            // 结果在主线程一次交回去 —— `done` 也只能在主线程调
+            await MainActor.run {
+                switch result {
+                case .failure(let why):
+                    done("列不出清单：\(why)", true)
+                case .success(let snap):
+                    var list = snap.list
+                    if !needle.isEmpty {
+                        list = list.filter { $0.path.lowercased().contains(needle) }
+                    }
+                    let shown = Array(list.prefix(limit))
+                    let rows: [[String: Any]] = shown.map {
+                        ["path": $0.path, "class": $0.cls]
+                    }
+                    let payload: [String: Any] = [
+                        "count": list.count,
+                        "shown": rows.count,
+                        "scanned_at": Self.stamp(snap.at),
+                        "items": rows
+                    ]
+                    done(NearSupport.jsonText(payload), false)
                 }
-                let shown = Array(list.prefix(limit))
-                let rows: [[String: Any]] = shown.map {
-                    ["path": $0.path, "class": $0.cls]
-                }
-                let payload: [String: Any] = [
-                    "count": list.count,
-                    "shown": rows.count,
-                    "scanned_at": NearSandboxAbilities.stamp(snap.at),
-                    "items": rows
-                ]
-                let text = NearSupport.jsonText(payload)
-                await MainActor.run { done(text, false) }
             }
         }
     }
@@ -86,20 +97,20 @@ enum NearSandboxAbilities {
         guard isEnabled else { disabled(done); return }
         guard let p = a.str("path") else { done("缺少参数 path", true); return }
         Task.detached(priority: .userInitiated) {
-            switch NearWorseQuery.listDirectory(p) {
-            case .failure(let why):
-                await MainActor.run { done("列不出 \(p)：\(why)", true) }
-            case .success(let entries):
-                let rows: [[String: Any]] = entries.map {
-                    ["name": $0.name, "dir": $0.isDir, "size": $0.size]
-                }
-                let payload: [String: Any] = [
-                    "path": p,
-                    "count": rows.count,
-                    "entries": rows
-                ]
-                await MainActor.run {
-                    done(NearSupport.jsonText(payload), false)
+            let result = NearWorseQuery.listDirectory(p)
+            await MainActor.run {
+                switch result {
+                case .failure(let why):
+                    done("列不出 \(p)：\(why)", true)
+                case .success(let entries):
+                    let rows: [[String: Any]] = entries.map {
+                        ["name": $0.name, "dir": $0.isDir, "size": $0.size]
+                    }
+                    done(NearSupport.jsonText([
+                        "path": p,
+                        "count": rows.count,
+                        "entries": rows
+                    ]), false)
                 }
             }
         }
@@ -118,11 +129,12 @@ enum NearSandboxAbilities {
         guard isEnabled else { disabled(done); return }
         guard let p = a.str("path") else { done("缺少参数 path", true); return }
         Task.detached(priority: .userInitiated) {
-            switch NearWorseQuery.readFile(p) {
-            case .failure(let why):
-                await MainActor.run { done("读不出 \(p)：\(why)", true) }
-            case .success(let text):
-                await MainActor.run {
+            let result = NearWorseQuery.readFile(p)
+            await MainActor.run {
+                switch result {
+                case .failure(let why):
+                    done("读不出 \(p)：\(why)", true)
+                case .success(let text):
                     done("【读自 \(p)】\n\(text)", false)
                 }
             }

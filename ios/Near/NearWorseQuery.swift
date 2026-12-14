@@ -28,7 +28,16 @@ import Foundation
 //
 // **仍然不做**：枚举别人的容器、写/删别人的文件、给模型开门。
 // 那三样要先有许可结论和完整崩溃安全层（WQManager 那套 35KB），不在这轮。
-@available(iOS 16.0, *)
+// **这个 enum 不标 `@available(iOS 16.0, *)`。**
+//
+// 里面用的全是 iOS 16 就有的东西（dlopen / dlsym / FileManager / NSLock），
+// 标了不会有任何收益，只会让每个引用它的地方都得包一层 `if #available` ——
+// 而漏包一处就是编不过。这一版第一次云端构建就栽在这儿：
+// `SandboxPage` 标了 @available、引用它的 `SettingsView` 没标。
+//
+// **能不能跑由运行时判断**（`versionIssue()` / `availability()`），
+// 不是靠编译期可用性标注 —— 因为这两件事本来就不是一回事：
+// 符号在不在、系统版本封没封，都是运行时才知道的。
 enum NearWorseQuery {
 
     /// 我们申请的那个 group 名（跟 `Near.entitlements` 里必须一模一样）

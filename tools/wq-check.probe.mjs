@@ -114,9 +114,9 @@ runCase('端口改回 .any（每次重进换号）', () => {
 runCase('沙盒工具无条件进表（关着也挂）', () => {
   const path = 'ios/Near/NearAbility.swift';
   const from = readFileSync(path, 'utf8');
-  const marker = 'if #available(iOS 16.0, *), NearSandboxAbilities.isEnabled {';
+  const marker = 'if NearSandboxAbilities.isEnabled {';
   if (!from.includes(marker)) return null;
-  return { file: 'NearAbility.swift', text: from.replace(marker, 'if #available(iOS 16.0, *) {') };
+  return { file: 'NearAbility.swift', text: from.replace(marker, 'if true {') };
 });
 
 rmSync(root, { recursive: true, force: true });
