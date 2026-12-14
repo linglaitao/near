@@ -33,7 +33,8 @@ enum NearSystemAbilities {
             locationCurrent,
             deviceStatus,
             photoLatest,
-            notify
+            notify,
+            openURL
         ] + NearMusicAbilities.all
     }
 
@@ -293,6 +294,52 @@ enum NearSystemAbilities {
             } else {
                 done("没发出去：系统通知权限没开（或写入被拒）。"
                     + "去「设置 → 能力 → 系统权限」里看一眼通知权限。", true)
+            }
+        }
+    }
+
+    // MARK: 打开链接
+
+    /// **跟 `browser_open` 是两条路，别混。**
+    ///
+    ///   · `browser_open` → App 内那个常驻 WebView（她能读元素、能点）
+    ///   · `open_url`     → 交给系统（Safari 或那个 App 自己的 scheme handler）
+    ///
+    /// 什么时候该用这个：主人说「帮我把这个链接打开看看」，
+    /// 而他要在系统浏览器里继续操作（登录、付款那种）—— 那种场景交给
+    /// 系统才对，用内嵌 WebView 反而抢了他的会话。
+    static let openURL = NearAbility(
+        name: "open_url",
+        summary: "把链接交给系统打开（Safari 或对应的 App）。"
+            + "只想在应用内读页面、点元素时用 browser_open；"
+            + "要主人自己在系统浏览器里继续操作时用这条。",
+        params: [
+            NearParam("url", summary: "链接，http/https", required: true)
+        ]
+    ) { a, done in
+        guard let raw = a.str("url") else { done("缺少参数 url", true); return }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = text
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://" + s
+        }
+        // **只认 http/https。** 别的 scheme（`tel:` / `sms:` / 自定义）
+        // 会把 App 带走，而且 `javascript:` 能执行任意脚本
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            done("只支持 http / https，这个没打开：\(text)", true)
+            return
+        }
+        // **必须等系统真给了结论再回。** `open` 的 completion 是异步的，
+        // 直接 done("打开了") 就是对模型撒谎 —— 那时候还不知道成没成
+        Task { @MainActor in
+            let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                UIApplication.shared.open(u, options: [:]) { success in c.resume(returning: success) }
+            }
+            if ok {
+                done("交给系统打开了：\(u.absoluteString)", false)
+            } else {
+                done("系统没接这个链接（\(u.absoluteString)）—— 可能是没装能处理它的 App", true)
             }
         }
     }
