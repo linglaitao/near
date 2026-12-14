@@ -199,6 +199,14 @@ struct SettingsView: View {
                     ToolListPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "plugins" {
+                // **插件清单。** 以前这页是几条写死的「引擎不支持」，
+                // 但 `pluginManager/listPlugins` 一直在 —— 装不了是真的，
+                // 看不见是假的。启停也能改，所以这页得自己拉实时状态
+                ScrollView(.vertical, showsIndicators: false) {
+                    PluginPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else if current == "sandbox" {
                 // **读写别的 App 容器。** 这页必须自己管状态：
                 // 开关是本地 UserDefaults（是个「允许」而不是引擎值），

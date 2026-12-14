@@ -285,14 +285,17 @@ enum SettingsData {
 
     // MARK: 能力
 
+    /// **插件页现在自己一个文件（`PluginPage`）。** 这个常量留着是因为
+    /// 路由表里有 "plugins" 这个 key —— 它只在 `SettingsView.content`
+    /// 的分支走不到时才被用到（比如老版本残留的 URL）
+    ///
+    /// 以前这里写「引擎不支持」，那是错的：`pluginManager/listPlugins`
+    /// 一直在，能列清单、能启停；只有**安装/卸载**在 iOS 上真不行
+    /// （装插件要 fork pnpm，引擎自己回 ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE）
     static let pluginsPage = SettingPage(title: "插件", groups: [
         SettingGroup(rows: [
             SettingRow(label: "MCP 服务", kind: .readonly(value: ""), value: ""),
-            SettingRow(label: "写在", kind: .readonly(value: "mcp-manager.servers"), value: "mcp-manager.servers"),
-            SettingRow(label: "从文件安装", kind: .readonly(value: "引擎不支持"),
-                                                       desc: "本地装插件要 fork pnpm，iOS 上起不了子进程",
-                       value: "引擎不支持"),
-            SettingRow(label: "插件市场", kind: .readonly(value: "没有这个接口"), value: "没有这个接口")
+            SettingRow(label: "写在", kind: .readonly(value: "mcp-manager.servers"), value: "mcp-manager.servers")
         ])
     ])
 

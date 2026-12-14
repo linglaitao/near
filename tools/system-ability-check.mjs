@@ -186,8 +186,16 @@ check('参数没有被裸 Int(Double) 转', rawIntCasts.length === 0,
 // 块边界必须按**花括号配平**扫，不能靠缩进猜 —— 缩进正则会在嵌套
 // `Task.detached { ... }` 的收尾处提前断开，把已经包好的代码误判成裸调
 const mainBlocks = [];
+// 跳过 `Task` 和 `{` 之间的空白，直接指向那个 `{`
+// **不能停在 `m[0].length - 1`。** 那个下标是 `in` 的结尾，`{` 在它**前面**，
+// 于是扫描从 `in` 之后开始、漏掉配对的左花括号，接着先碰到一个 `}` 把
+// 深度打到 -1 —— 再也回不到 0，一直吃到文件末尾。撞出来的是个几十万字符的
+// 「块」，把整个文件后半段都算进主线程，报出一条假红。
+// 单行写法 `Task { @MainActor in xxx }` 一多就必然踩到（`PluginPage` 那个
+// `Task { @MainActor in await toggle(...) }` 就是这么触发的）
 for (const m of all.matchAll(/Task\s*\{\s*@MainActor in/g)) {
-  let i = m.index + m[0].length - 1;   // 指向 `{`
+  let i = all.indexOf('{', m.index);     // 指向真正的 `{`
+  if (i < 0 || i > m.index + m[0].length) continue;
   let depth = 0, end = all.length;
   for (; i < all.length; i++) {
     if (all[i] === '{') depth++;
