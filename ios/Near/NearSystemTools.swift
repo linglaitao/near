@@ -34,7 +34,8 @@ enum NearSystemAbilities {
             deviceStatus,
             photoLatest,
             notify,
-            openURL
+            openURL,
+            vision
         ] + NearMusicAbilities.all
     }
 
@@ -340,6 +341,48 @@ enum NearSystemAbilities {
                 done("交给系统打开了：\(u.absoluteString)", false)
             } else {
                 done("系统没接这个链接（\(u.absoluteString)）—— 可能是没装能处理它的 App", true)
+            }
+        }
+    }
+
+    // MARK: 认图里的字
+
+    /// 认一张图里的字。**输入是本地路径**（`photo_latest` / `phone_screenshot`
+    /// 给的那种），不是 base64 —— 图可能有几 MB，塞进上下文会炸
+    static let vision = NearAbility(
+        name: "vision",
+        summary: "认一张图里的字（中英混排），给每行带坐标。"
+            + "path 用 photo_latest 或 phone_screenshot 返回的那个路径。"
+            + "坐标是归一化的（左下角原点）：要换算成屏幕点就乘屏幕宽高、再翻 y。",
+        params: [
+            NearParam("path", summary: "图片的本地路径", required: true)
+        ]
+    ) { a, done in
+        guard let p = a.str("path"), !p.isEmpty else {
+            done("缺少参数 path", true); return
+        }
+        // **只许读工作目录底下的。** 这工具能读文件内容，
+        // 放它读任意路径就等于开了一个绕过 container_read 任意读的口子
+        // （而 container_read 那边有开关 + 风险页）
+        let root = URL(fileURLWithPath: NearEngine.shared.workspacePath)
+            .standardizedFileURL.path
+        let target = URL(fileURLWithPath: p).standardizedFileURL.path
+        guard target.hasPrefix(root + "/") else {
+            done("只能认工作目录里的图（\(root)）；给的是 \(p)", true); return
+        }
+        // 读图也在后台：一张原图几 MB，主线程读就是一次卡顿
+        Task.detached(priority: .userInitiated) {
+            guard let data = FileManager.default.contents(atPath: target),
+                  let img = UIImage(data: data) else {
+                await MainActor.run { done("这张图读不出来：\(p)", true) }
+                return
+            }
+            await NearVision.recognize(image: img) { lines, err in
+                if let err {
+                    done("认字失败：\(err)", true)
+                } else {
+                    done(NearVision.format(lines ?? []), false)
+                }
             }
         }
     }
