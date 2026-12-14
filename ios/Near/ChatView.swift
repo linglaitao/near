@@ -7,14 +7,30 @@ import UniformTypeIdentifiers
 
 /// 屏幕尺寸与安全区。灵动岛机型顶部是 59，刘海是 47，
 /// 拿到的值明显偏小（有些窗口的 safeAreaInsets 是半成品）就按 59 兜底，宁可往下一点也别被岛压住
+///
+/// **要缓存。** 这几个值原来每次访问都扫一遍 `connectedScenes` 再挑 keyWindow ——
+/// 而 `bubbleMaxWidth` 是**每渲染一个气泡**都要读一次 `Screen.width`：
+/// 一屏二三十条气泡就是二三十次场景遍历，全是同一帧里的重复劳动。
+/// 只上 iPhone、竖屏不变，所以一次算好就够；真要变（旋转 / 分屏）调 `refresh()`
 enum Screen {
+    private static var cachedWindow: UIWindow?
+
     static var window: UIWindow? {
+        if let w = cachedWindow, w.windowScene != nil { return w }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for s in scenes {
-            if let w = s.windows.first(where: { $0.isKeyWindow }) { return w }
+            if let w = s.windows.first(where: { $0.isKeyWindow }) {
+                cachedWindow = w
+                return w
+            }
         }
-        return scenes.first?.windows.first
+        let fallback = scenes.first?.windows.first
+        if let fallback { cachedWindow = fallback }
+        return fallback
     }
+
+    /// 缓存作废（窗口换了 / 旋转了 / 安全区变了时调）
+    static func refresh() { cachedWindow = nil }
 
     static var bounds: CGRect {
         window?.bounds ?? UIScreen.main.bounds
@@ -70,7 +86,21 @@ struct ChatView: View {
 
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
-    @State private var lastScrollY: CGFloat = 0
+    /// 上一帧的滚动位置 + 「主人还在不在底部」。**故意不是 `@State`。**
+    ///
+    /// 它只用来算增量（`y - last`）和判「要不要跟着流式滚到底」，
+    /// 没有任何视图**读它来画** —— 原来是 `@State`，且赋值写在 `guard` 之前：
+    /// **滚动期间每帧写一次 @State** → 整个 `body` 每帧重算（含 `rows` 整段重算）。
+    /// 这就是「有时候会卡住什么都点不了」最硬的一条。
+    ///
+    /// `followBottom` 的默认值是 true：新进页面 / 新会话要跟着写。
+    /// 主人一旦往上翻过一屏，`handleScroll` 把它置 false，流式就不再抢位置
+    private final class ScrollYRef {
+        var value: CGFloat = 0
+        var followBottom = true
+    }
+    @State private var scrollYRef = ScrollYRef()
+
     @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
     ///
@@ -777,10 +807,22 @@ struct ChatView: View {
     // MARK: - 滚动联动
 
     private func handleScroll(_ y: CGFloat) {
-        let delta = y - lastScrollY
-        lastScrollY = y
+        // **算增量这一步绝不碰 @State。** 见 `scrollYRef` 的注释：
+        // 原来这里每帧写一次 `lastScrollY`，整页跟着每帧重算
+        let delta = y - scrollYRef.value
+        scrollYRef.value = y
+        // **「还在不在底部」也在这儿更新**（同样是引用类型的字段，不惊动 SwiftUI）。
+        //
+        // y 是滚动偏移：往上翻越远负得越多。`-80` 大约是翻过一屏的判据 ——
+        // 超过它就算主人主动在看历史，流式不再抢位置。
+        // 回到顶部附近（`y > -40`）重新算「在跟着」
+        if y < -80 { scrollYRef.followBottom = false }
+        else if y > -40 { scrollYRef.followBottom = true }
         guard !store.isEmptySession else { return }
         // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
+        //
+        // **`chromeHidden` 只在真的翻转时才写。** 它一写就是整个页面重排，
+        // 状态没变的时候写一遍等于白抖一帧
         if delta < -6, y < -60, !store.chromeHidden {
             withAnimation(Motion.spring(response: 0.42, dampingFraction: 0.82)) {
                 store.chromeHidden = true
@@ -791,6 +833,9 @@ struct ChatView: View {
             }
         }
     }
+
+    /// 流式要不要跟着滚到底。**读的是引用类型的字段，不是 `@State`**
+    private var followBottom: Bool { scrollYRef.followBottom }
 
     // MARK: - 消息流
 
@@ -1133,6 +1178,8 @@ struct ChatView: View {
             //   · 底部 0.95 → 1 让滚到最底的最后一条发虚，而底下早就让了 `composerGap`
             // 遮罩整个摘掉：字的完整度优先，边缘让位交给 padding
             .onChange(of: store.items.count) { _ in
+                // 新气泡出现才滚过来 —— 主人往上翻着看历史时也不该被拽走
+                guard followBottom else { return }
                 withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
@@ -1147,6 +1194,12 @@ struct ChatView: View {
             // 主线程光算插值就满了 —— 这是「前端慢」的另一半。
             // 每片直接跳到底，观感一样是跟着写，但不排队动画
             .onChange(of: streamTailLength) { _ in
+                // **主人往上翻历史时不许抢他的位置。**
+                //
+                // 原来这里无条件 `scrollTo`：引擎一秒推几十片，等于每帧把他
+                // 拽回底部 —— 想看上面那段就怎么都看不成。
+                // 判据用滚动位置：离底部超过一屏就不跟（`followBottom`）
+                guard followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
@@ -2502,20 +2555,34 @@ struct ChatView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // **发送中就锁住，防连点。**
+                    // 应答是一条一元 RPC，连点就会重复提交同一个 eventId；
+                    // 引擎那边重复提交是不是幂等没验过（要真机），先别给它这个机会
+                    .disabled(store.approvalSending)
+                    .opacity(store.approvalSending ? 0.45 : 1)
 
                     Button {
                         Haptics.select()
                         store.respondApproval(allow: true)
                     } label: {
-                        Text("同意")
-                            .font(.system(.footnote, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Capsule().fill(Palette.inkDeep))
-                            .contentShape(Rectangle())
+                        HStack(spacing: 6) {
+                            // 发送中给一个转圈：卡片还留着（可能失败要重试），
+                            // 但主人得看得出「已经点到了、正在送」
+                            if store.approvalSending {
+                                ProgressView().scaleEffect(0.6).tint(.white)
+                            }
+                            Text("同意")
+                                .font(.system(.footnote, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Palette.inkDeep))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(store.approvalSending)
+                    .opacity(store.approvalSending ? 0.45 : 1)
                 }
             }
             .padding(16)
@@ -3949,6 +4016,111 @@ struct SelectableTextView: UIViewRepresentable {
     }
 }
 
+/// 气泡正文的**进程级**缓存（切块 + markdown 解析）。
+///
+/// **为什么必须离开视图。** 上一版它是 `RichText` 里的三个 `@State`，
+/// 两个后果叠在一起：
+///   ① `RichText` 在 `LazyVStack` 的行里 —— 行滚出视口就连缓存一起被回收，
+///      滚回来从零重算。长会话越翻越卡
+///   ② 在 `body` 里写 `@State` 是渲染期改状态 —— 每片正文都触发下一帧整树重算
+///
+/// 放成进程级单例之后，两个问题同时消失：缓存不随行回收，
+/// 视图也不再持有任何可写状态（`body` 里没有任何写动作可写）。
+///
+/// **必须有容量上限。** 无上限的文本缓存就是内存泄漏：
+/// 长会话里每轮都是新文本，几十轮下来能到几十兆
+final class RichTextCache {
+
+    static let shared = RichTextCache()
+
+    /// 整个缓存最多留几段正文。超了按「最久没被用到」丢
+    private static let capacity = 160
+
+    private var blocksCache: [String: [(table: Bool, body: String)]] = [:]
+    private var textCache: [String: AttributedString] = [:]
+    /// 访问顺序。末尾是最近用过的 —— 淘汰从头部开始
+    private var order: [String] = []
+
+    private let lock = NSLock()
+
+    private init() {}
+
+    /// 这一段文本切好的块
+    func blocks(for text: String) -> [(table: Bool, body: String)] {
+        lock.lock()
+        if let hit = blocksCache[text] {
+            touch(text)
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        // **算的时候不持锁。** 切块是纯函数，几十微秒到几毫秒；
+        // 持锁算会把其它行的读取全堵住，而那些正是要在同一帧里画的
+        let fresh = RichText.splitBlocks(text)
+
+        lock.lock()
+        // 双检：算的时候可能已经有别人填好了
+        let result = blocksCache[text] ?? fresh
+        if blocksCache[text] == nil {
+            blocksCache[text] = fresh
+            touch(text)
+            evict()
+        }
+        lock.unlock()
+        return result
+    }
+
+    /// 一个块解析好的富文本
+    func attributed(for s: String) -> AttributedString {
+        lock.lock()
+        if let hit = textCache[s] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let fresh = RichText.parse(s)
+        lock.lock()
+        let result = textCache[s] ?? fresh
+        if textCache[s] == nil { textCache[s] = fresh }
+        lock.unlock()
+        return result
+    }
+
+    /// 收到新会话 / 清屏时清掉，别把上一条会话的几兆正文留着
+    func clear() {
+        lock.lock()
+        blocksCache.removeAll()
+        textCache.removeAll()
+        order.removeAll()
+        lock.unlock()
+    }
+
+    // MARK: 内部
+
+    private func touch(_ key: String) {
+        if let i = order.firstIndex(of: key) { order.remove(at: i) }
+        order.append(key)
+    }
+
+    /// 超出容量就丢最久没用的那几段。
+    ///
+    /// **`blocksCache` 和 `textCache` 分开淘汰会打架**：一段正文被丢了块、
+    /// 却还留着解析好的富文本，下一次命中不到块又要重切 —— 白算。
+    /// 所以淘汰只按 `order` 走，两边一起丢
+    private func evict() {
+        guard order.count > Self.capacity else { return }
+        let dropCount = order.count - Self.capacity
+        let victims = order.prefix(dropCount)
+        for v in victims {
+            blocksCache.removeValue(forKey: v)
+            textCache.removeValue(forKey: v)
+        }
+        order.removeFirst(dropCount)
+    }
+}
+
 /// 气泡里的正文。
 ///
 /// 以前就是一句 `Text(m.text)`，于是引擎回来的 markdown **原样显示**：
@@ -3974,25 +4146,27 @@ struct RichText: View {
     ///
     /// 引擎一秒推几十片正文，每一片都会让 `body` 重算。而 `blocks` 是**整段**
     /// 重新切、`attributed()` 是**整段**重新走 markdown 解析 —— 一条长回复越写越长，
-    /// 每片都要把已经写好的几千字再解析一遍：O(n²)。**这就是「前端比后端慢很多」**。
+    /// 每片都要把已经写好的几千字再解析一遍。**这就是「前端比后端慢很多」**。
     ///
-    /// 缓存键用 `text` 本身：同一段文本只解析一次。分片来时只有最后一块变了，
-    /// 前面的块直接命中缓存，不用重新进 markdown 解析器
-    @State private var cacheKey: String = ""
-    @State private var cacheBlocks: [(table: Bool, body: String)] = []
-    @State private var cacheText: [String: AttributedString] = [:]
+    /// **缓存不能放 `@State`（这里栽过两次）：**
+    ///
+    ///   ① `@State` 在 `LazyVStack` 的行里 —— **行滚出视口就连缓存一起被回收**，
+    ///      滚回来全量重算。长会话越翻越卡就是这个
+    ///   ② 在 `body` 里写 `@State` 是渲染期改状态：每片都触发下一帧整树重算，
+    ///      主线程被自己的循环打满
+    ///
+    /// 所以改成**进程级缓存**（`RichTextCache`，带容量上限），
+    /// 视图本身不持有任何 `@State`，`body` 里写不写状态都没这回事了
 
     /// 一块一块切。以前是「整段里只要有一个表格竖线就全按表格排」——
     /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
     /// 整屏都是 `|---|` 和 `**星号**`。现在按行切：连续的 | 行归表格，
     /// 其余归正文，各走各的
     ///
-    /// **切块逻辑必须是纯静态函数。** 以前它写在这个计算属性里、又在命中缓存时
-    /// 返回 `cacheBlocks`，于是 `refreshCacheIfNeeded` 里那句
-    /// `cacheKey = text` 先把键改成新值、下一行 `cacheBlocks = blocks` 就直接
-    /// 命中捷径返回**还没填过的空数组** —— 缓存永远是空，整段正文一块都不渲染。
-    /// 抽出去之后，谁调都只算不算读缓存，这条路自己就断了
-    private static func splitBlocks(_ text: String) -> [(table: Bool, body: String)] {
+    /// **必须是纯静态函数、而且外部可达。** 现在唯一的调用方是
+    /// `RichTextCache`（它算完才填缓存），视图这边只从缓存读 ——
+    /// 「算」和「读缓存」彻底分成两件事，就没有「先改键再读、读到空」那条路了
+    static func splitBlocks(_ text: String) -> [(table: Bool, body: String)] {
         // **元组标签必须跟返回类型一致。** 这里以前写 `[(Bool, String)]` ——
         // 无标签元组数组往有标签的转，靠的是 Swift 的隐式转换，
         // 换个上下文（比如后来有人在中间插一层 map / 泛型）就编不过，
@@ -4016,39 +4190,16 @@ struct RichText: View {
         return out
     }
 
-    private var blocks: [(table: Bool, body: String)] {
-        if cacheKey == text { return cacheBlocks }
-        return Self.splitBlocks(text)
-    }
-
-    /// 把切好的块写进缓存。**不许在 `body` 里调。**
+    /// 这一版文本切好的块。**只查进程级缓存，不再有视图内的 @State。**
     ///
-    /// 上一版就是在 `body` 里 `let _ = refreshCacheIfNeeded()` ——
-    /// 那是**渲染期改状态**。流式时引擎一秒推几十片正文，每一片都让
-    /// `body` 重算，重算时又写 `@State`，SwiftUI 立刻把整棵气泡树标脏再算一遍，
-    /// 主线程被自己的循环打满 —— 主人报的「有时候会卡住什么都点不了」就是它。
-    /// 现在只从 `.onChange(of:)` / `.task` 里进（那是主线程的合法时机）
-    private func refreshCacheIfNeeded() {
-        guard cacheKey != text else { return }
-        // **先算、先存，最后才改键。**
-        //
-        // 顺序写反过一次：先把 `cacheKey` 改成新文本，`cacheBlocks = blocks`
-        // 里的 `blocks` 就命中「键已经相等」的捷径，把旧（空）缓存原样还回来。
-        // 结果是长回复整段不渲染 —— 气泡壳在、字一个没有，
-        // 而自检只查了「有没有 cache 字段」，全绿。**空转的检查最坑**
-        let fresh = Self.splitBlocks(text)
-        // 只留还在用的那几块：长会话里每轮都换文本，不清理会一路涨到几十兆
-        var keep: [String: AttributedString] = [:]
-        for b in fresh where !b.table {
-            if let hit = cacheText[b.body] { keep[b.body] = hit } else { keep[b.body] = Self.parse(b.body) }
-        }
-        cacheBlocks = fresh
-        cacheText = keep
-        cacheKey = text          // 键最后改：它一旦相等，上面的捷径就成立
+    /// 未命中就地算一遍（`RichTextCache.blocks` 不返回值也无所谓 ——
+    /// 下一帧必然命中）。这样 `body` 里没有任何写状态的动作
+    private var blocks: [(table: Bool, body: String)] {
+        RichTextCache.shared.blocks(for: text)
     }
 
-    /// 纯函数，不碰状态。`refreshCacheIfNeeded` 和兜底路径都用它
-    private static func parse(_ s: String) -> AttributedString {
+    /// 纯函数，不碰状态。`RichTextCache` 用它
+    static func parse(_ s: String) -> AttributedString {
         (try? AttributedString(
             markdown: s,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -4056,7 +4207,7 @@ struct RichText: View {
     }
 
     private func attributed(_ s: String) -> AttributedString {
-        cacheText[s] ?? Self.parse(s)
+        RichTextCache.shared.attributed(for: s)
     }
 
     var body: some View {
@@ -4090,13 +4241,6 @@ struct RichText: View {
                 }
             }
         }
-        // **缓存只在「文本变了」这个时机填，绝不在 `body` 里填。**
-        //
-        // `.task(id:)` 在首次出现和 `id` 变化时各跑一次，跑在 main actor 上，
-        // 但已经不在渲染期了 —— 它写 `@State` 是合法的，只会触发下一帧。
-        // 首帧没命中缓存也没关系：`blocks` / `attributed` 都有自己算的兜底路径，
-        // 只是那一帧贵一点
-        .task(id: text) { refreshCacheIfNeeded() }
     }
 }
 

@@ -764,6 +764,8 @@ final class AppStore: ObservableObject {
     @Published var approval: EngineChatService.Approval? = nil
     /// 审批怎么收场的（拒绝 / 超时 / 送不回去）。卡片收起之后要把原因说出来
     @Published var approvalNotice: String? = nil
+    /// 审批回复正在发往引擎（按钮置灰防连点）
+    @Published var approvalSending = false
     /// 没认出来的引擎事件，调试用。环形缓冲，最多 100 条
     @Published var unknownEvents: [EngineChatService.UnknownEvent] = []
 
@@ -1203,6 +1205,13 @@ final class AppStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] n in
                 Task { @MainActor in self?.approvalNotice = n }
+            }
+            .store(in: &engineSinks)
+        // 审批回复「正在发送」也要透上来：卡片按钮靠它置灰防连点
+        svc.$approvalSending
+            .receive(on: RunLoop.main)
+            .sink { [weak self] s in
+                Task { @MainActor in self?.approvalSending = s }
             }
             .store(in: &engineSinks)
         // 「停止没送出去」的原因也要透上来 —— ChatView 不是直接观察

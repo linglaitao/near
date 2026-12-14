@@ -652,37 +652,77 @@ check('回前台会 connect 并重对齐运行态', (() => {
          body.includes('restoreRunningState');
 })());
 
-console.log('\n— 前端慢（O(n²) 那两处）—');
-check('RichText 按文本缓存切块与解析',
-      /private func refreshCacheIfNeeded\(\)[\s\S]{0,600}cacheBlocks = blocks/.test(chat));
-// **顺序判据。** 上一版这条检查是绿的，而代码是坏的：
-// `refreshCacheIfNeeded` 里先写 `cacheKey = text`，下一行 `cacheBlocks = blocks`
-// 就命中「键已经相等」的捷径、把还没填过的空缓存原样还回来 —— 长回复整段
-// 一个字都不渲染。只查「有没有赋值」等于没查，必须查**赋值在改键之前**
-const refreshBody = (() => {
-  const i = chat.indexOf('private func refreshCacheIfNeeded()');
+console.log('\n— 前端慢（缓存与滚动的真实形态）—');
+// **这一组断言随实现改过一次，判的是同一件事：缓存真的在起作用。**
+//
+// 演进：
+//   ① 最初：`blocks` 计算属性里直接读 `@State cacheBlocks`
+//      → 自检只查「有没有 cache 字段」，全绿，而正文整段不渲染
+//   ② 后来：`refreshCacheIfNeeded()` 在 `body` 里调
+//      → 缓存能用了，但**渲染期写状态**，流式时主线程被自己的循环打满
+//   ③ 现在：缓存搬到进程级 `RichTextCache`
+//      → 视图不再持有任何可写状态，也不随 `LazyVStack` 回收
+//
+// 所以断言从「查函数体里的赋值顺序」换成「查缓存不在视图状态里」——
+// **不是放宽，是把判据从实现细节换成那个真正会出事的性质**
+check('切块与解析走进程级缓存（不放在视图 @State 里）',
+      /final class RichTextCache/.test(chat) &&
+      /static let shared = RichTextCache\(\)/.test(chat) &&
+      /RichTextCache\.shared\.blocks\(for: text\)/.test(chat) &&
+      /RichTextCache\.shared\.attributed\(for:/.test(chat),
+      '缓存回到 @State 就会随 LazyVStack 回收，长会话越翻越卡');
+// **反向：视图里不许再有这三个缓存字段。** 只查「有没有 RichTextCache」
+// 的话，把它加回来、旧字段忘了删，断言照样绿
+check('视图里没有 cacheKey/cacheBlocks/cacheText 残留',
+      (() => {
+        const i = chat.indexOf('struct RichText: View');
+        if (i < 0) return false;
+        let depth = 0, end = chat.length;
+        for (let k = chat.indexOf('{', i); k < chat.length; k++) {
+          if (chat[k] === '{') depth++;
+          else if (chat[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+        }
+        const body = chat.slice(i, end)
+          .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+        return !/@State private var cache(Key|Blocks|Text)/.test(body);
+      })(),
+      '旧的 @State 缓存没删干净，两套缓存会同时存在谁也不服谁');
+// **缓存要有上限。** 无上限的文本缓存就是内存泄漏：
+// 长会话每轮都是新文本，几十轮下来能到几十兆
+check('缓存有容量上限（无上限 = 内存泄漏）',
+      /private static let capacity = \d+/.test(chat) &&
+      /evict\(\)/.test(chat),
+      '长会话里每轮都是新文本，无上限会一路涨到几十兆');
+check('切块是外部可达的纯静态函数',
+      /static func splitBlocks\(_ text: String\)/.test(chat) &&
+      !/private static func splitBlocks/.test(chat),
+      '缓存要调它，private 了缓存就只能自己再抄一份切块逻辑');
+// **滚动位置不许是 @State。** 它每帧都变，而没有任何视图读它来画；
+// 写成 @State 就是「滚动期间每帧让整个 body 重算」
+check('滚动位置不是 @State（每帧写会全页重算）',
+      /final class ScrollYRef/.test(chat) &&
+      /@State private var scrollYRef = ScrollYRef\(\)/.test(chat) &&
+      !/@State private var lastScrollY/.test(chat),
+      '`@State var lastScrollY` 在 handleScroll 里每帧赋值 → body 每帧重算');
+// **流式滚动不许抢用户的位置。** 原来无条件 scrollTo：
+// 用户往上翻历史，引擎一秒几十片把他拽回底部几十次
+//
+// **判据要落在 `streamTailLength` 那一段里。** `guard followBottom`
+// 在 `items.count` 那处也有一句 —— 只查「文件里有没有这句话」的话，
+// 把流式那处的判据删掉，这条照样绿（反向验证第一次就是这么骗过去的）
+const streamScrollBody = (() => {
+  const i = chat.indexOf('onChange(of: streamTailLength)');
   if (i < 0) return '';
-  let depth = 0, end = chat.length;
-  for (let k = chat.indexOf('{', i); k < chat.length; k++) {
-    if (chat[k] === '{') depth++;
-    else if (chat[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
-  }
-  return chat.slice(i, end)
-    .split('\n')
-    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))   // 剥注释：解释里有这些名字
-    .join('\n');
+  return chat.slice(i, i + 400)
+    .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
 })();
-const keyAt = refreshBody.indexOf('cacheKey = text');
-// 切块要么走纯函数（推荐），要么直接赋 cacheBlocks —— 两条都算「先算」
-const calcAt = Math.max(refreshBody.indexOf('cacheBlocks = fresh'),
-                        refreshBody.indexOf('cacheBlocks = blocks'));
-check('切块是纯静态函数（不自己读缓存，断掉「自己读自己」的路）',
-      /private static func splitBlocks\(_ text: String\)/.test(chat));
-check('缓存的键在算完之后才改（反过来就是整段正文不渲染）',
-      refreshBody.length > 0 && calcAt >= 0 && keyAt > calcAt,
-      'cacheKey 在 cacheBlocks 之前赋值 —— blocks 会命中捷径返回空缓存');
-check('流式滚动不再每片开弹簧动画',
-      /\.onChange\(of: streamTailLength\) \{ _ in\s*\n\s*proxy\.scrollTo\("bottom", anchor: \.bottom\)\s*\n\s*\}/.test(chat));
+check('流式滚动前判「还在底部」（不抢历史浏览）',
+      /guard followBottom else \{ return \}/.test(streamScrollBody),
+      '无条件 scrollTo 会让用户没法看上面的内容');
+check('流式滚动不开弹簧动画（几十个动画互相打断会卡）',
+      /proxy\.scrollTo\("bottom"/.test(streamScrollBody) &&
+      !/withAnimation/.test(streamScrollBody.split('\n').slice(1, 6).join('\n')),
+      '每片都开动画 → 几十个动画同时在路上互相打断');
 
 console.log('\n— 提问卡（主人：选项之外没有自定义输入框）—');
 // **有选项时也得能自己写。** 引擎协议本身就是 {selected, custom?} 两个字段并存

@@ -288,6 +288,11 @@ enum Motion {
 }
 
 /// 老系统的模糊底
+///
+/// **`updateUIView` 里不许无条件重设 `effect`。** 每次新建一个
+/// `UIBlurEffect` 都会让 `UIVisualEffectView` 重新做一遍模糊采样 ——
+/// 一屏常态有四五块玻璃，流式时每帧全重算一遍，主线程就被吃掉一块。
+/// 只有 `style` 真的变了才动它（这就是 `updateUIView` 该干的事）
 struct UIBlurEffectView: UIViewRepresentable {
     var style: UIBlurEffect.Style
     func makeUIView(context: Context) -> UIVisualEffectView {
@@ -297,7 +302,16 @@ struct UIBlurEffectView: UIViewRepresentable {
         return v
     }
     func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
-        uiView.effect = UIBlurEffect(style: style)
+        // 用 `context.coordinator` 记住上一次的 style：`UIVisualEffectView.effect`
+        // 是个不透明的 `UIBlurEffect?`，直接比不出来是什么 style
+        if context.coordinator.applied != style {
+            context.coordinator.applied = style
+            uiView.effect = UIBlurEffect(style: style)
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator {
+        var applied: UIBlurEffect.Style?
     }
 }
 

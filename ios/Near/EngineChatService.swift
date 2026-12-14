@@ -1837,29 +1837,54 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             if self.approval?.id == item.id { self.approval = nil }
             self.approvalNotice = "等太久没确认，已经按「拒绝」送回去了"
         }
-        await sendOutcome(item, value: "unavailable")
+        // **超时这一支只补发，不管返回值**：卡片已经按「等太久」收了，
+        // 引擎那边收不到也只剩超时一条路，重试没有意义（跟用户点按钮不是一回事）
+        _ = await sendOutcome(item, value: "unavailable")
     }
 
     /// 用户点了「同意 / 拒绝」。应答**真的发回引擎**（一元 `$events/result`），
     /// 不是只在界面上收起一张卡片
+    ///
+    /// **顺序反过一次：先收卡片、再发 RPC。** 发失败时卡片已经没了、
+    /// `busy` 也没变，引擎在那边干等到 90 秒超时 —— 主人看到的是
+    /// 「我点了同意，什么都没发生，然后界面卡住」。现在先发、成功了才收
     func answerApproval(allow: Bool) {
         guard let item = approval else { return }
+        // **先把按钮锁住，别让连点。** 卡片还在（看得见进度），但不能再点
+        approvalSending = true
         approvalTimer?.cancel()
         approvalTimer = nil
-        onMain { [weak self] in
-            self?.approval = nil
-            self?.approvalNotice = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let sent = await self.sendOutcome(item, value: allow ? "allowed-once" : "rejected")
+            self.approvalSending = false
+            if sent {
+                // 发出去了才收卡片
+                if self.approval?.id == item.id { self.approval = nil }
+                self.approvalNotice = nil
+            } else {
+                // **发不出去就把卡片留着**，主人还能再点一次。
+                // 原来这里卡片已经没了，只剩一句 toast，连「再试」都没有
+                self.approvalNotice = "确认没送回去，卡片留着，再点一次"
+                if self.approval?.id == item.id { self.approval = item }
+            }
         }
-        Task { await sendOutcome(item, value: allow ? "allowed-once" : "rejected") }
     }
+
+    /// 审批回复正在发送中（按钮置灰，防连点）
+    @Published private(set) var approvalSending = false
 
     /// 把一条结果送回引擎。args 是 `RemoteEventResult`：
     /// `{clientId, eventId, outcome:{kind:"result", value:"…"}}`。
     /// value 只在这几种里：`allowed-once` / `rejected` / `cancelled` / `unavailable`
-    private func sendOutcome(_ item: Approval, value: String) async {
+    ///
+    /// - Returns: 成没成。**调用方靠它决定「卡片该不该收」** ——
+    ///   原来这里是 `void`，失败只写一句 toast，卡片早就没了
+    @discardableResult
+    private func sendOutcome(_ item: Approval, value: String) async -> Bool {
         guard let t = target else {
             onMain { [weak self] in self?.approvalNotice = "引擎已经不在了，这次确认没送回去" }
-            return
+            return false
         }
         do {
             _ = try await rpc("$events/result", args: [
@@ -1867,9 +1892,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 "eventId": item.id,
                 "outcome": ["kind": "result", "value": value]
             ], base: t.base)
+            return true
         } catch {
             let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
             onMain { [weak self] in self?.approvalNotice = "确认没送回去：\(msg)" }
+            return false
         }
     }
 
