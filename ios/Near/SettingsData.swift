@@ -614,17 +614,33 @@ enum SettingsData {
         SettingGroup(rows: [SettingRow(label: "重置运行环境", kind: .danger, value: "")])
     ])
 
+    /// **关于页：能做的做，做不到的删掉，别摆死按钮。**
+    ///
+    /// 删掉的两行：
+    ///   · 「检查更新」「自动检查更新」—— 仓库没有 release feed，
+    ///     App 里也没有更新检查代码。摆一个点了只说「还没接上」的按钮
+    ///     比不摆更糟：主人会以为自签的包能自己升级
+    ///   · 「打赏」—— 没有收款通道，点了只会弹一句「还没接上」
+    ///
+    /// 留下的全是**能读到真值**的：版本（Bundle）、构建 commit（Info.plist，
+    /// 打包时注入）、许可（仓库真用的 AGPL-3.0）、模型署名
     static let aboutPage = SettingPage(title: "关于", groups: [
         SettingGroup(rows: [
             SettingRow(label: "版本", kind: .readonly(value: "v0.1.0"), value: "v0.1.0"),
-            SettingRow(label: "检查更新", kind: .action(cta: "检查", go: nil), value: ""),
-            SettingRow(label: "自动检查更新", kind: .toggle(key: "autoUpdate", on: true), value: "开"),
+            SettingRow(label: "构建 commit", kind: .readonly(value: ""),
+                       desc: "打包时注入的短 hash —— 「改了、装了、还是旧的」时先看这一行",
+                       value: ""),
             SettingRow(label: "开源许可", kind: .sub(go: "license"), value: "AGPL-3.0"),
             SettingRow(label: "模型署名", kind: .readonly(value: "上善无形 · ZipZipPipe · 氵六青"),
-                       value: "上善无形 · ZipZipPipe · 氵六青"),
-            // 更新检查没有代码去读这个开关，别摆一个按了也不发生事的开关
-            SettingRow(label: "自动检查更新", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "打赏", kind: .action(cta: "请她喝奶茶", go: nil), value: "")
+                       value: "上善无形 · ZipZipPipe · 氵六青")
+        ]),
+        SettingGroup(rows: [
+            // **这一行是真话，不是免责声明式的凑数**：
+            // 自签的包没有更新通道，只能重新签一个装上去
+            SettingRow(label: "怎么更新", kind: .readonly(value: "重新签一个装上"),
+                       desc: "自签的包没有自动更新通道（没有 release feed，也没有 App Store）。"
+                           + "新版本要重新签一个 ipa 覆盖安装 —— 覆盖不会清引擎设置",
+                       value: "重新签一个装上")
         ])
     ])
 
