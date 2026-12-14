@@ -118,7 +118,12 @@ struct SettingsView: View {
         case "删除渠道":
             showToast("渠道管理还没接上，删了也不影响聊天")
         case "清理数据":
-            showToast("内置浏览器还没接上，没有可清的数据")
+            // **现在真有东西可清了。** 浏览器有登录态和缓存，
+            // 不清的话主人以为删干净了，其实网站那边还记着他
+            Task { @MainActor in
+                let line = await NearBrowser.shared.clearData()
+                showToast(line)
+            }
         case "删除该模型":
             showToast("只删本地这条记录，模型文件还在包里")
         default:

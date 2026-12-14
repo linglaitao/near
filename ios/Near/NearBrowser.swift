@@ -200,6 +200,43 @@ final class NearBrowser: NSObject, ObservableObject {
         return !w.isLoading
     }
 
+    // MARK: 清理
+
+    /// 清浏览器的 cookie / 缓存 / 当前页面。
+    ///
+    /// **这是「清理数据」那行该干的事。** 以前写「内置浏览器还没接上，没有可清的数据」——
+    /// 现在真有数据了：登录态就存在 `WKWebsiteDataStore` 里，
+    /// 不清的话主人以为删干净了，其实网站那边还记着他。
+    ///
+    /// 做完回一句话：清了什么、没清什么。**不假装清干净**
+    @MainActor
+    func clearData() async -> String {
+        let types: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeCookies,
+            WKWebsiteDataTypeLocalStorage,
+            WKWebsiteDataTypeSessionStorage,
+            WKWebsiteDataTypeIndexedDBDatabases,
+            WKWebsiteDataTypeWebSQLDatabases,
+            WKWebsiteDataTypeOfflineWebApplicationCache,
+        ]
+        let store = WKWebsiteDataStore.default()
+        let records = await store.dataRecords(ofTypes: types)
+        let before = records.count
+        if before > 0 {
+            await store.removeData(ofTypes: types, for: records)
+        }
+        // 当前页面也一起清 —— 不清的话屏幕上还是那个页面，
+            // 看着像没清（虽然 cookie 已经删了）
+        onMain {
+            self.web?.loadHTMLString("<html><body></body></html>", baseURL: nil)
+            self.title = ""
+            self.url = ""
+        }
+        return "清了 \(before) 个站点的缓存和登录态（cookie / localStorage / IndexedDB）"
+    }
+
     // MARK: 读清单
 
     /// 给页面元素编号，把清单交回去。

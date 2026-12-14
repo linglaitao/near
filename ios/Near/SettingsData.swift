@@ -381,6 +381,13 @@ enum SettingsData {
             SettingRow(label: "只认 https / http", kind: .readonly(value: "是"),
                        desc: "file:// 能读本地文件、javascript: 能执行任意脚本，都不放行",
                        value: "是")
+        ]),
+        // **清理数据是真能清的**：cookie / localStorage / IndexedDB 一起删，
+        // 当前页面也一起清空 —— 不清的话主人以为删干净了，网站那边还记着他
+        SettingGroup(rows: [
+            SettingRow(label: "清理数据", kind: .danger,
+                       desc: "删掉所有站点的 cookie / 缓存 / localStorage（登录态会没，要重新登）",
+                       value: "")
         ])
     ])
 
