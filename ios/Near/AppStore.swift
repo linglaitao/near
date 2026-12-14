@@ -1619,6 +1619,28 @@ final class AppStore: ObservableObject {
     /// 全部判等再写：引擎一秒能推几十条分片，每个 `@Published` 都赋值的话
     /// 整页会跟着重算几十次
     private func applyRunState(_ state: EngineRunState, elapsedMs: Double?) {
+        // **进「等主人」那两种态时叫一声。**
+        //
+        // 只有「刚进去」那一下才发 —— `running → waitingApproval` 这个切换
+        // 在一条流里可能来回好几次（审批完又跑、又审批），每次都发就是刷屏。
+        // 判据是 `runState`（上一条）跟新状态比，变了才发。
+        //
+        // 审批和提问分两个方法两个 id：同 id 的本地通知会被后一条顶掉，
+        // 那样「刚问了问题、又冒出一个审批」就只剩一条
+        if state != runState {
+            switch state {
+            case .waitingApproval:
+                let a = EngineChatService.shared.approval
+                Notifier.shared.needsApproval(tool: a?.toolName, reason: a?.reason)
+            case .waitingQuestion:
+                let q = EngineChatService.shared.userQuestion
+                let text = q?.items.first?.question ?? "有个问题要问你"
+                Notifier.shared.hasQuestion(text: text)
+            default:
+                break
+            }
+        }
+
         runState = state
 
         let blocking = state.isRunning || state.blocksInput

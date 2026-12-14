@@ -104,6 +104,36 @@ final class Notifier {
             await post(title: "引擎起来了", body: "版本 \(version)，点进去就能用。", id: "near.engine")
         }
     }
+
+    /// **要主人点头才能往下走。** 审批卡（想跑命令 / 改文件）——
+    /// 人不看着屏幕的时候，那一步就卡在那儿，一轮对话停住。
+    ///
+    /// 跟「说完了」是两回事：说完了可以不催，**卡住了必须叫人**
+    func needsApproval(tool: String?, reason: String?) {
+        guard !AppVisibility.isForeground else { return }
+        var bits: [String] = []
+        if let tool, !tool.isEmpty { bits.append("她要跑「\(tool)」") }
+        else { bits.append("她要你确认一下") }
+        if let reason, !reason.isEmpty {
+            bits.append(String(reason.prefix(60)))
+        }
+        bits.append("点进来放行")
+        Task {
+            await post(title: "等你确认", body: bits.joined(separator: " · "),
+                       id: "near.approval")
+        }
+    }
+
+    /// **她有个问题要问你。** 提问卡（选项 / 填字）——
+    /// 同样是「卡住了必须叫人」，可它跟审批是两个入口（`userQuestion`），
+    /// id 也要分开 —— 同一个 id 会互相顶掉
+    func hasQuestion(text: String) {
+        guard !AppVisibility.isForeground else { return }
+        Task {
+            await post(title: "问你一句", body: String(text.prefix(90)),
+                       id: "near.question")
+        }
+    }
 }
 
 /// 记一下 App 在不在前台。scenePhase 是 SwiftUI 的，这里是给单例用的

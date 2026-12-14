@@ -47,6 +47,7 @@ const CHECKS = [
   ['反向验证 · iCTRL 配对页', 'tools/verify-phone-pairing.mjs', null],
   ['反向验证 · 内置浏览器', 'tools/verify-browser.mjs', null],
   ['反向验证 · 必填参数真被读', 'tools/verify-required-params.mjs', null],
+  ['反向验证 · 通知四类', 'tools/verify-notify-four.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];
