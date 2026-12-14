@@ -335,6 +335,42 @@ struct SandboxPage: View {
             .buttonStyle(RowPressStyle())
             .disabled(scanning)
 
+            // **第三条路：全盘扫。** 前两条注册式路线都空时才值得按。
+            //
+            // 主人 27.2.1 实测：MCM 回 `class none`，LaunchServices 回空数组 ——
+            // 两条「问系统要清单」的路都被系统掐了。而 inode 扫是反着来的：
+            // 给 inode 号问路径，走文件系统层，不经过容器注册表。
+            //
+            // **代价写在按钮上，不藏起来**：千万级 id，几十分钟，手机会热
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            Button {
+                Haptics.select()
+                Task { await scan(allowInode: true) }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "externaldrive.badge.magnifyingglass")
+                            .font(.system(.footnote, weight: .semibold))
+                            .foregroundStyle(Palette.inkSoft)
+                        Text(scanning ? "正在全盘扫，别退出…"
+                                      : "全盘扫一遍（两条注册路线都空时才用）")
+                            .font(.system(.callout))
+                            .foregroundStyle(Palette.inkSoft)
+                        Spacer()
+                    }
+                    Text("给 inode 号问路径，不走容器注册表。慢：千万级 id，"
+                         + "几十分钟，手机会热。另外两条都没结果时再按。")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RowPressStyle())
+            .disabled(scanning)
+
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
 
             HStack(alignment: .top, spacing: 8) {
@@ -435,14 +471,23 @@ struct SandboxPage: View {
     // MARK: 动作
 
     @MainActor
-    private func scan() async {
+    private func scan(allowInode: Bool = false) async {
         guard !scanning else { return }
         scanning = true
         scanError = nil
+        if allowInode { inodeProgress = 0 }
         // **别在主线程枚举** —— 它虽然几十毫秒，但容器多的机器上会更多，
-        // 而且它内部有文件系统调用
+        // 而且它内部有文件系统调用。
+        //
+        // **只传纯值进 detached，不捕获 self。**
+        //
+        // `SandboxPage` 是个 struct，`[self]` 会把整棵视图值搬进后台线程，
+        // 而且 `@State` 在那儿根本写不了。进度就不做了 ——
+        // 那一路几十分钟，界面上给一句「正在全盘扫，别退出」就够，
+        // 少一个跨线程的进度通道少一处出错的地方
+        let allow = allowInode
         let result = await Task.detached(priority: .userInitiated) {
-            NearWorseQuery.listContainersReport()
+            NearWorseQuery.listContainersReport(allowInode: allow)
         }.value
         trail = result.trail
         switch result.list {
@@ -461,6 +506,7 @@ struct SandboxPage: View {
             scanError = why
         }
         scanning = false
+        inodeProgress = nil
         // **扫描结果落盘**：AI 通过 MCP 那三个工具要读它。
         // 不落盘的话模型每次调用都要重扫一遍，而重扫是几百毫秒起
         NearWorseQuery.persistSnapshot(containers)

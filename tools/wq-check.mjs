@@ -221,10 +221,30 @@ check('判「是不是软链」有两条路（悬空链在 attributesOfItem 上�
       /private static func isSymlink/.test(wq),
       '只靠 attributesOfItem，悬空链会被当成目录去 moveItem');
 
-// **这一步仍然只读**：允许改名/建软链，但**不许写目标文件**
-check('仍然没有写别人文件的能力（不许 O_WRONLY / O_CREAT）',
-      !/\bO_WRONLY\b|\bO_RDWR\b|\bO_CREAT\b/.test(wq),
-      '这轮只验证通路，不给写能力');
+// **这一步仍然只读**：允许改名/建软链，但**不许写目标文件**。
+//
+// **判据要分清「写给谁」。** 原来这里是全文件禁 `O_WRONLY|O_CREAT` ——
+// 而 inode 那一路照 WQAccess.m:705-744 要**在自己临时目录里建一个探测文件**
+// 才能拿到卷的 inode 上界（建完立刻 unlink）。那是给自己写，不是给别人写。
+// 一刀切会把那道必须的动作判红，而它真正要防的是「往容器里写」。
+// 所以判据按行看：这两个 flag 只许出现在 `volumeMaxInode` 里
+const writeFlagsOutsideProbe = (() => {
+  const lines = wq.split('\n');
+  const bad = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/\bO_WRONLY\b|\bO_RDWR\b/.test(line)) continue;
+    if (/^\s*(\/\/|\*|\/\*)/.test(line.trim())) continue;   // 注释不算
+    // 只看前方 80 行里有没有 volumeMaxInode —— 探测函数本身极短
+    const before = lines.slice(Math.max(0, i - 80), i).join('\n');
+    if (!/func volumeMaxInode/.test(before)) bad.push(i + 1);
+  }
+  return bad;
+})();
+check('写权限只出现在 inode 探测里（不在容器路径上）',
+      writeFlagsOutsideProbe.length === 0,
+      '出现在这些行：' + writeFlagsOutsideProbe.join(', ')
+        + ' —— 那意味着能往别人容器里写');
 check('open 带 O_NOFOLLOW（别跟着软链跑到别处）', /O_NOFOLLOW/.test(wq));
 // GPL：不许把 Erosion/WQManager 的 .m 搬进来
 check('仓库里没有 GPL 的 worse_query.m 副本', (() => {

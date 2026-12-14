@@ -631,7 +631,14 @@ enum NearWorseQuery {
     }
 
     /// 带过程记录的版本（`SandboxPage` 用它显示「断了在哪一步」）
-    static func listContainersReport() -> (list: Fallible<[Container]>, trail: [String]) {
+    ///
+    /// - Parameter allowInode: 前两条注册式路线都空时，要不要跑 inode 全盘扫。
+    ///   **默认关**：那一路是千万级 id、几十分钟，不能悄悄替主人决定烧这个时间
+    /// - Parameter inodeProgress: 全盘扫的进度回调 `(已完成, 总数)`。
+    ///   **它在后台线程被调**，传进来的闭包自己负责跳主线程
+    static func listContainersReport(allowInode: Bool = false,
+                                     inodeProgress: ((Int64, Int64) -> Void)? = nil)
+        -> (list: Fallible<[Container]>, trail: [String]) {
         var trail: [String] = []
         let v = ProcessInfo.processInfo.operatingSystemVersion
         trail.append("iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
@@ -668,10 +675,27 @@ enum NearWorseQuery {
         }
         trail.append("LaunchServices 也没给到（App 容器 \(lsApps) 个）")
 
-        // ③ csstore / ④ inode 全盘扫都还没做 —— 如实说，不假装扫过。
-        //    csstore 要按系统版本解析二进制偏移（WQ 那边见 `WQLaunchServices.m:164-180`，
-        //    26 / 26.5 / 27.0 / 27.2 各一套）；inode 全盘扫是分钟到小时级。
-        //    这两路代价跟收益差得太远，排在后面
+        // ③ **inode 全盘扫。** 前两条都空时这是最后一条路。
+        //
+        // 主人 27.2.1 实测：MCM 回 `class none`，LaunchServices 回空数组 ——
+        // 两条注册式路线都被系统掐了。而 `fsgetpath` 是**文件系统层**的，
+        // 不经过容器注册表，所以它还有可能看见别人的容器。
+        //
+        // 照 `WQAccess.m:705-744`（探上界）+ `753-825`（扫区间）。
+        // **代价是真的**：一台用久了的机器是千万级 id，几十分钟。
+        // 所以这一路默认不自动跑，由调用方显式要（`allowInode`）
+        if allowInode {
+            let d = inodeList(progress: inodeProgress)
+            trail.append(d.note)
+            if !d.list.isEmpty {
+                trail.append("采用 inode 全盘扫（\(d.list.count) 个）")
+                return (.ok(d.list), trail)
+            }
+        } else {
+            trail.append("inode 全盘扫可用，但慢（千万级 id，几十分钟）—— "
+                + "要它跑一次就说一声")
+        }
+
         let best = [m.list, l.list].max { $0.count < $1.count } ?? []
         if !best.isEmpty {
             trail.append("返回手上最多的那份（\(best.count) 个），不完整")
@@ -679,6 +703,123 @@ enum NearWorseQuery {
         }
         let why = "containermanager → \(m.note)；LaunchServices → \(l.note)"
         return (.no(why), trail)
+    }
+
+    // MARK: - inode 全盘扫（第三条路）
+    //
+    // **两条注册式路线都空时的最后一条。**
+    //
+    // MCM 和 LaunchServices 都是「问系统要容器清单」，系统可以直接不给。
+    // 而 `fsgetpath(fsid, inode)` 是**反着来**的：给一个 inode 号，
+    // 问它对应的路径是什么。它走文件系统层，不经过容器注册表 ——
+    // 所以只要内核还肯解析 inode，就能自己把
+    // `/private/var/mobile/Containers/Data/Application/*` 全找出来。
+    //
+    // 代价照 `WQAccess.m:746-750` 的说法：用久了的机器是千万级 id，
+    // 那次全扫跑几分钟到几十分钟。**只在主人明说要的时候跑**
+
+    private typealias FSGetPath = @convention(c) (UnsafeMutablePointer<CChar>, Int,
+                                                  UnsafeMutablePointer<fsid_t>, UInt64) -> Int
+
+    private static let fsgetpathFn: FSGetPath? = {
+        guard let h = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(h) }
+        guard let p = dlsym(h, "fsgetpath") else { return nil }
+        return unsafeBitCast(p, to: FSGetPath.self)
+    }()
+
+    /// 卷的 inode 上界。照 `WQAccess.m:705-744`：**在自己的临时目录里建一个文件，
+    /// 拿它的 inode 当上界** —— inode 是递增分配的，自己新建的这个必然接近当前最大值，
+    /// 再加 10 万当余量。
+    ///
+    /// 这跟「本轮不碰文件」的约束冲突，所以它**只在 inode 这一路里**做，
+    /// 而且建完立刻 unlink（只为了让 inode 号落地）
+    private static func volumeMaxInode(_ fsid: inout fsid_t) -> Int64 {
+        let dirs = [NSTemporaryDirectory(),
+                    (NSHomeDirectory() as NSString).appendingPathComponent("Documents"),
+                    (NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true).first ?? "")]
+        for dir in dirs where !dir.isEmpty {
+            let probe = (dir as NSString).appendingPathComponent("wq-inode-\(arc4random())")
+            let fd = open(probe, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard fd >= 0 else { continue }
+            var st = stat()
+            var sfs = statfs()
+            let ok = fstat(fd, &st) == 0 && fstatfs(fd, &sfs) == 0
+            close(fd)
+            unlink(probe)
+            guard ok else { continue }
+            // 必须跟目标同一个卷，否则 inode 号对不上
+            guard memcmp(&sfs.f_fsid, &fsid, MemoryLayout<fsid_t>.size) == 0 else { continue }
+            let ino = Int64(st.st_ino)
+            let margin: Int64 = 100_000
+            if ino > Int64.max - margin { return 0 }
+            return ino + margin
+        }
+        return 0
+    }
+
+    /// 扫一遍 inode 区间，收三个根的直接子目录。
+    ///
+    /// **只收直接子目录**：`/private/var/mobile/Containers/Data/Application/<uuid>`。
+    /// 再深一层是 App 自己的文件，不是容器
+    ///
+    /// - Parameter progress: 给了就每 20 万 id 报一次（界面能显示进度）
+    static func inodeList(progress: ((Int64, Int64) -> Void)? = nil) -> (list: [Container], note: String) {
+        guard let fsgetpath = fsgetpathFn else {
+            return ([], "inode: 取不到 fsgetpath 符号")
+        }
+        // 卷 fsid 从根目录 statfs 拿（statfs 不是 open，不碰任何文件内容）
+        var sfs = statfs()
+        guard Darwin.statfs(rootApplication, &sfs) == 0 else {
+            return ([], "inode: statfs(\(rootApplication)) 失败，errno=\(errno)")
+        }
+        var fsid = sfs.f_fsid
+        let maxInode = volumeMaxInode(&fsid)
+        guard maxInode > 0 else {
+            return ([], "inode: 探不到卷的 inode 上界（建临时文件失败，或者不在同一个卷）")
+        }
+
+        let prefixes = roots.map { Array($0.utf8) }
+        var out: [Container] = []
+        var seen = Set<String>()
+        var buf = [CChar](repeating: 0, count: 1200)
+        var step: Int64 = 0
+
+        var ino: Int64 = 1
+        while ino <= maxInode {
+            // 每 20 万 id 报一次进度；`progress` 自己负责切主线程
+            if let progress, step % 200_000 == 0 {
+                progress(ino, maxInode)
+            }
+            step += 1
+            let n = buf.withUnsafeMutableBufferPointer { b in
+                fsgetpath(b.baseAddress!, b.count, &fsid, UInt64(ino))
+            }
+            ino += 1
+            guard n > 0 else { continue }
+            let path = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            // `fsgetpath` 回的是 `/private/var/...`，跟 roots 同形；
+            // 但别的版本可能回 `/var/...`，所以两条都比一遍
+            for (i, pre) in prefixes.enumerated() {
+                let hit = path.utf8.starts(with: pre)
+                if !hit { continue }
+                let rest = path.utf8.dropFirst(pre.count)
+                // 只收直接子目录：抬头的 `/` 之后不能再有 `/`
+                guard rest.first == UInt8(ascii: "/"),
+                      !rest.dropFirst().contains(UInt8(ascii: "/")) else { break }
+                let p = norm(path)
+                if seen.insert(p).inserted {
+                    out.append(Container(path: p, cls: 0))
+                }
+                _ = i
+                break
+            }
+        }
+        out.sort { $0.path < $1.path }
+        return (out, "inode: 扫 1...\(maxInode) 得到 \(out.count) 个容器"
+            + "（App \(out.filter { $0.parent == rootApplication }.count)"
+            + " / 扩展 \(out.filter { $0.parent == rootPluginKit }.count)"
+            + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）")
     }
 
     // MARK: - LaunchServices 路线
