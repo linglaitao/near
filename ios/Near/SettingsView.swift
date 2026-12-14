@@ -227,6 +227,14 @@ struct SettingsView: View {
                     BrowserPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "voice" {
+                // **音色页。** 以前一行「App 未实现」，但系统的
+                // `AVSpeechSynthesisVoice.speechVoices()` 一直都在 ——
+                // 中文那几条拿出来就能选、能试听
+                ScrollView(.vertical, showsIndicators: false) {
+                    VoicePage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else if current == "sandbox" {
                 // **读写别的 App 容器。** 这页必须自己管状态：
                 // 开关是本地 UserDefaults（是个「允许」而不是引擎值），
@@ -611,6 +619,11 @@ struct SettingsView: View {
         switch r.label {
         case "版本": return "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
         case "Key 环境变量": return engineSettings.string("llm-deepseek", "apiKeyEnv")
+        // **音色那行读系统的真值。** 没选过就说「系统默认」，
+        // 不假装挑过一条（`NearSpeaker.currentVoiceName` 里判的）
+        case "当前音色": return NearSpeaker.currentVoiceName
+        // TTS 页那一行「音色」显示现在用哪个
+        case "音色": return NearSpeaker.currentVoiceName
         // **沙盒扫描的进度要在「别的地方」也看得见。**
         //
         // 主人原话：「你加个在别的地方也能看见进度」——

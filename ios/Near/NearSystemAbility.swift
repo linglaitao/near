@@ -352,13 +352,55 @@ final class NearSpeaker {
         }
     }
 
+    /// **音色（`设置 → 通用 → 朗读 → 音色`）。**
+    ///
+    /// 系统的 `AVSpeechSynthesisVoice.speechVoices()` 里中文那几条 ——
+    /// 每条有自己的 identifier。用户选了就存 identifier，念的时候按它取。
+    ///
+    /// 存 identifier 而不是「第几条」：系统加的语音会变，
+    /// 按下标存的话换个系统版本就串到别的音色上去了
+    static let voiceKey = "near.tts.voice"
+
+    /// 系统里所有中文音色（按名字排，稳定的顺序）
+    static var chineseVoices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("zh") }
+            .sorted { $0.name < $1.name }
+    }
+
+    /// 现在用的那个。没选过就是 zh-CN 的默认
+    static var currentVoice: AVSpeechSynthesisVoice? {
+        let d = UserDefaults.standard
+        if let id = d.string(forKey: voiceKey), !id.isEmpty,
+           let v = AVSpeechSynthesisVoice(identifier: id) {
+            return v
+        }
+        return AVSpeechSynthesisVoice(language: "zh-CN")
+    }
+
+    /// 选中的那条的显示名（设置页那行显示它）
+    static var currentVoiceName: String {
+        let d = UserDefaults.standard
+        // **没选过时说「系统默认」，不假装选了一条。**
+        // 名字可能是 "Ting-Ting" 这种，摆出来像已经挑过了
+        if let id = d.string(forKey: voiceKey), !id.isEmpty,
+           let v = AVSpeechSynthesisVoice(identifier: id) {
+            return v.name + "（" + v.language + "）"
+        }
+        return "系统默认（zh-CN）"
+    }
+
+    static func setVoice(_ id: String) {
+        UserDefaults.standard.set(id, forKey: voiceKey)
+    }
+
     /// 真的开说。**返回说不说得出来**（关了就是 false，别让调用方以为说了）
     @discardableResult
     func say(_ text: String) -> Bool {
         guard Self.isEnabled else { return false }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.voice = Self.currentVoice
         u.rate = Self.rate
         synth.speak(u)
         return true

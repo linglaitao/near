@@ -525,7 +525,9 @@ enum SettingsData {
                        desc: "关掉后 speak 工具不说话（回一句「朗读关了」）", value: "开"),
             SettingRow(label: "语速", kind: .segment(key: "tts.rate",
                                                     options: ["慢", "标准", "快"], pick: 1),
-                       desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准")
+                       desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准"),
+            // 音色是真能选的：列表装不进静态行，走子页
+            SettingRow(label: "音色", kind: .sub(go: "voice"), value: "")
         ]),
         SettingGroup(rows: [
             SettingRow(label: "口型联动", kind: .readonly(value: "还没做"),
@@ -533,22 +535,40 @@ enum SettingsData {
         ])
     ])
 
+    /// **音色页现在自己一个文件（`VoicePage`）。** 这个常量只在
+    /// `SettingsView.content` 分支走不到时兜底 —— 列表装不进静态行
     static let voicePage = SettingPage(title: "音色", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "音色", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "当前音色", kind: .readonly(value: ""),
+                       desc: "系统里的中文音色全列出来，能试听、能选中", value: "")
         ])
     ])
 
+    /// **语音输入：App 里真没有。**
+    ///
+    /// 核实过：全仓 grep `SFSpeechRecognizer` / `AVAudioRecorder` 零命中 ——
+    /// 输入条现在是纯打字，没有麦克风按钮。所以这几行不该摆开关
+    /// （摆了也不会有反应），要说清「没有」以及「做起来要什么」：
+    ///
+    ///   ① `NSSpeechRecognitionUsageDescription` + `NSMicrophoneUsageDescription`
+    ///      —— Info.plist 里现在**没有**这两条，不声明就一调就崩
+    ///   ② 授权是异步的（`SFSpeechRecognizer.requestAuthorization`）
+    ///   ③ 实时识别要 `AVAudioEngine` 那条 tap 一路喂进去
     static let sttPage = SettingPage(title: "语音输入", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "语音输入", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "松手发送", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "语音输入", kind: .readonly(value: "还没做"),
+                       desc: "输入条现在只有打字，没有麦克风。要做的话得先加两个权限说明"
+                           + "（语音识别 / 麦克风），Info.plist 里现在一条都没有",
+                       value: "还没做"),
+            SettingRow(label: "松手发送", kind: .readonly(value: "跟着上面"),
+                       desc: "没有录音就没有「松手发送」这一步", value: "跟着上面")
         ])
     ])
 
     static let langPage = SettingPage(title: "语言", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "语音语言", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
+            SettingRow(label: "语音语言", kind: .readonly(value: "跟语音输入一起"),
+                       desc: "语音输入还没做，这条等它", value: "跟语音输入一起"),
             // 引擎那边确实有个 locale 域，但它管的是引擎自己输出什么语言，不是 App 界面
             SettingRow(label: "引擎语言", kind: .sub(go: "engineconfig"), value: "locale.preference")
         ])

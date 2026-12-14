@@ -2456,7 +2456,8 @@ final class AppStore: ObservableObject {
             // 所以把「谁能被非隔离代码读到」这件事统一成一条规矩：
             // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
-                if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn" {
+                if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn"
+                    || key == "tts.enabled" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
                     return d.bool(forKey: "near." + key)
@@ -2467,7 +2468,7 @@ final class AppStore: ObservableObject {
                 if key.hasPrefix("notify.") {
                     NearNotifyPrefs.set(key, v)
                 }
-                if key == "animOn" || key == "glassOn" {
+                if key == "animOn" || key == "glassOn" || key == "tts.enabled" {
                     UserDefaults.standard.set(v, forKey: "near." + key)
                 }
                 self?.toggles[key] = v
@@ -2477,8 +2478,22 @@ final class AppStore: ObservableObject {
 
     func binding(pick key: String, fallback: Int) -> Binding<Int> {
         Binding(
-            get: { [weak self] in self?.picks[key] ?? fallback },
-            set: { [weak self] v in self?.picks[key] = v }
+            // **`tts.rate` 也照 `near.<key>` 直写一份**：`NearSpeaker.rate`
+            // 不在 actor 里，读不了这里的 `picks` 字典
+            get: { [weak self] in
+                if key == "tts.rate" {
+                    let d = UserDefaults.standard
+                    if d.object(forKey: "near." + key) == nil { return fallback }
+                    return d.integer(forKey: "near." + key)
+                }
+                return self?.picks[key] ?? fallback
+            },
+            set: { [weak self] v in
+                if key == "tts.rate" {
+                    UserDefaults.standard.set(v, forKey: "near." + key)
+                }
+                self?.picks[key] = v
+            }
         )
     }
 

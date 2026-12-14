@@ -47,8 +47,10 @@ const cases = [
     store, data, root, want: { glassInBody: false } },
   { name: "③ 玻璃开关没接到 UserDefaults（非隔离代码读不到）",
     theme,
-    // 删掉写盘那一整行（光删判断不够 —— 写行还在就仍然同步得上）
-    store: store.replace('                    UserDefaults.standard.set(v, forKey: "near." + key)\n', ""),
+    // 删掉**所有** `near.<key>` 的直写（不靠精确字符串 ——
+    // 加了 tts 之后那一段的形状变了，写死的匹配会悄悄失效然后永远绿）
+    store: store.split("\n").filter((l) =>
+      !l.includes('UserDefaults.standard.set(v, forKey: "near." + key)')).join("\n"),
     data, root, want: { storeSyncs: false } },
   { name: "④ 动效开关没接进 Motion.spring",
     theme: theme.replace("if reduceMotion || !animEnabled {", "if reduceMotion {"),
