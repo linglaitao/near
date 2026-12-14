@@ -180,8 +180,13 @@ enum NearSystemAbilities {
         params: [NearParam("text", summary: "要念的话", required: true)]
     ) { a, done in
         guard let t = a.str("text") else { done("缺少参数 text", true); return }
-        NearSpeaker.shared.say(t)
-        done("开始念了，\(t.count) 字", false)
+        // **关了就说没念。** 原来是无条件 `done("开始念了")` ——
+        // 而朗读开关关着的时候一声不出，模型却以为念了
+        if NearSpeaker.shared.say(t) {
+            done("开始念了，\(t.count) 字", false)
+        } else {
+            done("朗读开关关着，没念（设置 → 通用 → 朗读）", true)
+        }
     }
 
     // MARK: 定位

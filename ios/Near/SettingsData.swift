@@ -483,10 +483,23 @@ enum SettingsData {
         ])
     ])
 
+    /// **朗读这页也是真的。** `NearSpeaker` 早就有了（`AVSpeechSynthesizer`），
+    /// 缺的是「让主人调语速 / 关掉」—— 以前写「App 未实现」等于是把已经能用的
+    /// 功能藏起来了。
+    ///
+    /// 开关和语速走 UserDefaults（App 偏好，不是引擎值），
+    /// `NearSpeaker.say` 每次都现读 —— 改完下一句就生效
     static let ttsPage = SettingPage(title: "朗读", groups: [
+        SettingGroup(title: "朗读", rows: [
+            SettingRow(label: "朗读开关", kind: .toggle(key: "tts.enabled", on: true),
+                       desc: "关掉后 speak 工具不说话（回一句「朗读关了」）", value: "开"),
+            SettingRow(label: "语速", kind: .segment(key: "tts.rate",
+                                                    options: ["慢", "标准", "快"], pick: 1),
+                       desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准")
+        ]),
         SettingGroup(rows: [
-            SettingRow(label: "朗读", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "口型联动", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "口型联动", kind: .readonly(value: "还没做"),
+                       desc: "现在朗读只是出声，不驱动 Live2D 的嘴部参数", value: "还没做")
         ])
     ])
 

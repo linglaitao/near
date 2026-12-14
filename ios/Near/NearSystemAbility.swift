@@ -331,12 +331,37 @@ final class NearSpeaker {
     private let synth = AVSpeechSynthesizer()
     private init() {}
 
-    func say(_ text: String) {
+    /// 朗读开关 / 语速（`设置 → 通用 → 朗读`）。走 UserDefaults：
+    /// `NearSpeaker` 不是 `@MainActor`，读不了 `AppStore` 的 `@Published`
+    static let enabledKey = "near.tts.enabled"
+    static let rateKey = "near.tts.rate"
+
+    static var isEnabled: Bool {
+        let d = UserDefaults.standard
+        if d.object(forKey: enabledKey) == nil { return true }   // 默认开
+        return d.bool(forKey: enabledKey)
+    }
+
+    /// 慢 / 标准 / 快 → AVSpeechUtterance 的 rate
+    /// （默认档 0.5，慢 0.35，快 0.62 —— 再快就听不清了）
+    static var rate: Float {
+        switch UserDefaults.standard.integer(forKey: rateKey) {
+        case 0: return 0.35
+        case 2: return 0.62
+        default: return AVSpeechUtteranceDefaultSpeechRate
+        }
+    }
+
+    /// 真的开说。**返回说不说得出来**（关了就是 false，别让调用方以为说了）
+    @discardableResult
+    func say(_ text: String) -> Bool {
+        guard Self.isEnabled else { return false }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let u = AVSpeechUtterance(string: text)
         u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        u.rate = AVSpeechUtteranceDefaultSpeechRate
+        u.rate = Self.rate
         synth.speak(u)
+        return true
     }
 
     var isSpeaking: Bool { synth.isSpeaking }
