@@ -1,0 +1,384 @@
+import SwiftUI
+import Combine
+
+// MARK: - 手机控制（iCTRL）配对页
+//
+// 路线图第③段的硬骨头：**没有它，四个 `phone_*` 都是摆设**。
+// 协议层（`NearICTRL.swift`，X25519 + HMAC 信封）早就写好了，
+// 缺的一直是「怎么把钥匙换回来」这一步 —— 主人没有入口。
+//
+// 为什么不是扫码：iCTRL 的 `:8200` 服务开在设备自己的回环上，
+// 扛 `XCUITest` runner，跑在同一台手机里就是 `127.0.0.1:8200`，
+// 没有二维码这一层。配对是**单向换密钥**：
+//
+//   我们生成 X25519 公私钥 → POST /pair {client_name, pub}
+//   → 设备那边弹「允许」→ 回 {pub, token_ct}
+//   → 两边各算一遍共享密钥，用 HMAC 推出的 pad 把 token_ct 解开，得到 32 字节 key
+//
+// **整个过程没有明文 key 上过网络**，`token_ct` 是异或过的。
+// 界面上的状态必须照实说：配对可能卡住等用户点「允许」90 秒。
+
+@MainActor
+final class NearICTRLPairing: ObservableObject {
+
+    static let shared = NearICTRLPairing()
+
+    enum Phase: Equatable {
+        /// 服务连不上（`/whoami` 不通）
+        case unreachable(String)
+        /// 服务通着，但没配对
+        case ready(device: String?, id: String?)
+        /// 配对请求已发出，正等设备上点「允许」（可能卡 90 秒）
+        case pairing
+        /// 配好了
+        case paired(device: String?, id: String?)
+        /// 配对失败
+        case failed(String)
+
+        var isPaired: Bool {
+            if case .paired = self { return true }
+            return false
+        }
+    }
+
+    @Published private(set) var phase: Phase = .unreachable("还没测")
+    @Published private(set) var host = ICTRLClient.defaultHost
+    /// 配对过程中显示「已经等了几秒」—— 卡 90 秒不给反馈，人会以为死了
+    @Published private(set) var waitedSeconds = 0
+
+    private var ticking: Task<Void, Never>?
+    private init() {}
+
+    // MARK: 探活
+
+    /// 探一次 `/whoami`。
+    ///
+    /// **配对状态和连通性是两件事**：服务通了但没钥匙 → `ready`；
+    /// 服务都不通 → `unreachable`（这种情况下点「配对」也只会超时，
+    /// 界面上该先把「去把服务开起来」说清）
+    func probe() async {
+        if let creds = ICTRLClient.load(host) {
+            // 有钥匙：先按「已配对」显示，再用 whoami 补设备名
+            phase = .paired(device: creds.deviceName, id: creds.deviceId)
+        }
+        guard let info = await ICTRLClient.whoami(host) else {
+            if ICTRLClient.hasKey(host) {
+                // 有钥匙但服务连不上 —— 不是「没配对」，是服务没起
+                phase = .unreachable("连不上 \(host)（钥匙还在，服务没起？）")
+            } else {
+                phase = .unreachable("连不上 \(host) 的 /whoami")
+            }
+            return
+        }
+        let name = info["name"] as? String
+        let id = info["device_id"] as? String
+        if ICTRLClient.hasKey(host) {
+            phase = .paired(device: name, id: id)
+        } else {
+            phase = .ready(device: name, id: id)
+        }
+    }
+
+    // MARK: 配对
+
+    /// 真的去换钥匙。**会卡住等设备上点「允许」**，所以界面上要有秒数。
+    func pair() async {
+        guard !phase.isPaired else { return }
+        phase = .pairing
+        waitedSeconds = 0
+        // 秒表：纯粹为了让人知道「它还在等，不是死了」
+        ticking?.cancel()
+        ticking = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, case .pairing = self.phase else { return }
+                self.waitedSeconds += 1
+            }
+        }
+        defer {
+            ticking?.cancel()
+            ticking = nil
+        }
+
+        do {
+            let creds = try await ICTRLClient.pair(
+                host: host,
+                clientName: "near",
+                timeout: 90
+            )
+            phase = .paired(device: creds.deviceName, id: creds.deviceId)
+        } catch {
+            phase = .failed(Self.describe(error))
+        }
+    }
+
+    /// 忘掉这把钥匙（换设备 / 重配对时用）
+    func forget() {
+        ICTRLClient.forget(host)
+        phase = .ready(device: nil, id: nil)
+        Task { @MainActor in await probe() }
+    }
+
+    /// 改地址（万一设备把服务开在别的端口）
+    func setHost(_ v: String) {
+        let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != host else { return }
+        host = trimmed
+        phase = .unreachable("还没测")
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if let e = error as? ICTRLClient.ICTRLError {
+            return e.errorDescription ?? "配对失败"
+        }
+        if let urlError = error as? URLError {
+            if urlError.code == .timedOut {
+                return "等太久了（设备上没点「允许」？）"
+            }
+            return "连不上：\(urlError.localizedDescription)"
+        }
+        return error.localizedDescription
+    }
+}
+
+// MARK: - 页面
+
+struct PhoneControlPage: View {
+
+    var toast: (String) -> Void
+
+    @ObservedObject private var pairing = NearICTRLPairing.shared
+    @State private var hostText: String = ICTRLClient.defaultHost
+    @State private var busy = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Color.clear.frame(height: 8)
+
+            statusCard
+            hostCard
+            whatItDoes
+
+            Text("配对是单向换密钥：我们给公钥、设备回一段用共享密钥异或过的 token。"
+                 + "整个过程没有明文 key 上过网络，钥匙存在钥匙串里。")
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22)
+                .padding(.top, 2)
+        }
+        .task {
+            await run { await pairing.probe() }
+        }
+    }
+
+    private func run(_ body: @escaping () async -> Void) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        await body()
+    }
+
+    // MARK: 状态
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                Text(statusTitle)
+                    .font(.system(.subheadline, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Spacer(minLength: 0)
+                if case .pairing = pairing.phase {
+                    ProgressView().scaleEffect(0.5).frame(width: 14, height: 14)
+                }
+            }
+
+            Text(statusDetail)
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dim)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // **配对要等设备上点「允许」。** 不给秒数就是干等 90 秒 ——
+            // 那看着跟卡死一模一样
+            if case .pairing = pairing.phase, pairing.waitedSeconds > 0 {
+                Text("已经等了 \(pairing.waitedSeconds) 秒 · 去手机上点那个「允许」")
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.warn)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { @MainActor in await run { await pairing.probe() } }
+                } label: {
+                    Text("再测一次")
+                        .font(.system(.caption, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Palette.cardSoft))
+                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+
+                if !pairing.phase.isPaired {
+                    Button {
+                        Task { @MainActor in await run { await pairing.pair() } }
+                    } label: {
+                        Text("配对")
+                            .font(.system(.caption, weight: .semibold))
+                            .foregroundStyle(Palette.card)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Palette.ink))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                } else {
+                    Button {
+                        pairing.forget()
+                        toast("钥匙删了，要用得重新配对")
+                    } label: {
+                        Text("删除钥匙")
+                            .font(.system(.caption, weight: .medium))
+                            .foregroundStyle(Palette.failDeep)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Palette.cardSoft))
+                            .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentCard(radius: 20)
+        .padding(.horizontal, 16)
+    }
+
+    private var dotColor: Color {
+        switch pairing.phase {
+        case .paired: return Palette.okText
+        case .ready: return Palette.warn
+        case .pairing: return Palette.warn
+        case .unreachable, .failed: return Palette.failDeep
+        }
+    }
+
+    private var statusTitle: String {
+        switch pairing.phase {
+        case .paired: return "已配对"
+        case .ready: return "服务通着，还没配对"
+        case .pairing: return "正在配对"
+        case .unreachable: return "连不上控制服务"
+        case .failed: return "配对失败"
+        }
+    }
+
+    private var statusDetail: String {
+        switch pairing.phase {
+        case .paired(let device, let id):
+            var s = "设备：" + (device ?? "（设备没报名字）")
+            if let id, !id.isEmpty { s += "\nID：" + id }
+            return s + "\n四个 phone_* 工具现在能用了"
+        case .ready(let device, _):
+            var s = "设备：" + (device ?? "（没报名字）")
+            return s + "\n点下面的「配对」，手机那侧会弹一次「允许」，点了才通"
+        case .pairing:
+            return "请求已经发出去了，等设备那边确认。**这一步可能要等到 90 秒**"
+        case .unreachable(let why):
+            return why + "\n先确认手机上的控制服务已经起来（默认 \(ICTRLClient.defaultHost)）"
+        case .failed(let why):
+            return why
+        }
+    }
+
+    // MARK: 地址
+
+    private var hostCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("服务地址")
+                .font(.system(.caption))
+                .tracking(0.6)
+                .foregroundStyle(Palette.dim)
+                .padding(.horizontal, 6)
+
+            HStack(spacing: 10) {
+                TextField("host:port", text: $hostText)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(Palette.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { applyHost() }
+
+                Button {
+                    applyHost()
+                } label: {
+                    Text("用这个")
+                        .font(.system(.caption, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .contentCard(radius: 18)
+
+            Text("服务跟 App 跑在同一台手机上，所以默认是回环 127.0.0.1:8200。"
+                 + "改完点「用这个」会重新探一次。")
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .padding(.horizontal, 6)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func applyHost() {
+        pairing.setHost(hostText)
+        Task { @MainActor in await run { await pairing.probe() } }
+    }
+
+    // MARK: 说明
+
+    private var whatItDoes: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.tap")
+                    .font(.system(.subheadline))
+                    .foregroundStyle(Palette.inkSoft)
+                Text("配对之后她能做到")
+                    .font(.system(.subheadline, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Spacer(minLength: 0)
+            }
+            bullet("phone_info", "读机身信息（型号、系统版本、电量）")
+            bullet("phone_tap", "在屏幕某个坐标点一下")
+            bullet("phone_launch", "按 bundle id 启动一个 App")
+            bullet("phone_screenshot", "截当前屏幕，存成文件给她自己看")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentCard(radius: 20)
+        .padding(.horizontal, 16)
+    }
+
+    private func bullet(_ name: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(name)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(Palette.dimSoft)
+                .frame(width: 118, alignment: .leading)
+            Text(text)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}

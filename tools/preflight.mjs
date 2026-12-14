@@ -44,6 +44,7 @@ const CHECKS = [
   ['反向验证 · 主线程块边界', 'tools/verify-mainactor-block.mjs', null],
   ['反向验证 · 流式缺片自愈', 'tools/verify-gap-repair.mjs', null],
   ['反向验证 · 余额', 'tools/verify-balance.mjs', null],
+  ['反向验证 · iCTRL 配对页', 'tools/verify-phone-pairing.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];

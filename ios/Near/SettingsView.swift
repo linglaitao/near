@@ -210,6 +210,14 @@ struct SettingsView: View {
                     PluginPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "phone" {
+                // **操控手机（iCTRL 配对）。**
+                // 协议层早写好了，缺的一直是「怎么把钥匙换回来」这一步 ——
+                // 没有它四个 phone_* 全是摆设
+                ScrollView(.vertical, showsIndicators: false) {
+                    PhoneControlPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else if current == "sandbox" {
                 // **读写别的 App 容器。** 这页必须自己管状态：
                 // 开关是本地 UserDefaults（是个「允许」而不是引擎值），
@@ -233,6 +241,10 @@ struct SettingsView: View {
             // （`account/getBalance`），所以不能靠上面那次 refresh 带出来。
             // 读不到会写 `lastError`，界面照实说「读不到」，不摆 ¥0.00
             await balanceReader.refresh()
+            // **iCTRL 也探一次。** 首页「操控手机」那一行读的是配对状态，
+            // 不探就永远是「服务没起」—— 而实际可能早配好了。
+            // `probe` 只打一次 `/whoami`，不换钥匙，很轻
+            await NearICTRLPairing.shared.probe()
         }
     }
 
@@ -588,6 +600,17 @@ struct SettingsView: View {
         case "读写别的 App 容器":
             let s = NearSandboxScan.shared.summary
             return s.isEmpty ? nil : s
+        // **操控手机那一行也该说实话。** 以前写「App 未实现」，
+        // 现在配对功能真的有了 —— 显示「已配对 · 设备名」/「没配对」/「服务没起」
+        case "操控手机":
+            switch NearICTRLPairing.shared.phase {
+            case .paired(let device, _):
+                return device.map { "已配对 · " + $0 } ?? "已配对"
+            case .ready: return "没配对"
+            case .pairing: return "正在配对…"
+            case .failed: return "配对失败"
+            case .unreachable: return "服务没起"
+            }
         // **用量那几行。** 全部来自 `EnginePermission.shared.usage`
         // （`session/projections` 一次回的三个投影），本地一个字都不算
         case "输入": return NearTokenUsage.num(EnginePermission.shared.usage.uncachedInputTokens)

@@ -103,7 +103,10 @@ enum SettingsData {
                 SettingRow(label: "AI 能用什么", kind: .sub(go: "tools"), value: ""),
                 // **沙盒读写：要单独一页，先把风险写清楚再让开**
                 SettingRow(label: "读写别的 App 容器", kind: .sub(go: "sandbox"), value: ""),
-                SettingRow(label: "操控手机", kind: .sub(go: "phone"), value: "App 未实现"),
+                // **操控手机现在能用了**（配对页真的能换钥匙）——
+                // 这行的值由 `liveValue` 按 `NearICTRLPairing.phase` 覆盖，
+                // 这里只留空串，不再写「App 未实现」冒充
+                SettingRow(label: "操控手机", kind: .sub(go: "phone"), value: ""),
                 SettingRow(label: "内置浏览器", kind: .sub(go: "browser"), value: "App 未实现")
             ]),
             // 新加的入口：22 个配置域照引擎 schema 自动渲染，一个字段都不写死
@@ -320,12 +323,18 @@ enum SettingsData {
         ])
     ])
 
+    /// **操控手机这页现在自己一个文件（`PhoneControlPage`）。**
+    /// 这个常量只在 `SettingsView.content` 的分支走不到时兜底用。
+    ///
+    /// 以前这四行全是「App 未实现」—— 协议层（`NearICTRL.swift`）其实
+    /// 早就写好了，缺的一直是「怎么把钥匙换回来」那一步：没有配对界面，
+    /// 四个 `phone_*` 全是摆设。现在那页能真配对、真看状态
     static let phonePage = SettingPage(title: "操控手机", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "总开关", kind: .readonly(value: "App 未实现"), desc: "这一块还没接，先不当开关用", value: "App 未实现"),
-            SettingRow(label: "确认方式", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "应用名单", kind: .readonly(value: "App 未实现"), value: "App 未实现"),
-            SettingRow(label: "免打扰", kind: .readonly(value: "App 未实现"), value: "App 未实现")
+            SettingRow(label: "配对", kind: .readonly(value: "在这一页里"), value: "在这一页里"),
+            SettingRow(label: "服务地址", kind: .readonly(value: ICTRLClient.defaultHost),
+                       desc: "服务跟 App 跑在同一台手机上，所以是回环",
+                       value: ICTRLClient.defaultHost)
         ])
     ])
 
