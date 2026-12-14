@@ -1,0 +1,86 @@
+// 盯构建 + 失败时**一定**把编译错误抠出来。
+//
+// finish-build.ps1 那条在失败时拿不到 step logUrl（它读 buildActions 的
+// subactions，而实际 logUrl 在外层），所以它只能报「编过了/挂了」，
+// 报不出「哪一行错了」。这里补上：轮询 → 没完成就等 → 失败就把
+// error: 行全抠出来。
+//
+// 用法：node tools/watch-build.mjs <buildId>
+import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const id = process.argv[2];
+if (!id) { console.log('用法：node tools/watch-build.mjs <buildId>'); process.exit(2); }
+// token 在 workspace 根（near-repo 的上一级），不在 near-repo 里
+const token = readFileSync('../.codemagic.token', 'utf8').trim();
+
+function api(path) {
+  return execFileSync('curl.exe', ['-sS', '-x', 'http://127.0.0.1:7897', '-m', '90',
+    '-H', 'x-auth-token: ' + token,
+    'https://api.codemagic.io' + path], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+}
+
+const sleep = (ms) => new Promise((s) => setTimeout(s, ms));
+
+let last = '';
+let build = null;
+for (let i = 0; i < 60; i++) {
+  try {
+    build = JSON.parse(api('/builds/' + id)).build;
+  } catch (e) {
+    console.log('poll 失败：' + String(e).slice(0, 120));
+    await sleep(20000);
+    continue;
+  }
+  if (build.status !== last) { console.log('status -> ' + build.status); last = build.status; }
+  if (['finished', 'failed', 'canceled', 'timeout'].includes(build.status)) break;
+  await sleep(15000);
+}
+
+if (!build) { console.log('拿不到 build'); process.exit(2); }
+
+if (build.status === 'finished') {
+  const ipa = (build.artefacts || []).find((a) => a.name.endsWith('.ipa'));
+  if (!ipa) { console.log('构建完成但没有 ipa'); process.exit(1); }
+  console.log(`OK  ${ipa.name}  ${(ipa.size / 1048576).toFixed(2)} MB`);
+  const out = 'near-repo/' + ipa.name;
+  execFileSync('curl.exe', ['-sSL', '-x', 'http://127.0.0.1:7897', '--retry', '5',
+    '--retry-all-errors', '-m', '1200', '-H', 'x-auth-token: ' + token,
+    '-o', out, ipa.url], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  console.log('已落盘 ' + out);
+  process.exit(0);
+}
+
+// **失败：把每个非 success 步骤的 logUrl 都拉一遍，抠 error:**
+console.log('BUILD ' + build.status);
+let found = 0;
+for (const a of build.buildActions || []) {
+  if (a.status === 'success' || a.status === 'skipped') continue;
+  // logUrl 在外层；有些版本在 subactions 里
+  const urls = [a.logUrl, ...(a.subactions || []).map((s) => s.logUrl)].filter(Boolean);
+  for (const u of urls) {
+    try {
+      // **日志先落盘再读。** `execFileSync` 的 maxBuffer 装不下编译日志
+      // （几十 MB），会抛 `curl: (23) client returned ERROR on write`。
+      const tmp = '.build-step.log';
+      // **别传 `encoding`。** 带 `-o` 落盘时再要 utf8 输出，Node 会把 stdout
+      // 当流去接、curl 直接报 `(23) client returned ERROR on write`
+      execFileSync('curl.exe', ['-sS', '-x', 'http://127.0.0.1:7897',
+        '-m', '180', '-H', 'x-auth-token: ' + token, '-o', tmp, u],
+        { stdio: 'ignore' });
+      const log = readFileSync(tmp, 'utf8');
+      const errs = log.split('\n')
+        .filter((l) => /error:/.test(l) && !/^\s*\|/.test(l))
+        .map((l) => l.trim());
+      if (errs.length) {
+        found += errs.length;
+        console.log(`\n=== ${a.name} ===`);
+        for (const e of [...new Set(errs)]) console.log(e);
+      }
+    } catch (e) {
+      console.log(`（拉 ${a.name} 日志失败：${String(e).slice(0, 80)}）`);
+    }
+  }
+}
+console.log(found ? `\n共 ${found} 条 error` : '\n没抠到 error: 行（可能不是编译错）');
+process.exit(1);

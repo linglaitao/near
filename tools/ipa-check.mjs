@@ -78,10 +78,22 @@ for (const [s, label] of mustNot) {
   if (hit) ok = false;
 }
 
-// commit 得是今晚这次（55ab2ac）
-const isTonight = has('55ab2ac');
-console.log((isTonight ? 'PASS ' : 'FAIL ') + 'commit 是今晚这次 [55ab2ac]');
-if (!isTonight) ok = false;
+// commit 必须是**当前 HEAD**（短 hash）。
+// 上一版写死了 `55ab2ac` —— 后来提交就永远对不上，报了个假 FAIL。
+// 判据要跟着仓库走，不能钉死一个历史值
+import { execFileSync as execGit } from 'node:child_process';
+const GIT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/tools/git/cmd/git.exe';
+let head = '';
+try {
+  head = execGit(GIT, ['rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+} catch { /* 没 git 就跳过这条 */ }
+if (head) {
+  const isHead = has(head);
+  console.log((isHead ? 'PASS ' : 'FAIL ') + `commit 是当前 HEAD [${head}]`);
+  if (!isHead) ok = false;
+} else {
+  console.log('SKIP 拿不到 HEAD（没 git）');
+}
 
 console.log(ok ? '\n包内容对得上' : '\n包内容不对');
 process.exit(ok ? 0 : 1);
