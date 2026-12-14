@@ -67,10 +67,14 @@ for (const f of readdirSync(DIR).filter((x) => x.endsWith(".swift"))) {
 }
 if (!bad) console.log("PASS  ① 现状全仓无命中");
 
-// ② 故意注入 `inodeProgress = 0`（删了声明但忘删赋值）
-const page = readFileSync(join(DIR, "SandboxPage.swift"), "utf8");
-expect("② 注入 inodeProgress = 0（必须抓到）",
-       page.replace("scanning = true\n", "scanning = true\n        inodeProgress = 0\n"),
+// ② 故意把声明删掉、赋值留着（真实发生过的那个错）
+// **不能只注入一行赋值。** 原文里有 `@Published private(set) var inodeProgress`
+// 这条声明，`known` 里已经有这个名 —— 再注入 `inodeProgress = 0` 也不算坏，
+// 这条反向验证就成了摆设。真实事故是「删了声明、忘删赋值」，
+// 所以这里就删声明，让原来的赋值变成野的
+const scan = readFileSync(join(DIR, "NearSandboxScan.swift"), "utf8");
+expect("② 删掉 inodeProgress 声明、赋值留着（必须抓到）",
+       scan.replace(/^\s*@Published private\(set\) var inodeProgress: Double\?\n/m, ""),
        true);
 
 // ③ 多行字符串里的 JS 赋值（不该算）

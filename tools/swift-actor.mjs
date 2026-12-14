@@ -51,6 +51,25 @@ const isolatedTypes = new Set(isolated.keys());
 
 const problems = [];
 
+/** 一个文件里被 `Task { @MainActor in }` 这类闭包包住的行区间。 */
+function closureRangesOf(lines) {
+  const ranges = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/@MainActor/.test(lines[i])) continue;
+    if (/^\s*@MainActor\s*$/.test(lines[i])) continue;      // 属性标注，另算
+    if (/Task\s*\{|withAnimation|Button|do\s*\{/.test(lines[i]) || /\bin\s*$/.test(lines[i])) {
+      let depth = 0, started = false, end = lines.length - 1;
+      for (let k = i; k < lines.length; k++) {
+        depth += (lines[k].match(/{/g) || []).length - (lines[k].match(/}/g) || []).length;
+        if (depth > 0) started = true;
+        if (started && depth === 0) { end = k; break; }
+      }
+      ranges.push([i, end]);
+    }
+  }
+  return ranges;
+}
+
 for (const f of files) {
   const src = readFileSync(join(DIR, f), 'utf8');
   const lines = src.split('\n');
@@ -68,10 +87,18 @@ for (const f of files) {
     }
     okRanges.push([i, end]);
   }
+  // **`Task { @MainActor in ... }` 里面也合法。**
+  //
+  // 这个豁免以前只写在第二段（同文件调 @MainActor 方法）里，第一段
+  // （`Type.shared.prop`）漏了 —— 于是 `NearApp` 里
+  // `Task { @MainActor in if NearSandboxScan.shared.containers.isEmpty …` 被误报成
+  // 跨 actor 读，preflight 一直红。闭包自己声明了 @MainActor，读它是合法的
+  const closureRanges = closureRangesOf(lines);
 
   lines.forEach((line, i) => {
     const t = line.trim();
     if (t.startsWith('//') || t.startsWith('///')) return;
+    if (closureRanges.some(([a, b]) => i >= a && i <= b)) return;
     for (const [type, props] of isolated) {
       const re = new RegExp('\\b' + type + '\\.shared\\.([A-Za-z_][A-Za-z0-9_]*)', 'g');
       let m;

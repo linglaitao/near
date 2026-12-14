@@ -6,7 +6,11 @@
 import { readFileSync } from "node:fs";
 
 const src0 = readFileSync("ios/Near/NearWorseQuery.swift", "utf8");
-const page0 = readFileSync("ios/Near/SandboxPage.swift", "utf8");
+// **进度搬运住在 `NearSandboxScan` 里了**（主人要求「退出页面扫描不断」，
+// 状态从视图搬到了进程级单例）。原来这里读的是 `SandboxPage.swift`，
+// 里面早就没有 `scanProgress` 和 `Task.sleep`，替换匹配不到任何东西 ——
+// 于是「现状」那条永红。判据要跟着实现走。
+const scan0 = readFileSync("ios/Near/NearSandboxScan.swift", "utf8");
 
 const rules = {
   concurrent: (s) => /DispatchQueue\.concurrentPerform\(iterations:/.test(s),
@@ -18,13 +22,13 @@ const rules = {
     /static var scanProgress: Double\?/.test(s) &&
     /progressLock\.lock\(\)/.test(s),
   pumping: (p) =>
-    /NearWorseQuery\.scanProgress/.test(p) && /Task\.sleep\(nanoseconds: 300_000_000\)/.test(p),
+    /NearWorseQuery\.scanProgress/.test(p) && /Task\.sleep\(nanoseconds: 250_000_000\)/.test(p),
 };
 
 const cases = [
   {
     name: "① 现状",
-    src: src0, page: page0,
+    src: src0, page: scan0,
     want: { concurrent: true, chunk: true, workers: true, locked: true,
             staticProgress: true, pumping: true },
   },
@@ -32,33 +36,34 @@ const cases = [
     name: "② 退回单线程（删掉 concurrentPerform）",
     src: src0.replace("DispatchQueue.concurrentPerform(iterations: Int(workers)) { _ in",
                       "for _ in 0..<1 {"),
-    page: page0,
+    page: scan0,
     want: { concurrent: false },
   },
   {
     name: "③ 块大小改掉（不是 32768）",
     src: src0.replace("let chunk: Int64 = 32768", "let chunk: Int64 = 1024"),
-    page: page0,
+    page: scan0,
     want: { chunk: false },
   },
   {
     name: "④ worker 数写死 1（等于单线程）",
     src: src0.replace("let workers = max(1, min(8, cores > 2 ? cores - 2 : 1))",
                       "let workers = 1"),
-    page: page0,
+    page: scan0,
     want: { workers: false },
   },
   {
     name: "⑤ 去掉锁（数据竞争）",
     src: src0.replace("let lock = NSLock()", "let lockUnused = 0"),
-    page: page0,
+    page: scan0,
     want: { locked: false },
   },
   {
     name: "⑥ 进度改成直接写 @State（跨线程改状态）",
     src: src0,
-    page: page0.replace(/NearWorseQuery\.scanProgress/g, "inodeProgress")
-                .replace(/Task\.sleep\(nanoseconds: 300_000_000\)/g, "Task.sleep(nanoseconds: 1)"),
+    // 把「后台写带锁静态值、主线程轮询」改回「视图里直接改状态」
+    page: scan0.replace(/NearWorseQuery\.scanProgress/g, "inodeProgress")
+               .replace(/Task\.sleep\(nanoseconds: 250_000_000\)/g, "Task.sleep(nanoseconds: 1)"),
     want: { pumping: false },
   },
 ];
@@ -77,7 +82,11 @@ for (const c of cases) {
 }
 
 // 替换真的生效了吗
-const sanity = cases.slice(1).map((c, i) => [`case${i + 2} 的替换真的改了`, c.src !== src0 || c.page !== page0]);
+  // **不许拿两份原文比。** 原来写的是 `c.src !== src0 || c.page !== page0` ——
+  // 可 `src0`/`page0` 本身就是原文，只要用例没改成功就退化成「原文 === 原文」→ false，
+  // 于是宁可用 reference 相等来判；更稳的做法是跟原文逐字段比，
+  // 顺手把 `page0` 这个改名后的残留一起清掉
+  const sanity = cases.slice(1).map((c, i) => [`case${i + 2} 的替换真的改了`, c.src !== src0 || c.page !== scan0]);
 for (const [name, ok] of sanity) {
   if (!ok) bad++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);

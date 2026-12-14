@@ -789,6 +789,54 @@ enum NearWorseQuery {
         set { progressLock.lock(); progressValue = newValue; progressLock.unlock() }
     }
 
+    /// **增量扫的下界。** 上次全盘扫扫到的最大 inode 存在这里。
+    ///
+    /// 主人报的「还是好慢」：千万级 id 全扫一遍就是几十秒起。
+    /// 但 inode 是**只增不减**的 —— 上次扫到 8,000,000，这次从 1 重扫毫无意义，
+    /// 新装的 App 只会落在 8,000,000 之后。
+    ///
+    /// 所以记住「上次扫到哪」，这次从那儿往后再扫，扫完把新的上界写回去。
+    /// 代价是「上次扫完之后被删掉的容器」不会再被列出来 —— 那正是要的：
+    /// 它已经不存在了。
+    ///
+    /// **只在同一个 fsid 上复用**：换卷（重装系统 / 换设备）inode 空间重新算，
+    /// 拿旧的下界去扫会漏掉一整段
+    private static let inodeHighWaterKey = "near.wq.inodeHighWater"
+    private static let inodeHighWaterFsidKey = "near.wq.inodeHighWaterFsid"
+
+    /// 上次扫到的上界（同一个卷才有意义）。nil = 没扫过 / 换了卷，要全扫
+    private static func inodeHighWater(fsid: fsid_t) -> Int64? {
+        let d = UserDefaults.standard
+        guard let saved = d.string(forKey: inodeHighWaterFsidKey),
+              saved == fsidString(fsid) else { return nil }
+        let v = d.object(forKey: inodeHighWaterKey) as? NSNumber
+        guard let n = v?.int64Value, n > 0 else { return nil }
+        return n
+    }
+
+    private static func saveInodeHighWater(_ value: Int64, fsid: fsid_t) {
+        guard value > 0 else { return }
+        UserDefaults.standard.set(NSNumber(value: value), forKey: inodeHighWaterKey)
+        UserDefaults.standard.set(fsidString(fsid), forKey: inodeHighWaterFsidKey)
+    }
+
+    /// 清掉增量扫的上界（关开关 / 重置运行环境时）。
+    ///
+    /// 不清的话「关掉再打开」会从旧上界往后扫，只回几个新增容器 ——
+    /// 而内存和盘上都已经清空了，看起来就像「只剩两个 App」
+    static func resetInodeHighWater() {
+        UserDefaults.standard.removeObject(forKey: inodeHighWaterKey)
+        UserDefaults.standard.removeObject(forKey: inodeHighWaterFsidKey)
+    }
+
+    /// fsid 转成一个能存 UserDefaults 的短串（两个 32 位字段）
+    private static func fsidString(_ f: fsid_t) -> String {
+        var copy = f
+        return withUnsafeBytes(of: &copy) { raw in
+            raw.map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
     /// 扫一遍 inode 区间，收三个根的直接子目录。
     ///
     /// **只收直接子目录**：`/private/var/mobile/Containers/Data/Application/<uuid>`。
@@ -821,13 +869,18 @@ enum NearWorseQuery {
             return ([], "inode: 探不到卷的 inode 上界（建临时文件失败，或者不在同一个卷）")
         }
 
+        // **增量扫的下界。** inode 只增不减，上次扫到哪这次就从哪开始，
+        // 新装的 App 只会落在后面。没有记录 / 换了卷就从 1 开始全扫
+        let resumeFrom = inodeHighWater(fsid: fsid) ?? 1
+        let scanFrom = max(1, min(resumeFrom, maxInode))
+        let total = maxInode - scanFrom + 1
+
         // 前缀按 C 字符串备好：每块要频繁比对，不能每行都造 String
         let prefixes: [String] = roots
         let prefixBytes: [[UInt8]] = prefixes.map { Array($0.utf8) }
 
         // **分块并发。** 块大小照 `WQAccess.m:774`
         let chunk: Int64 = 32768
-        let total = maxInode                       // 从 1 扫到 maxInode
         let chunks = (total + chunk - 1) / chunk
         let cores = ProcessInfo.processInfo.activeProcessorCount
         // 全盘扫用 `cores - 2`（省两颗核，手机不那么热），至少 1 个
@@ -854,7 +907,7 @@ enum NearWorseQuery {
                 c += 1
                 lock.unlock()
                 guard mine < chunks else { break }
-                let first = 1 + mine * chunk
+                let first = scanFrom + mine * chunk
                 let last = min(first + chunk - 1, maxInode)
                 var ino = first
                 while ino <= last {
@@ -909,7 +962,10 @@ enum NearWorseQuery {
         }
 
         out.sort { $0.path < $1.path }
-        return (out, "inode: 扫 1...\(maxInode)（\(workers) 线程）得到 \(out.count) 个容器"
+        // **扫完把新的上界写回去。** 下次就从这儿往后扫，不再从头来一遍
+        saveInodeHighWater(maxInode, fsid: fsid)
+        let span = scanFrom == 1 ? "1...\(maxInode)" : "\(scanFrom)...\(maxInode)（接着上次）"
+        return (out, "inode: 扫 \(span)（\(workers) 线程）得到 \(out.count) 个容器"
             + "（App \(out.filter { $0.parent == rootApplication }.count)"
             + " / 扩展 \(out.filter { $0.parent == rootPluginKit }.count)"
             + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）")

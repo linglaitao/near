@@ -362,8 +362,21 @@ console.log('\n— 默认值自愈（照鱼袋：只种一次，之后尊重用�
 // 鱼袋 permission-default.mjs 的注释原话：
 //   "once per install… unless it already has one: then the user chose, and it stays"
 // 每次启动都自愈 = 用户故意选的值每次都被改回去，等于他的选择永远不算数
-check('模型自愈只跑一次（有标记就返回）',
-      /if !force, UserDefaults\.standard\.bool\(forKey: Self\.modelHealedKey\) \{ return nil \}/.test(settingsSrc));
+check('模型自愈不每轮都跑（有标记就返回）',
+      // 判据从「裸 bool 一辈子一次」改成「绑定 runtime 版本」：
+      // provider 清单是 runtime 自带的，换 runtime 后默认模型可以又被写成不存在的东西。
+      // 所以标记要跟着版本走 —— 但**仍然不是每轮都跑**，这层意思没变
+      /if !force, Self\.alreadyHealed\(runtimeVersion: runtimeVersion\) \{ return nil \}/.test(settingsSrc)
+      && /static func alreadyHealed\(runtimeVersion:/.test(settingsSrc)
+      && /modelHealedStampKey/.test(settingsSrc));
+check('模型自愈的标记跟着 runtime 版本失效',
+      // 只写 bool 不写版本 = 换 runtime 后永久不核
+      /markHealed\(runtimeVersion: runtimeVersion\)/.test(settingsSrc)
+      && !/UserDefaults\.standard\.set\(true, forKey: Self\.modelHealedKey\)(?![\s\S]{0,200}modelHealedStampKey)/.test(settingsSrc));
+check('建会话前那道闸用同一把尺子',
+      // `prepareDefaultModelForNewSession` 里如果还读裸 bool，跟 heal 那边就分家了：
+      // heal 认为「该重核」，这边提前 return，自愈永远调不到
+      /if Self\.alreadyHealed\(runtimeVersion: NearEngine\.shared\.installedVersion\) \{ return \}/.test(settingsSrc));
 check('权限档自愈只跑一次',
       /if !force, UserDefaults\.standard\.bool\(forKey: Self\.presetHealedKey\) \{ return nil \}/.test(
           readFileSync('ios/Near/EnginePermission.swift', 'utf8')));

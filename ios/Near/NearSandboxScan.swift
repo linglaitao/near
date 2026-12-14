@@ -33,7 +33,24 @@ final class NearSandboxScan: ObservableObject {
     /// 进度搬运的那条轮询
     private var pump: Task<Void, Never>?
 
-    private init() {}
+    private init() {
+        // **冷启动把上次的落盘结果读回来。**
+        //
+        // 主人报过两回：一回是「每次重新进软件端口都会换，ai 还要扫描才行」，
+        // 一回是「每次都要我引导」。落盘那一步早就有了
+        // （`persistSnapshot` 在扫完之后写 `near-containers.json`），
+        // 可**只有读的地方是 MCP 工具，界面这一侧从来不读** ——
+        // 于是重进 App 后这一页永远是「0 个容器，扫一遍吧」，
+        // 看着像什么都没存下来。
+        //
+        // 读回来之后：`container_list` 本来就走 `currentContainers()` 先读盘、
+        // 没有再现扫，现在界面跟提示词走的是同一份数据。
+        // **注意不设 `scanning`**：这只是「上次的结果」，不是「正在扫」
+        if let snap = NearWorseQuery.loadSnapshot(), !snap.list.isEmpty {
+            containers = snap.list
+            scannedAt = snap.at
+        }
+    }
 
     /// 一句话进度。**给别的地方（设置页主列表）显示用**
     ///
@@ -83,14 +100,37 @@ final class NearSandboxScan: ObservableObject {
             self.trail = result.trail
             switch result.list {
             case .ok(let list):
-                self.containers = list
-                self.scannedAt = Date()
-                if list.isEmpty {
-                    self.scanError = "系统没回任何容器。下面是每一路分别回了什么："
+                // **inode 增量扫只回"新增"那一截，必须跟旧结果合并。**
+                //
+                // `inodeList` 现在从上次的上界往后扫（`inodeHighWater`），
+                // 所以它给的列表**不含**以前扫到的那些容器。
+                // 直接 `containers = list` 等于把老的扔了 ——
+                // 主人会看到「第一次扫出 30 个，第二次只剩 2 个」。
+                //
+                // 判据：这一次真的走了 inode 那一路（trail 里有 "inode:" 开头的那条）。
+                // 其它两路（MCM / LaunchServices）给的本来就是完整清单，直接换
+                let usedInode = result.trail.contains { $0.hasPrefix("inode:") }
+                if usedInode, !self.containers.isEmpty {
+                    var merged = self.containers
+                    var have = Set(merged.map(\.path))
+                    for c in list where have.insert(c.path).inserted {
+                        merged.append(c)
+                    }
+                    merged.sort { $0.path < $1.path }
+                    self.containers = merged
+                } else {
+                    self.containers = list
                 }
+                self.scanError = self.containers.isEmpty
+                    ? "系统没回任何容器。下面是每一路分别回了什么：" : nil
+                self.scannedAt = Date()
             case .no(let why):
-                self.containers = []
-                self.scanError = why
+                // **失败也别把上一次的结果抹掉。**
+                //
+                // 这次没扫到不代表上次扫到的不存在（比如刚好 inode 那一路探不到上界）。
+                // 全部清空等于「用一次失败换掉一份可用的数据」，
+                // 主人回头看到空列表，会以为东西被删了
+                if self.containers.isEmpty { self.scanError = why }
             }
             self.scanning = false
             self.inodeProgress = nil
@@ -124,6 +164,13 @@ final class NearSandboxScan: ObservableObject {
         scanError = nil
         scannedAt = nil
         NearWorseQuery.persistSnapshot([])
+        // **顺手把 inode 增量扫的上界也清掉。**
+        //
+        // 不清的话下次重新打开开关，inode 那一路会从「上次扫到哪」往后扫，
+        // 只回几个新增容器 —— 而这时内存是空的、盘上也被 `persistSnapshot([])`
+        // 清过了，于是主人以为「一打开就只有两个 App」。
+        // 清掉标记 = 下次从头全扫，跟第一次打开的行为一致
+        NearWorseQuery.resetInodeHighWater()
     }
 
     static func stamp(_ d: Date) -> String {

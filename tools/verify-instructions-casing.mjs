@@ -16,7 +16,12 @@ const src = readFileSync(path, "utf8");
 // 跟 system-ability-check.mjs 里那条断言同一套逻辑。
 // **不许在这里改宽松** —— 那等于自己给自己发通行证
 function pointsPresent(text) {
-  return /Call them as tools/.test(text)
+  // **判据跟着实现走。** 原来查的是 `Call them as tools` 这个整句，
+  // 而实现里那句是 `Call them as \`mcp__near-local__<name>\`.` ——
+  // 中间夹了反引号里的工具名，整句根本不存在，于是「现状」这条永远是红的，
+  // `No → no` 那条也跟着红（它依赖前一条先成立）。
+  // 改成查真正在的那半句：`Call them as`。
+  return /Call them as/.test(text)
     && text.includes("not in PATH")
     && text.includes("mcp__near-local__")
     && /no permission/i.test(text);

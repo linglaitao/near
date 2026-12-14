@@ -47,7 +47,10 @@ const cases = [
   },
   {
     name: "⑥ 去掉三根过滤",
-    text: src.replace("roots.contains(parent)", "true"),
+    // **必须换掉全部两处。** `String.replace` 只动第一处，
+    // 而 `roots` 判据查的是「还有没有 `roots.contains(parent)`」——
+    // 留一处就仍然 true，这条反向验证就永远红，看着像断言没牙齿。
+    text: src.replace(/roots\.contains\(parent\)/g, "true"),
     page, want: { roots: false },
   },
   {

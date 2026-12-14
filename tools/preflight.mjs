@@ -27,7 +27,19 @@ const CHECKS = [
   ['重复消息回归', 'tools/dup-message-check.mjs', null],
   ['假成功回归', 'tools/success-lie-check.mjs', null],
   ['沙盒能力（worse_query）', 'tools/wq-check.mjs', null],
-  ['错误原因字段名', 'tools/finish-reason-check.mjs', null]
+  ['错误原因字段名', 'tools/finish-reason-check.mjs', null],
+  // **反向验证也要在 preflight 里跑。** 自检绿了却什么都没查，是这个项目
+  // 栽过最多次的坑（`refreshCacheIfNeeded` 顺序写反那次：气泡壳在、字一个没有，
+  // 自检全绿）。这几条自己带反向验证，红就是「断言不管用了」
+  ['反向验证 · instructions 三个要点', 'tools/verify-instructions-casing.mjs', null],
+  ['反向验证 · MCP 端口不漂', 'tools/verify-mcp-port.mjs', null],
+  ['反向验证 · 切模型', 'tools/verify-model-switch.mjs', null],
+  ['反向验证 · 扫描口径', 'tools/verify-scan-scope.mjs', null],
+  ['反向验证 · inode 并发', 'tools/verify-inode-concurrency.mjs', null],
+  ['反向验证 · inode 增量', 'tools/verify-inode-resume.mjs', null],
+  ['反向验证 · 冷启动读回快照', 'tools/verify-snapshot-restore.mjs', null],
+  ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
+  ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];
 
 let bad = 0;

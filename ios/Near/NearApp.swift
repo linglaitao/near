@@ -44,6 +44,26 @@ struct NearApp: App {
         // 但别在 init 里就动手：首帧还没出来就去解 46 MB 的运行时包，
         // 文件 IO 会跟首屏抢盘，冷启动肉眼可见地顿一下。挪到首帧之后
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            // **沙盒清单：开关开着就先自己备好一份。**
+            //
+            // 主人原话：「每次重新进软件端口都会换，ai 还要扫描才行」。
+            // 端口那头已经修了；这头的问题是**清单要人先进页面、再点按钮**才有 ——
+            // 而 AI 一开口就要用 `container_list`，那一刻盘上还是空的，
+            // 它只能回主人「还没扫，你去点一下」。等于工具在手却用不了。
+            //
+            // 现在：开关开着 → 先把上次落盘那份读进内存（`shared` 的 init 里），
+            // 盘上也没有就后台静默扫一趟（**不走 inode 那一路**，那条要人点头）。
+            // 这样 AI 第一次调工具就有结果
+            if NearSandboxAbilities.isEnabled {
+                // `NearSandboxScan` 标了 `@MainActor` —— `asyncAfter` 的闭包
+                // 不是主线程隔离域，直接碰会编不过。显式跳一次
+                Task { @MainActor in
+                    if NearSandboxScan.shared.containers.isEmpty {
+                        NearSandboxScan.shared.start()
+                    }
+                }
+            }
+
             NearEngine.shared.install { _ in
                 NearEngine.shared.start { _ in
                     // MCP 登记：**先自测，通了才登记**（`NearMCPRegister.sync` 里做）。

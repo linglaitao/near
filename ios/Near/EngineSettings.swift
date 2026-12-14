@@ -762,7 +762,8 @@ final class EngineSettings: ObservableObject {
     /// - Returns: 修过的话返回换成了哪一条，没修返回 nil
     @discardableResult
     func healDefaultModelIfUnknown(force: Bool = false) async -> EngineModelEntry? {
-        if !force, UserDefaults.standard.bool(forKey: Self.modelHealedKey) { return nil }
+        let runtimeVersion = NearEngine.shared.installedVersion
+        if !force, Self.alreadyHealed(runtimeVersion: runtimeVersion) { return nil }
         let catalog = modelCatalog
         guard !catalog.isEmpty else { return nil }        // 引擎没给清单，什么都别动
 
@@ -776,7 +777,7 @@ final class EngineSettings: ObservableObject {
 
         // 已配对：这两项在清单里存在同一行 → 没问题，记一笔别再核了
         if catalog.contains(where: { $0.modelId == curModel && $0.provider == curProv }) {
-            UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
+            Self.markHealed(runtimeVersion: runtimeVersion)
             return nil
         }
 
@@ -798,12 +799,43 @@ final class EngineSettings: ObservableObject {
         guard let target else { return nil }
 
         if await selectModel(target) != nil { return nil }
-        UserDefaults.standard.set(true, forKey: Self.modelHealedKey)
+        Self.markHealed(runtimeVersion: runtimeVersion)
         return target
     }
 
     /// 「默认模型已经核过一次」的标记。见 `healDefaultModelIfUnknown`
     static let modelHealedKey = "near.engine.modelHealed"
+
+    /// **标记跟着 runtime 版本走，不是一辈子一次。**
+    ///
+    /// `modelHealedKey` 原来是个裸 bool：修过一次就永真。可里面的 provider 清单
+    /// 是**runtime 自带的** —— 换一次 runtime（重装 / 升级 / 重置运行环境），
+    /// `deepseek-official`「a」那套 provider 全换了，引擎默认模型可以又被写成
+    /// 一个不存在的东西。那时这个标记还立着，自愈连判都不判，
+    /// 主人看到的就是「一开新会话就 UNKNOWN_MODEL」，而且怎么重启都好不了。
+    ///
+    /// 所以把「修过」和「在哪一版 runtime 上修过」绑一起：
+    /// 版本一变，标记自动失效，重新核一遍（核对了不改值，只重新打标，不花钱）
+    static func healedStamp(for runtimeVersion: String?) -> String {
+        (runtimeVersion?.isEmpty == false) ? runtimeVersion! : "unknown"
+    }
+
+    /// 这一版 runtime 上核过了吗
+    static func alreadyHealed(runtimeVersion: String?) -> Bool {
+        guard UserDefaults.standard.bool(forKey: modelHealedKey) else { return false }
+        let stamp = UserDefaults.standard.string(forKey: modelHealedStampKey) ?? ""
+        let want = healedStamp(for: runtimeVersion)
+        // 老版本只写了 bool、没写版本号 → 当成没核过，重核一次（代价是读一次清单）
+        return !stamp.isEmpty && stamp == want
+    }
+
+    /// 打标记（带上当前 runtime 版本）
+    static func markHealed(runtimeVersion: String?) {
+        UserDefaults.standard.set(true, forKey: modelHealedKey)
+        UserDefaults.standard.set(healedStamp(for: runtimeVersion), forKey: modelHealedStampKey)
+    }
+
+    static let modelHealedStampKey = "near.engine.modelHealedVersion"
 
     /// 正在跑的那一次核（防重入）。`session/create` 可能被并发调用，
     /// 两个同时进来不该各自写一遍 settings —— 那会撞 revision 冲突
@@ -820,7 +852,10 @@ final class EngineSettings: ObservableObject {
     ///   3. 正在核 → 等同一个 Task，不重开一份
     @MainActor
     func prepareDefaultModelForNewSession() async {
-        if UserDefaults.standard.bool(forKey: Self.modelHealedKey) { return }
+        // **判据跟 `healDefaultModelIfUnknown` 同一把尺子**（runtime 版本）。
+        // 原来这里读的是裸 bool，跟那边一改就分家了：那边认为「该重核」，
+        // 这边提前 return，自愈永远不会被调到
+        if Self.alreadyHealed(runtimeVersion: NearEngine.shared.installedVersion) { return }
         if let running = healInFlight {
             await running.value
             return
