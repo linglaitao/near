@@ -41,11 +41,15 @@ const sleep = (ms) => new Promise((s) => setTimeout(s, ms));
 
 let last = '';
 let build = null;
-// **要等得比构建本身久。** 云端一趟 20~30 分钟（解 Flutter 依赖 + pod install +
-// archive），而这里原来是 60 次 × 15 秒 = **15 分钟** —— 每趟都在构建完成前
-// 就自己退出，输出「status -> waiting / 没抠到 error: 行」，看着像构建挂了，
-// 其实是脚本先放弃了。120 次 × 15 秒 = 30 分钟
-for (let i = 0; i < 160; i++) {
+// **排队 + 构建一共能到 90 分钟，上限得给到 2 小时。**
+//
+// 实测数字（12-14 夜这一串）：
+//   · 排队 50~60 分钟才开始（梯子高峰，Codemagic 队列跟着慢）
+//   · 排队到 building 约 1 分钟，building 到 failed/publishing 约 20~25 分钟
+// 原来是 60 次（15 分钟）、后来 160 次（40 分钟）—— 都还在排队就退出了，
+// 输出「status -> waiting / 没抠到 error: 行」，看着像构建挂了，
+// 其实脚本先放弃。480 × 15 秒 = 2 小时，够盖住排队 + 编译 + 打包
+for (let i = 0; i < 480; i++) {
   try {
     build = JSON.parse(api('/builds/' + id)).build;
   } catch (e) {
