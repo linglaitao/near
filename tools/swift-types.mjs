@@ -142,6 +142,86 @@ if (!genericHits.length) {
   problems.push({ file: '（见上）', line: 0, why: 'Set<AnyObject> 之类编不过', text: '' });
 }
 
+// ---------- 把 computed property 当函数调 ----------
+//
+// **真实栽过**：`errorCard(err)` —— 而 `errorCard` 是
+// `private var errorCard: some View { ... }`（没有参数）。
+// 编译报 `cannot call value of non-function type 'some View'`。
+//
+// 这一类本地完全看不到（没有 swiftc，参数顺序/调用形态类的错静态检查抓不到），
+// 只能靠扫：
+//   · 本文件里有 `var xxx: some View` / `var xxx: String` 这种**无参** computed property
+//   · 又有 `xxx(` 这种带括号的调用 —— 那就是当函数调了
+//
+// 限定成「本文件里」的 computed property + 调用带参数，避免把
+// 同名的有参方法（比如 `webView(_:didFinish:)` 那种）误判
+const computedPropHits = [];
+for (const f of files) {
+  const text = readFileSync(join(DIR, f), 'utf8');
+  const lines = text.split('\n');
+  // 本文件里无参的 computed property 名字。
+  //
+  // **别用一条复杂正则去猜。** 这类声明的形状就三种：
+  //   `var x: some View {`
+  //   `var x: String {`
+  //   `var x: Int { return 1 }`
+  //   `private var x: some View {`
+  // 共同点：`var 名字: 类型 {`，且类型里没有 `->`（那是闭包属性，调它合法）。
+  // 有 `=` 的是存值属性，不是 computed
+  const props = new Set();
+  lines.forEach((raw) => {
+    const t = raw.replace(/\/\/.*$/, "");
+    if (!/\bvar\s+[A-Za-z_][A-Za-z0-9_]*\s*:/.test(t)) return;
+    // 取出 `var 名字: 类型 {` 这一段
+    const m = t.match(/\bvar\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?)\s*\{\s*$/);
+    if (!m) return;
+    if (m[2].includes("->")) return;        // 闭包属性：`var toast: (String) -> Void`
+    if (m[2].includes("=")) return;         // 存值属性
+    props.add(m[1]);
+  });
+  // **同名函数 / enum case 不算。** 三处真实的误报：
+  //   · `mediaType(of:)` —— 本文件 register 里有 `static func mediaType(ofBase64:)`，
+  //     调的是**方法**，不是那个 `var mediaType`
+  //   · `max(depth, d)` —— 标准库函数（本文件里也有个 `var max`）
+  //   · `ok(` —— `enum Fallible` 的 case，构 case 就是 `ok(…)`
+  // 所以收进来的名字要再剔一遍：同文件有 `func name(` 或 `case name(` 的删掉
+  for (const p of [...props]) {
+    if (new RegExp('\\bfunc\\s+' + p + '\\s*\\(').test(text)) { props.delete(p); continue; }
+    if (new RegExp('\\bcase\\s+' + p + '\\s*\\(').test(text)) { props.delete(p); continue; }
+    // 标准库同名（max/min/abs 那些）也不算
+    if (['max', 'min', 'abs', 'print', 'zip'].includes(p)) props.delete(p);
+  }
+  // **函数参数名不算。** `run(_ body: @escaping () async -> Void)` 里那个
+  // `body` 是参数，`await body()` 调的是它 —— 跟 View 的 `var body` 没关系。
+  // 把「本文件里出现过 `名字:` 作为参数」的也剔掉（参数表特征就是
+  // `(… 名字: 类型 …)`，函数声明行里的）
+  for (const p of [...props]) {
+    // `_ body: …` 这种带标签下划线的也算参数
+    if (new RegExp('[(,]\\s*(?:[A-Za-z_][A-Za-z0-9_]*\\s+)?' + p + '\\s*:').test(text)) props.delete(p);
+  }
+
+  // 再看有没有 `名字(` 的调用（不是定义、不是注释）
+  lines.forEach((raw, i) => {
+    const t = raw.trim();
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
+    const code = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+    for (const p of props) {
+      // 排除 `func p(`（定义）和 `.p`（成员访问）
+      const re = new RegExp('(?<![A-Za-z0-9_.])' + p + '\\s*\\(');
+      if (!re.test(code)) continue;
+      if (new RegExp('\\bfunc\\s+' + p + '\\s*\\(').test(code)) continue;
+      computedPropHits.push(`${f}:${i + 1}  ${p}(…)  → 它是 computed property`);
+    }
+  });
+}
+if (!computedPropHits.length) {
+  console.log('✓ 没有「把 computed property 当函数调」的');
+} else {
+  console.log('\ncomputed property 当函数调 ' + computedPropHits.length + ' 处（编不过）：');
+  for (const h of computedPropHits.slice(0, 6)) console.log('  ' + h);
+  problems.push({ file: '（见上）', line: 0, why: 'computed property 当函数调', text: '' });
+}
+
 function rectVarsAny() {
   const out = new Set();
   for (const f of files) {

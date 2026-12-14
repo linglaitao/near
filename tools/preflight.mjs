@@ -48,6 +48,11 @@ const CHECKS = [
   ['反向验证 · 内置浏览器', 'tools/verify-browser.mjs', null],
   ['反向验证 · 必填参数真被读', 'tools/verify-required-params.mjs', null],
   ['反向验证 · 通知四类', 'tools/verify-notify-four.mjs', null],
+  // 下面两条是这次云端编挂才补的：参数顺序 + computed property 当函数调 ——
+  // 这两种错本地看不到（没有 swiftc，原有静态检查也抓不到），
+  // 只能等云端跑二十分钟才发现
+  ['反向验证 · SettingRow 参数顺序', 'tools/verify-settingrow-order.mjs', null],
+  ['反向验证 · computed property 当函数调', 'tools/verify-computed-call.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
   ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
 ];
