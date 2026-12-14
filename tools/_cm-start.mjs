@@ -12,14 +12,29 @@ const token = readFileSync("../.codemagic.token", "utf8").trim();
 const appId = "6b16e85ee2ebdad8c2ae2bfb";
 const workflowId = process.argv[2] || "ios-unsigned";
 
-const out = execFileSync("curl.exe", [
-  "-sS", "-x", "http://127.0.0.1:7897", "-m", "120",
-  "-X", "POST",
-  "-H", "x-auth-token: " + token,
-  "-H", "Content-Type: application/json",
-  "-d", JSON.stringify({ appId, workflowId, branch: "main" }),
-  "https://api.codemagic.io/builds",
-], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+// **先直连，直连失败再走代理。**
+// 主人说「高峰期梯子特别卡」—— 代理抽风时 curl 报
+// `schannel: failed to receive handshake`，触发请求直接失败。
+// api.codemagic.io 直连是通的，省掉那层本来不需要的代理
+function post(body) {
+  const args = [
+    "-sS", "-m", "120",
+    "-X", "POST",
+    "-H", "x-auth-token: " + token,
+    "-H", "Content-Type: application/json",
+    "-d", JSON.stringify(body),
+    "https://api.codemagic.io/builds",
+  ];
+  try {
+    return execFileSync("curl.exe", ["--noproxy", "*", ...args],
+      { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  } catch (e) {
+    return execFileSync("curl.exe", ["-x", "http://127.0.0.1:7897", ...args],
+      { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  }
+}
+
+const out = post({ appId, workflowId, branch: "main" });
 
 console.log(out);
 try {
