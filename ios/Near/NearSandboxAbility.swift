@@ -61,9 +61,9 @@ enum NearSandboxAbilities {
             // 结果在主线程一次交回去 —— `done` 也只能在主线程调
             await MainActor.run {
                 switch result {
-                case .failure(let why):
+                case .no(let why):
                     done("列不出清单：\(why)", true)
-                case .success(let snap):
+                case .ok(let snap):
                     var list = snap.list
                     if !needle.isEmpty {
                         list = list.filter { $0.path.lowercased().contains(needle) }
@@ -75,7 +75,11 @@ enum NearSandboxAbilities {
                     let payload: [String: Any] = [
                         "count": list.count,
                         "shown": rows.count,
-                        "scanned_at": Self.stamp(snap.at),
+                        // **显式写类型名，不用 `Self`。**
+                        // 这是 `static let` 的初始化闭包内部 —— 那里引用 `Self`
+                        // 在某些 Swift 版本上会撞「在自身初始化期间使用」，
+                        // 写全名没有歧义
+                        "scanned_at": NearSandboxAbilities.stamp(snap.at),
                         "items": rows
                     ]
                     done(NearSupport.jsonText(payload), false)
@@ -100,9 +104,9 @@ enum NearSandboxAbilities {
             let result = NearWorseQuery.listDirectory(p)
             await MainActor.run {
                 switch result {
-                case .failure(let why):
+                case .no(let why):
                     done("列不出 \(p)：\(why)", true)
-                case .success(let entries):
+                case .ok(let entries):
                     let rows: [[String: Any]] = entries.map {
                         ["name": $0.name, "dir": $0.isDir, "size": $0.size]
                     }
@@ -132,9 +136,9 @@ enum NearSandboxAbilities {
             let result = NearWorseQuery.readFile(p)
             await MainActor.run {
                 switch result {
-                case .failure(let why):
+                case .no(let why):
                     done("读不出 \(p)：\(why)", true)
-                case .success(let text):
+                case .ok(let text):
                     done("【读自 \(p)】\n\(text)", false)
                 }
             }

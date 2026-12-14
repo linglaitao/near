@@ -481,6 +481,31 @@ enum NearWorseQuery {
         return false
     }
 
+    // MARK: - 统一的「成功 / 失败带原因」返回
+    //
+    // **不能用 `Result<T, String>`。** Swift 的 `Result` 要求失败类型符合
+    // `Error` 协议，而 `String` 不符合 —— 这不是风格问题，是**编不过**
+    // （`type 'String' does not conform to protocol 'Error'`）。
+    // 这一版第二次云端构建就挂在这儿，四处全中。
+    //
+    // 也不用「包一层 struct MyError: Error」。这里的失败不是异常，
+    // 是一句给人看的话 —— 一个二选一的枚举最贴，读代码的人不用 unpack error。
+    enum Fallible<T> {
+        case ok(T)
+        case no(String)
+
+        /// 取值，失败时给 nil
+        var value: T? {
+            if case .ok(let v) = self { return v }
+            return nil
+        }
+        /// 失败原因，成功时 nil
+        var why: String? {
+            if case .no(let w) = self { return w }
+            return nil
+        }
+    }
+
     // MARK: - 枚举容器清单（「自动扫描软件」）
     //
     // **这一步不需要换 Caches、不需要 token。**
@@ -512,14 +537,14 @@ enum NearWorseQuery {
     ///
     /// - Parameter classes: 要扫哪几个 class，默认 1（App）+ 2（扩展）
     /// - Returns: 成功给清单（可能是空数组：系统封了）；失败给一句话
-    static func listContainers(classes: [UInt64] = [1, 2]) -> Result<[Container], String> {
+    static func listContainers(classes: [UInt64] = [1, 2]) -> Fallible<[Container]> {
         guard let s = symbols else {
-            return .failure(handle == nil
+            return .no(handle == nil
                 ? "containermanager 拉不起来（这个系统版本可能没有这个 dylib）"
                 : "基础私有符号缺了（系统版本对不上）")
         }
         guard let iterate = s.iterate, let getPath = s.getPath else {
-            return .failure("枚举用的两个符号取不到（container_query_iterate_results_sync "
+            return .no("枚举用的两个符号取不到（container_query_iterate_results_sync "
                 + "/ container_object_get_path）—— 这个系统版本上列不了清单")
         }
         var out: [Container] = []
@@ -540,7 +565,7 @@ enum NearWorseQuery {
             })
             s.free(query)
         }
-        return .success(out)
+        return .ok(out)
     }
 
     /// 按 class 分堆计数，给界面一句话用
@@ -567,7 +592,7 @@ enum NearWorseQuery {
     /// 列一个目录下的东西（名字 + 是否目录 + 大小）。**只读**
     ///
     /// - Returns: 成功给清单；失败给一句话
-    static func listDirectory(_ path: String, limit: Int = 200) -> Result<[Entry], String> {
+    static func listDirectory(_ path: String, limit: Int = 200) -> Fallible<[Entry]> {
         let granted = grantAccess(path: path)
         // **先把扩展放掉再读？不 —— 要读就得留着它。**
         // 但我们的 `grantAccess` 会在里面换回 Caches，而扩展是进程级的，
@@ -576,15 +601,15 @@ enum NearWorseQuery {
         case .granted:
             break
         case .tokenButDenied:
-            return .failure("拿到 token 但打不开这个路径 —— 沙盒没放行")
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
         case .unavailable(let why):
-            return .failure("这套办法不可用：\(why)")
+            return .no("这套办法不可用：\(why)")
         case .failed(_, let why):
-            return .failure(why)
+            return .no(why)
         }
         let url = URL(fileURLWithPath: path)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
-            return .failure("列不出这个目录（可能没有读权限）")
+            return .no("列不出这个目录（可能没有读权限）")
         }
         var out: [Entry] = []
         for name in names.prefix(limit) {
@@ -597,39 +622,39 @@ enum NearWorseQuery {
             }()
             out.append(Entry(name: name, isDir: isDir.boolValue, size: size))
         }
-        return .success(out)
+        return .ok(out)
     }
 
     /// 读一个文件的内容（**只读**，带大小上限）
     ///
     /// 上限是硬要求：不设的话模型读一个 2GB 的视频就把进程撑爆了。
     /// 256 KB 够读配置、日志、数据库导出这类文本
-    static func readFile(_ path: String, maxBytes: Int = 256 * 1024) -> Result<String, String> {
+    static func readFile(_ path: String, maxBytes: Int = 256 * 1024) -> Fallible<String> {
         switch grantAccess(path: path) {
         case .granted: break
         case .tokenButDenied:
-            return .failure("拿到 token 但打不开这个路径 —— 沙盒没放行")
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
         case .unavailable(let why):
-            return .failure("这套办法不可用：\(why)")
+            return .no("这套办法不可用：\(why)")
         case .failed(_, let why):
-            return .failure(why)
+            return .no(why)
         }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
-            return .failure("这个路径读不到属性")
+            return .no("这个路径读不到属性")
         }
         let size = (attrs[.size] as? Int64) ?? 0
         if size > Int64(maxBytes) {
-            return .failure("文件 \(size) 字节，超过上限 \(maxBytes) —— "
+            return .no("文件 \(size) 字节，超过上限 \(maxBytes) —— "
                 + "太大了，不适合整段读回来")
         }
         guard let data = FileManager.default.contents(atPath: path) else {
-            return .failure("读不出来（可能不是普通文件，或者没有读权限）")
+            return .no("读不出来（可能不是普通文件，或者没有读权限）")
         }
         // 二进制直接说，别吐一堆乱码给模型
         if let text = String(data: data, encoding: .utf8) {
-            return .success(text)
+            return .ok(text)
         }
-        return .failure("这个文件不是 UTF-8 文本（\(data.count) 字节，看着是二进制）")
+        return .no("这个文件不是 UTF-8 文本（\(data.count) 字节，看着是二进制）")
     }
 
     /// 这台机器上这套办法大概能不能用（只看符号层，不申请任何东西）
@@ -735,14 +760,14 @@ enum NearWorseQuery {
     /// 取清单：**先读落盘那份，没有才现扫**。
     ///
     /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
-    static func currentContainers() -> Result<(at: Date, list: [Container]), String> {
-        if let snap = loadSnapshot(), !snap.list.isEmpty { return .success(snap) }
+    static func currentContainers() -> Fallible<(at: Date, list: [Container])> {
+        if let snap = loadSnapshot(), !snap.list.isEmpty { return .ok(snap) }
         switch listContainers() {
-        case .success(let list):
+        case .ok(let list):
             persistSnapshot(list)
-            return .success((Date(), list))
-        case .failure(let why):
-            return .failure(why)
+            return .ok((Date(), list))
+        case .no(let why):
+            return .no(why)
         }
     }
 }

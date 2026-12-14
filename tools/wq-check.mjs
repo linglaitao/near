@@ -219,6 +219,23 @@ check('仓库里没有 GPL 的 worse_query.m 副本', (() => {
   return !scan('ios');
 })(), '搬 GPL 的 .m 进来 = 整个 near 变 GPL');
 
+// ---------- ⑥·· Result<T, String> 编不过 ----------
+//
+// **这是这一版第二次云端构建挂掉的直接原因。**
+// Swift 的 `Result` 要求失败类型符合 `Error`，而 `String` 不符合：
+// `type 'String' does not conform to protocol 'Error'`。
+// 四处全中（listContainers / listDirectory / readFile / currentContainers）。
+// 换成了自己的 `Fallible<T>`（`.ok` / `.no(String)`）。
+console.log('\n— Result<T, String> 不许再出现 —');
+check('没有 Result<T, String>（String 不符合 Error，编不过）',
+      !/Result<[^>]*,\s*String>/.test(wq),
+      'Result 的失败类型必须是 Error；String 不是');
+check('用 Fallible 代替（.ok / .no）',
+      /enum Fallible<T> \{/.test(wq) && /case ok\(T\)/.test(wq) && /case no\(String\)/.test(wq));
+check('四处返回都换成了 Fallible',
+      (wq.match(/-> Fallible</g) || []).length >= 4,
+      '还有地方在用 Result');
+
 // ---------- ⑦ 端口固定（主人：每次重进端口都换，ai 还要扫描才行）----------
 console.log('\n— MCP 端口固定 —');
 const mcp = readFileSync('ios/Near/NearMCPServer.swift', 'utf8');

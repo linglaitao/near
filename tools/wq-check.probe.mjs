@@ -99,7 +99,13 @@ runCase('基线去掉（假绿回来了）', () => {
   return original.replace(from, 'let baseline = false');
 });
 
-// **端口改回 .any**：每次随机，引擎登记的地址作废
+// **Result<T, String> 加回去** —— 这版第二次云端构建挂在这（String 不符合 Error）
+runCase('Result<[Container], String> 加回去（编不过那个坑）', () => {
+  const from = 'static func listContainers(classes: [UInt64] = [1, 2]) -> Fallible<[Container]>';
+  if (!original.includes(from)) return null;
+  return original.replace(from,
+    'static func listContainers(classes: [UInt64] = [1, 2]) -> Result<[Container], String>');
+});
 runCase('端口改回 .any（每次重进换号）', () => {
   const path = 'ios/Near/NearMCPServer.swift';
   const src = readFileSync(path, 'utf8');

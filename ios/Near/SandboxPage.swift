@@ -326,13 +326,13 @@ struct SandboxPage: View {
             NearWorseQuery.listContainers()
         }.value
         switch result {
-        case .success(let list):
+        case .ok(let list):
             containers = list
             scannedAt = Date()
             if list.isEmpty {
                 scanError = "系统没回任何容器 —— 这套办法在这台机器 / 这个系统版本上不生效。"
             }
-        case .failure(let why):
+        case .no(let why):
             containers = []
             scanError = why
         }
