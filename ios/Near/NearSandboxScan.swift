@@ -76,6 +76,7 @@ final class NearSandboxScan: ObservableObject {
         scanError = nil
         inodeProgress = allowInode ? 0 : nil
         NearWorseQuery.scanProgress = nil
+        NearWorseQuery.scanPartial = []
 
         // 进度搬运：主线程轮询。后台 worker 写带锁静态值，这里搬进 @Published
         //
@@ -84,6 +85,10 @@ final class NearSandboxScan: ObservableObject {
         // 重算（`SandboxPage.prereqCard` 还会再跑一遍 `NearSandboxProbe.measure()`）。
         // 扫描几十分钟期间每秒 4 次整页重算 = 主人说的「运行起来卡卡的」。
         // 现在 1 秒一次、而且只在**整数百分比**变化时才写
+        //
+        // **顺手把半路找到的容器并进来**（`scanPartial`）：全盘扫要千万次
+        // `fsgetpath`，头几秒列表空着，主人看到的就是「慢」。并进来之后
+        // 是边扫边长 —— 就算总时间没变，也不再像卡死
         pump = Task { @MainActor [weak self] in
             var lastPct = -1
             while !Task.isCancelled {
@@ -94,6 +99,19 @@ final class NearSandboxScan: ObservableObject {
                         lastPct = pct
                         let r = Double(pct) / 100
                         if self.inodeProgress != r { self.inodeProgress = r }
+                    }
+                }
+                // 半路成果：去重合并，不覆盖扫完的结论（那条在 job 里）
+                let partial = NearWorseQuery.scanPartial
+                if !partial.isEmpty {
+                    // 每 1 秒拉一次，只在真的有新的时候才写 @Published
+                    var have = Set(self.containers.map(\.path))
+                    var fresh: [NearWorseQuery.Container] = []
+                    for c in partial where have.insert(c.path).inserted {
+                        fresh.append(c)
+                    }
+                    if !fresh.isEmpty {
+                        self.containers = (self.containers + fresh).sorted { $0.path < $1.path }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -159,6 +177,7 @@ final class NearSandboxScan: ObservableObject {
             self.pump = nil
             self.job = nil
             NearWorseQuery.scanProgress = nil
+            NearWorseQuery.scanPartial = []
             // **落盘**：AI 通过 MCP 那三个工具要读它
             NearWorseQuery.persistSnapshot(self.containers)
             // 工具表变了要推引擎重拉（见 `reannounceTools`）
@@ -175,6 +194,7 @@ final class NearSandboxScan: ObservableObject {
         scanning = false
         inodeProgress = nil
         NearWorseQuery.scanProgress = nil
+        NearWorseQuery.scanPartial = []
     }
 
     /// 开关关掉时清结果 —— 留着会让人以为还能用

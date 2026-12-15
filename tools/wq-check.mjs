@@ -396,12 +396,20 @@ console.log('\n— inode 扫的并发 —');
 check('inode 扫走 concurrentPerform（不是单线程 for）',
       /DispatchQueue\.concurrentPerform\(iterations:/.test(wqSrc),
       '单线程扫千万级 id = 几十倍时间，主人看到的就是「卡住」');
-check('按 32768 切块（照 WQAccess.m:774）',
-      /let chunk: Int64 = 32768/.test(wqSrc),
-      '不切块就没法分工，也没法报进度');
-check('worker 数照 cores-2 算（省两颗核，手机不那么热）',
-      /cores > 2 \? cores - 2 : 1/.test(wqSrc),
-      'WQAccess.m:780 的原话：全盘扫用 cores-2，增量扫用一半');
+// **判「块够大」，不钉死 32768。**
+// 32768 是 `WQAccess.m:774` 的原值；主人第三次报慢之后跟着实现调到了 131072
+// （块数少四倍 → 抢锁和进度写少四倍）。钉死具体数字，改一次实现红一次断言
+check('切块且块不小于 32768（照 WQAccess.m:774）',
+      (() => {
+        const m = wqSrc.match(/let chunk: Int64 = ([\d_]+)/);
+        return !!m && Number(m[1].replaceAll('_', '')) >= 32768;
+      })(),
+      '不切块就没法分工，也没法报进度；块太小则锁和进度写会把 worker 拖住');
+// **判「跟着核数缩放」，不钉死 cores-2。**
+// 原来的 cores-2 是为了「省两颗核不烤手」，实际放到了 cores-1
+check('worker 数跟着核数缩放（不是写死）',
+      /let workers = max\(\d+, min\(\d+, cores/.test(wqSrc),
+      'WQAccess.m:780 的原话：全盘扫按核数分 worker；写死 1 就等于单线程');
 check('共享结果加锁（多 worker 同时写）',
       /let lock = NSLock\(\)[\s\S]{0,2000}?lock\.lock\(\)/.test(wqSrc),
       '不加锁就是数据竞争，可能崩、也可能丢结果');
@@ -410,6 +418,33 @@ check('进度是带锁的静态值（不是跨线程写 @State）',
       /static var scanProgress: Double\?/.test(wqSrc) &&
       /progressLock\.lock\(\)/.test(wqSrc),
       'worker 里写 @State 是跨线程改状态');
+// **内循环的三道筛子。**（主人第三次报「扫描还是好慢」之后加的）
+//
+// 全盘扫是千万次 `fsgetpath`，内核那边省不掉；能省的只有用户态包装。
+// 这三条是那笔浪费的去处，改回去必须有人喊
+check('内循环先做长度预筛（一次整数比较砍掉绝大多数 inode）',
+      /guard n >= minPathLen, n <= maxPathLen else \{ continue \}/.test(wqSrc),
+      '不做长度预筛，每个不存在的 inode 都要往下走一遍前缀比对');
+check('公共前缀用一次 memcmp（不再对三个根各跑一遍逐字节循环）',
+      /memcmp\(raw, cp, commonLen\) == 0/.test(wqSrc),
+      '三个根的前 36 字节完全一样，跑三遍就是三倍浪费');
+check('分支按首字母一跳分流（A / P / I 互不相同）',
+      /for nd in needles where nd\.first == head/.test(wqSrc),
+      '轮三个根才选中一个，等于白比两个');
+check('缓冲区在循环外分配裸指针（不在每个 inode 里套快照闭包）',
+      /UnsafeMutablePointer<CChar>\.allocate\(capacity: 1200\)/.test(wqSrc) &&
+      !/withUnsafeMutableBufferPointer\s*\{/.test(
+        wqSrc.match(/DispatchQueue\.concurrentPerform[\s\S]*$/) ?? ''),
+      'withUnsafeMutableBufferPointer 套在千万次循环里 = 千万次闭包构造 + 唯一性检查');
+// **边扫边长**：全盘扫头几秒列表是空的，主人看到的就是「慢」。
+// worker 每整数百分比变化交一份半路成果，主线程水泵并进列表
+const scanSrc2 = readFileSync('ios/Near/NearSandboxScan.swift', 'utf8');
+check('扫到一半就把成果摊出来（边扫边长，不是转圈等）',
+      /private static var partialValue: \[Container\]/.test(wqSrc) &&
+      /static var scanPartial: \[Container\]/.test(wqSrc) &&
+      /Self\.scanPartial = snap/.test(wqSrc) &&
+      /NearWorseQuery\.scanPartial/.test(scanSrc2),
+      '扫完才一次性刷出来 = 主人眼里「转半天圈，不知道在干什么」');
 // **进度搬运现在住在单例里**，不在视图里 —— 视图那边只读 `@ObservedObject`。
 // 判据跟着搬：轮询必须在 `NearSandboxScan` 里，而视图不许自己写进度
 const scanSrc = readFileSync('ios/Near/NearSandboxScan.swift', 'utf8');

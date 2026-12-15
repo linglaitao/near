@@ -789,6 +789,22 @@ enum NearWorseQuery {
         set { progressLock.lock(); progressValue = newValue; progressLock.unlock() }
     }
 
+    /// **扫到一半就先交给界面的那一份。**（主人第三次报「扫描还是好慢」之后加的）
+    ///
+    /// 全盘扫是千万次 `fsgetpath`，头几秒界面上一行容器都没有 —— 主人看到的
+    /// 就是「慢」，哪怕进度条在动。这里让 worker 每次整数百分比变化时
+    /// 把「到目前找到的容器」摊出来，主线程那台 1 秒一次的水泵顺手并进列表：
+    /// **变成边扫边长**，而不是「转半天圈然后一次性刷出来」。
+    ///
+    /// 跟 `scanProgress` 一样是带锁静态值 —— 跨线程写、主线程读，
+    /// 不碰任何 `@Published`（那是主线程的东西）
+    private static let partialLock = NSLock()
+    private static var partialValue: [Container] = []
+    static var scanPartial: [Container] {
+        get { partialLock.lock(); defer { partialLock.unlock() }; return partialValue }
+        set { partialLock.lock(); partialValue = newValue; partialLock.unlock() }
+    }
+
     /// **增量扫的下界。** 上次全盘扫扫到的最大 inode 存在这里。
     ///
     /// 主人报的「还是好慢」：千万级 id 全扫一遍就是几十秒起。
@@ -883,8 +899,67 @@ enum NearWorseQuery {
         let prefixes: [String] = roots
         let prefixBytes: [[UInt8]] = prefixes.map { Array($0.utf8) }
 
-        // **分块并发。** 块大小照 `WQAccess.m:774`
-        let chunk: Int64 = 32768
+        // **公共前缀 + 分支首字母分流。**（主人第二次报「扫描还是好慢」时加的）
+        //
+        // 三个根是：
+        //   `/private/var/mobile/Containers/Data/` + `Application`
+        //   `/private/var/mobile/Containers/Data/` + `PluginKitPlugin`
+        //   `/private/var/mobile/Containers/Data/` + `InternalDaemon`
+        // 前面那 36 个字节完全一样，而三个分支的**首字母互不相同**（A / P / I）。
+        //
+        // 旧代码对每个 inode 都跑一遍「三个前缀 × 逐字节循环」，而且每层循环
+        // 还套一次 `buf.withUnsafeBufferPointer`（闭包构造 + 唯一性检查）。
+        // 千万级 inode 上这是纯用户态烧 CPU：**绝大多数的 inode 连公共前缀都过不了**，
+        // 却要为它们走完三次分支比对。
+        //
+        // 现在：① 一次整数比较（长度）→ ② 一次 `memcmp`（36 字节，走 SIMD）
+        //      → ③ 才按第 37 字节一跳选分支。前两关把 99.9% 砍在门外
+        var commonLen = prefixBytes.map(\.count).min() ?? 0
+        if commonLen > 0, let firstPrefix = prefixBytes.first {
+            while commonLen > 0 {
+                var same = true
+                for k in 1..<prefixBytes.count where prefixBytes[k][commonLen - 1] != firstPrefix[commonLen - 1] {
+                    same = false
+                    break
+                }
+                if same { break }
+                commonLen -= 1
+            }
+        }
+        /// 一个根在公共前缀之后长什么样
+        struct Needle {
+            /// 公共前缀后的第一个字节 —— 三个根在这一位上互不相同，可以一跳分流
+            var first: UInt8
+            /// 分支名剩下的字节
+            var rest: [UInt8]
+            /// 分支名之后那个 `/` 的下标（= 根的完整长度）
+            var sep: Int
+        }
+        var needles: [Needle] = []
+        for b in prefixBytes where b.count > commonLen {
+            let tail = Array(b[commonLen...])
+            guard let head = tail.first else { continue }
+            needles.append(Needle(first: head, rest: Array(tail.dropFirst()), sep: b.count))
+        }
+        // 公共前缀的字节单独备一份 —— `prefixBytes` 是 `[[UInt8]]`，
+        // 它的 buffer 里放的是 `Array` 结构体，不是连续字节，不能直接拿去 memcmp
+        let commonPrefixBytes: [UInt8] = commonLen > 0 && !prefixBytes.isEmpty
+            ? Array(prefixBytes[0][0..<commonLen]) : []
+        // **长度预筛。** 容器路径最短也得是「根 + `/` + 至少一个字符」；
+        // 上限给到「最长根 + `/` + 128」（名字是 UUID 36 位，给足余量）。
+        // 这一步是纯整数比较，最便宜，放在最前面
+        let minPathLen = (prefixBytes.map(\.count).min() ?? 0) + 2
+        let maxPathLen = (prefixBytes.map(\.count).max() ?? 0) + 1 + 128
+
+        // **分块并发。** 块大小是`WQAccess.m:774` 的 4 倍
+        //
+        // 原来 32768 一块：千万级区间切成三百多块，每块收尾都要抢两次锁
+        // （合并结果 + 写进度），还要让主线程重算一次进度条。
+        // 锁本身不贵，但**抢锁会让 worker 排队** —— 4~5 个 worker 抢同一把
+        // NSLock，每块一次碰撞，累起来就是白白等在那儿。
+        // 131072 一块：块数降到四分之一，锁碰撞和进度写同步降四分之三，
+        // 进度条仍然够细（千万级区间也有七八十段）
+        let chunk: Int64 = 131072
         let chunks = (total + chunk - 1) / chunk
         // **真没得扫就直接收工。**
         //
@@ -896,8 +971,13 @@ enum NearWorseQuery {
             return ([], "inode: 上次已扫到 \(maxInode)，这次没有新增区间（没装新 App 就不用重扫）")
         }
         let cores = ProcessInfo.processInfo.activeProcessorCount
-        // 全盘扫用 `cores - 2`（省两颗核，手机不那么热），至少 1 个
-        let workers = max(1, min(8, cores > 2 ? cores - 2 : 1))
+        // **用满核，但留一颗。**
+        //
+        // 原来固定 `cores - 2`（6 核机器只开 4 个 worker）。`fsgetpath` 的时间
+        // 几乎全花在内核路径查找上 —— 能效核一样跑得动，不占 GPU、不吃内存带宽。
+        // 主人要的是快，不是省电：放到 `cores - 1`，下限 2（单核机器也得两条线），
+        // 上限 8（再多内核调度收益就没了）
+        let workers = max(2, min(8, cores > 1 ? cores - 1 : 2))
 
         // **共享结果要加锁。** 多个 worker 同时往里写
         let lock = NSLock()
@@ -919,50 +999,70 @@ enum NearWorseQuery {
         DispatchQueue.concurrentPerform(iterations: Int(workers)) { _ in
             var localOut: [Container] = []
             var localSeen = Set<String>()
-            var buf = [CChar](repeating: 0, count: 1200)
             var localFid = fsid
-            while true {
+            var lastPct = -1
+            // **缓冲区用裸指针，不用 `withUnsafeMutableBufferPointer`。**
+            //
+            // 旧代码把 `buf.withUnsafe…` 放在**每个 inode** 里面 —— 千万次
+            // 闭包构造 + 唯一性检查 + 析构，全是纯用户态开销，一次系统调用的钱
+            // 花在包装上。现在一个 worker 分配一块，借到底
+            let raw = UnsafeMutablePointer<CChar>.allocate(capacity: 1200)
+            let cp = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, commonLen))
+            cp.update(from: commonPrefixBytes, count: commonLen)
+            defer {
+                raw.deallocate()
+                cp.deallocate()
+            }
+            let cap = 1200
+            worker: while true {
                 // 领块：同一个下标只能被一个 worker 拿到
                 lock.lock()
                 let mine = nextChunk
                 nextChunk += 1
                 lock.unlock()
-                guard mine < chunks else { break }
+                guard mine < chunks else { break worker }
                 let first = scanFrom + mine * chunk
                 let last = min(first + chunk - 1, maxInode)
                 var ino = first
                 while ino <= last {
-                    let n = buf.withUnsafeMutableBufferPointer { b in
-                        fsgetpath(b.baseAddress!, b.count, &localFid, UInt64(ino))
-                    }
+                    let n = fsgetpath(raw, cap, &localFid, UInt64(ino))
                     ino += 1
-                    guard n > 0 else { continue }
-                    // 前缀比对直接在字节数组上做，不先造 String
-                    for (i, pre) in prefixBytes.enumerated() {
-                        let hit = buf.withUnsafeBufferPointer { b -> Bool in
-                            let base = b.baseAddress!
-                            for k in 0..<pre.count where UInt8(bitPattern: base[k]) != pre[k] {
-                                return false
+                    // ① 长度预筛：一次整数比较，最便宜的一关
+                    guard n >= minPathLen, n <= maxPathLen else { continue }
+                    // ② 公共前缀：一次 memcmp（36 字节，走 SIMD）
+                    guard memcmp(raw, cp, commonLen) == 0 else { continue }
+                    // ③ 分支：三个根的首字母互不相同，一跳选中，不用轮三个
+                    let head = UInt8(bitPattern: raw[commonLen])
+                    var hitRoot = false
+                    for nd in needles where nd.first == head {
+                        var ok = n > nd.sep
+                        var k = 0
+                        while ok, k < nd.rest.count {
+                            if UInt8(bitPattern: raw[commonLen + 1 + k]) != nd.rest[k] {
+                                ok = false
+                                break
                             }
-                            // 前缀后面必须是 `/`，而且不能再有 `/`（只收直接子目录）
-                            guard UInt8(bitPattern: base[pre.count]) == UInt8(ascii: "/") else {
-                                return false
-                            }
-                            var j = pre.count + 1
-                            while base[j] != 0 {
-                                if UInt8(bitPattern: base[j]) == UInt8(ascii: "/") { return false }
+                            k += 1
+                        }
+                        // 分支名后面必须是 `/`，而且之后不能再有 `/`（只收直接子目录）
+                        if ok, UInt8(bitPattern: raw[nd.sep]) != UInt8(ascii: "/") { ok = false }
+                        if ok {
+                            var j = nd.sep + 1
+                            while j < n {
+                                if UInt8(bitPattern: raw[j]) == UInt8(ascii: "/") {
+                                    ok = false
+                                    break
+                                }
                                 j += 1
                             }
-                            return true
                         }
-                        if !hit { continue }
-                        let path = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-                        let p = norm(path)
-                        if localSeen.insert(p).inserted {
-                            localOut.append(Container(path: p, cls: 0))
-                        }
-                        _ = i
+                        if ok { hitRoot = true }
                         break
+                    }
+                    guard hitRoot else { continue }
+                    let p = norm(String(cString: raw))
+                    if localSeen.insert(p).inserted {
+                        localOut.append(Container(path: p, cls: 0))
                     }
                 }
                 // 这一块扫完：把局部的并进共享，顺便报进度
@@ -976,8 +1076,21 @@ enum NearWorseQuery {
                 let d = doneCount
                 lock.unlock()
                 // **进度写进静态值**（见 `scanProgress`）。不在这里调闭包 ——
-                // 这个块在 worker 线程上跑，闭包捕获什么都麻烦
-                Self.scanProgress = Double(d) / Double(total)
+                // 这个块在 worker 线程上跑，闭包捕获什么都麻烦。
+                //
+                // 只在**整数百分比**变化时才写：那个 setter 要抢一把 NSLock，
+                // 而主线程每秒读一次就够，中间那些小数位没人看得见
+                let frac = Double(d) / Double(total)
+                let pct = Int(frac * 100)
+                if pct != lastPct {
+                    lastPct = pct
+                    Self.scanProgress = frac
+                    // 顺手交一份「到目前找到的」—— 界面边扫边长，不是转圈等
+                    lock.lock()
+                    let snap = out
+                    lock.unlock()
+                    if !snap.isEmpty { Self.scanPartial = snap }
+                }
                 progress?(d, total)
             }
         }
