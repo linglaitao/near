@@ -1698,7 +1698,11 @@ struct ChatView: View {
             .accessibilityHint(open ? "收起步骤" : "展开步骤")
 
             if open {
-                VStack(alignment: .leading, spacing: 4) {
+                // **步骤之间别那么空。** 主人说「思考过程每条间隔太宽」——
+                // 原因是每行都 `.frame(minHeight: 44)`（HIG 的最小命中区），
+                // 而字高只有 16pt：一行撑到 44 再加 4 的间距，看着像隔了一行空白。
+                // 命中区仍在（按钮整行可点），只是把「空出来的那块」收掉
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(t.steps) { step in
                         workStepView(step)
                     }
@@ -1827,7 +1831,11 @@ struct ChatView: View {
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(Palette.faint)
             }
-            .frame(minHeight: 44)
+            // **不撑到 44。** 主人说「思考过程每条间隔太宽」——
+            // 那一行只有 16pt 的字，撑 44 之后上下各空 14pt，十步就是一屏空白。
+            // 改成 30：视觉上紧一半，整行宽度照样很大（contentShape 是整行），
+            // 手指还是点得中。**这低于 HIG 的 44** —— 是主人明确要求的取舍
+            .frame(minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
