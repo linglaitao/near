@@ -4,6 +4,8 @@ import Combine
 // `CGRect` 从 CoreGraphics 来。WebKit 会带进来，但**显式写一行更稳** ——
 // 少这一行在某些 SDK 版本上是 `cannot find 'CGRect' in scope`
 import CoreGraphics
+// 小窗快照要用 `UIImage`（`takeSnapshot` 的回调类型）
+import UIKit
 
 // MARK: - 内置浏览器（真的那一个）
 //
@@ -46,9 +48,52 @@ final class NearBrowser: NSObject, ObservableObject {
 
     private var web: WKWebView?
     private let lock = NSLock()
+    /// 聊天页右下角那个小窗用的页面快照（照鱼袋 `BrowserThumbnail`）
+    @Published private(set) var thumbnail: UIImage?
+    /// 正在拍快照（防连拍）
+    private var shooting = false
 
     private override init() {
         super.init()
+    }
+
+    /// 拍一张页面快照（给聊天页的小窗）。
+    ///
+    /// **只在主线程、页面在窗口里才拍** —— 离屏 WebView 拍出来是空的。
+    /// 拍不到就留着上一张（不清空，免得小窗闪）
+    @MainActor
+    func takeThumbnail() async {
+        guard !shooting, let w = web, w.window != nil, w.url != nil else { return }
+        shooting = true
+        defer { shooting = false }
+        let cfg = WKSnapshotConfiguration()
+        cfg.snapshotWidth = NSNumber(value: 240)
+        let img: UIImage? = await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
+            w.takeSnapshot(with: cfg) { image, _ in c.resume(returning: image) }
+        }
+        if let img { thumbnail = img }
+    }
+
+    /// 有没有开着的页面（小窗据此决定显不显示）
+    var hasPage: Bool { web != nil && !(url.isEmpty) }
+
+    /// **小窗被主人关掉了。** 关掉之后不再显示（页面还在，浏览器那一页还能看）。
+    /// 存 UserDefaults —— 重启 App 也记得他关过
+    private static let previewOffKey = "near.browser.previewOff"
+
+    var previewShown: Bool {
+        !UserDefaults.standard.bool(forKey: Self.previewOffKey)
+    }
+
+    /// 主人点了小窗的 ✕
+    func dismissPreview() {
+        UserDefaults.standard.set(true, forKey: Self.previewOffKey)
+        onMain { self.thumbnail = nil }
+    }
+
+    /// 在浏览器页里重新打开小窗（主人又要看了）
+    func showPreview() {
+        UserDefaults.standard.removeObject(forKey: Self.previewOffKey)
     }
 
     /// 主线程就跳过去，否则 async 过去
@@ -110,6 +155,8 @@ final class NearBrowser: NSObject, ObservableObject {
             if (!el) { return { ok: false, why: 'no element with that index' }; }
             var r = el.getBoundingClientRect();
             var x = r.left + r.width / 2, y = r.top + r.height / 2;
+            // **先让主人在页面上看见它在点哪儿**（指针挪过去 + 按一下）
+            if (window.__nearPointer) { window.__nearPointer(x, y, true); }
             var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y };
             try {
               // **走完整事件链。** 只调 `el.click()` 对 React/Vue 常常不生效
@@ -129,6 +176,14 @@ final class NearBrowser: NSObject, ObservableObject {
           window.__nearType = function (idx, text) {
             var el = document.querySelector('[data-near-idx="' + idx + '"]');
             if (!el) { return { ok: false, why: 'no element with that index' }; }
+            // 填字也把指针挪过去（不按）——
+            // 「它在哪填的字」跟「它点的是哪儿」是同一个问题
+            try {
+                var tr = el.getBoundingClientRect();
+                if (window.__nearPointer) {
+                    window.__nearPointer(tr.left + tr.width / 2, tr.top + tr.height / 2, false);
+                }
+            } catch (e) {}
             try { el.focus(); } catch (e) {}
             // **赋值走原生 setter。** 直接 `el.value = x` 不会触发 React 的
             // 受控组件更新（它监听的是 value 的 setter），
@@ -141,6 +196,39 @@ final class NearBrowser: NSObject, ObservableObject {
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
             return { ok: true };
+          };
+
+          // ---- 指针（AI 操控时主人能看见它在点哪儿）----
+          //
+          // 照鱼袋那套（page-agent 的 mask）：一层发光遮罩 + 一个会挪的指针。
+          // 区别是这里只做指针本身 —— 轻、不挡页面，主人本来就随时可以自己点
+          var ptr = null;
+          window.__nearPointer = function (x, y, press) {
+            if (!ptr) {
+              ptr = document.createElement('div');
+              ptr.setAttribute('data-page-agent-ignore', 'true');
+              ptr.style.cssText = [
+                'position:fixed', 'left:0', 'top:0', 'width:28px', 'height:28px',
+                'border-radius:50%', 'pointer-events:none', 'z-index:2147483647',
+                'background:rgba(20,24,29,.82)',
+                'box-shadow:0 0 0 4px rgba(20,24,29,.16), 0 2px 10px rgba(0,0,0,.35)',
+                'transition:transform .28s cubic-bezier(.22,1,.36,1), opacity .2s',
+                'opacity:0', 'transform:translate(-14px,-14px)'
+              ].join(';');
+              (document.body || document.documentElement).appendChild(ptr);
+            }
+            // 圆心对准坐标（指针本身 28px，所以要减 14）
+            ptr.style.left = (x - 14) + 'px';
+            ptr.style.top = (y - 14) + 'px';
+            ptr.style.opacity = '1';
+            if (press) {
+              ptr.style.transform = 'translate(0,0) scale(.72)';
+              setTimeout(function () { ptr.style.transform = 'translate(0,0) scale(1)'; }, 160);
+            } else {
+              ptr.style.transform = 'translate(0,0) scale(1)';
+            }
+            clearTimeout(ptr.__nearHide);
+            ptr.__nearHide = setTimeout(function () { ptr.style.opacity = '0'; }, 1600);
           };
         })();
         """

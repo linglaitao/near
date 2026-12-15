@@ -29,6 +29,26 @@ struct BrowserPage: View {
             whatItIs
             addressCard
             pageCard
+            // **小窗被关了的话，在这儿能重新打开**（主人原话：关掉预览可在浏览器里开回来）
+            if browser.hasPage && !browser.previewShown {
+                Button {
+                    browser.showPreview()
+                    toast("聊天页右下角的小窗又开回来了")
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.system(.footnote))
+                        Text("在聊天页显示预览小窗")
+                            .font(.system(.footnote, weight: .medium))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Palette.ink)
+                    .padding(14)
+                    .contentCard(radius: 18)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+            }
             elementsCard
 
             Text("这个 WebView 是常驻的：模型在这个会话里打开过的页面会一直留着，"

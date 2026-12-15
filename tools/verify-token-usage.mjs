@@ -96,8 +96,8 @@ const cases = [
   {
     name: "⑧ 空会话不归零（残留上一条会话的数）",
     usage,
-    // 把空会话分支里**两行归零**都删掉（只删一行另一行还在，断言会假绿）
-    perm: perm.replace(/usage = NearTokenUsage\(\)\n(\s*)if let app = AppStore\.shared \{ app\.usagePercent = nil \}\n(\s*)return/,
+    // 把空会话分支里**三行归零**都删掉（只删一行别的还在，断言会假绿）
+    perm: perm.replace(/usage = NearTokenUsage\(\)\n\s*if let app = AppStore\.shared \{\n\s*app\.usagePercent = nil\n\s*app\.usageDetail = NearTokenUsage\(\)\n\s*\}\n\s*return/,
                        "return"),
     store, view, data,
     want: { zeroOnEmpty: false },
@@ -111,7 +111,9 @@ const cases = [
   {
     name: "⑩ 算不出来也写死一个百分比",
     usage, perm, store,
-    view: view.replace("if let frac = store.usageFraction", "if true"),
+    // **两处都要换掉**：圆脸那行 + 顶栏胶囊各有一处 `if let frac = store.usageFraction`，
+    // 只换第一处第二处还立着，判据就永远绿（刚加顶栏胶囊时栽过）
+    view: view.split("if let frac = store.usageFraction").join("if true"),
     data,
     want: { noFakePct: false },
   },

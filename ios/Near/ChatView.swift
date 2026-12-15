@@ -57,6 +57,11 @@ struct ChatView: View {
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
+    /// **浏览器小窗**（照鱼袋的 BrowserThumbnail）。
+    /// 盯着它：页面快照更新时小窗要跟着重画
+    @ObservedObject private var browser = NearBrowser.shared
+    /// 点小窗 → 展开内置浏览器那一页
+    @State private var showBrowser = false
     @State private var showEngineUI = false
 
     private var engineReady: Bool {
@@ -64,6 +69,8 @@ struct ChatView: View {
     }
 
     @State private var showPlus = false
+    /// 上下文用量明细那张 sheet（顶栏胶囊点开）
+    @State private var showUsageSheet = false
     @State private var showModePanel = false
     @State private var showWorkspacePicker = false
     /// 加号面板里「模型」「访问模式」就地展开，不跳设置页
@@ -320,6 +327,14 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        // **上下文用量明细**（顶栏那个百分比胶囊点开）。
+        // 全部照 `EnginePermission.shared.usage` 的引擎真值 ——
+        // 本地一个字不算：没读到的字段显示「—」，不写 0
+        .sheet(isPresented: $showUsageSheet) {
+            usageSheet(store.usageDetail)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
         .onChange(of: showModePanel) { _ in
             // 原来这里写 `store.sheetOpen`（「底栏让位」的开关）。
             // 底栏已经交给系统 `TabView`，那个字段全项目没人读，已删
@@ -365,6 +380,20 @@ struct ChatView: View {
         }
         .fullScreenCover(isPresented: $showEngineUI) {
             EngineWebPage(engine: engine, close: { showEngineUI = false })
+        }
+        // **浏览器那一页**（点右下角小窗摊开）
+        .fullScreenCover(isPresented: $showBrowser) {
+            NavigationStack {
+                ScrollView { BrowserPage(toast: { pushToast($0) }) }
+                    .background(Palette.wash)
+                    .navigationTitle("内置浏览器")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("完成") { showBrowser = false }
+                        }
+                    }
+            }
         }
         .fileImporter(
             isPresented: $showFilePicker,
@@ -583,6 +612,19 @@ struct ChatView: View {
             topBar
                 .zIndex(10)
 
+            // **浏览器小窗（右下角，照鱼袋的 BrowserThumbnail）。**
+            //
+            // 主人原话：「内置浏览器参考鱼袋的，ai 操控的时候显示个鼠标，
+            // 打开网页右下角有小窗和鱼袋一样」。
+            //
+            // 小窗只在**有页面开着**时出现；点它摊开浏览器那一页。
+            // 层级放在 topBar(10) 之下、消息层(2) 之上 → zIndex 6：
+            // 它压消息（不然看不见），但不压顶栏和面板
+            if browser.hasPage && browser.previewShown {
+                browserThumb
+                    .zIndex(6)
+            }
+
             // **输入条不再叠在 ZStack 里。**
             //
             // 原来它靠 `frame(maxHeight: .infinity, alignment: .bottom)` 自己贴底，
@@ -612,6 +654,84 @@ struct ChatView: View {
         }
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
+    }
+
+    // MARK: - 浏览器小窗（右下角）
+
+    /// **小窗 = 一张页面快照**（照鱼袋 `BrowserThumbnail`）。
+    ///
+    /// 规格也照它：112×140 的盒子、最多 2.2:1 的瘦长截取、右上角 ✕ 是「关掉预览」
+    /// （不是关页面）、点一下摊开浏览器那一页。
+    ///
+    /// **只在有页面开着时才有**（`browser.hasPage`）—— 空 WebView 摆个小窗
+    /// 只会让主人以为浏览器在跑
+    private var browserThumb: some View {
+        let box = CGSize(width: 112, height: 140)
+        // 有快照就按它的形状缩到盒子里；没快照就按手机的 9:17
+        let size: CGSize = {
+            guard let img = browser.thumbnail, img.size.width > 0, img.size.height > 0 else {
+                let s = min(box.width / 9, box.height / 17)
+                return CGSize(width: (9 * s).rounded(), height: (17 * s).rounded())
+            }
+            let s = min(box.width / img.size.width, box.height / img.size.height)
+            return CGSize(width: (img.size.width * s).rounded(),
+                          height: (img.size.height * s).rounded())
+        }()
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        return Button {
+            Haptics.tap()
+            showBrowser = true
+        } label: {
+            ZStack {
+                if let img = browser.thumbnail {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                } else {
+                    Palette.cardSoft
+                    Image(systemName: "globe")
+                        .font(.system(.title3, weight: .light))
+                        .foregroundStyle(Palette.dimFaint)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
+            Button {
+                Haptics.tap()
+                NearBrowser.shared.dismissPreview()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Palette.dimSoft)
+                    .frame(width: 20, height: 20)
+                    .background(Palette.card, in: Circle())
+                    .overlay(Circle().strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+            }
+            .buttonStyle(.plain)
+            .offset(x: 8, y: -8)
+            .accessibilityLabel("关掉小窗")
+        }
+        .padding(.trailing, 18)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
+        // **小窗开着的时候拍快照。** 不在页面上就不拍（`takeThumbnail` 里判了）
+        .task {
+            while !Task.isCancelled {
+                await NearBrowser.shared.takeThumbnail()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
     }
 
     private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
@@ -1517,6 +1637,110 @@ struct ChatView: View {
         }
     }
 
+    // MARK: - 上下文用量明细（顶栏胶囊点开）
+
+    /// **明细页 —— 全部照引擎的 `tokenUsage` / `contextBreakdown` / `contextPressure`。**
+    ///
+    /// 规矩跟别处一样：**没读到写「—」，不写 0。** 引擎没给 `contextWindow`
+    /// 就整块不显示百分比（猫腻在这儿：没有分母算出来的百分比是编的）。
+    private func usageSheet(_ u: NearTokenUsage) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if u.isEmpty {
+                        Text("引擎还没报用量 —— 等这一轮跑完就有了")
+                            .font(.system(.footnote))
+                            .foregroundStyle(Palette.dimFaint)
+                            .padding(.top, 24)
+                    } else {
+                        // 占了多少：有窗口才给百分比
+                        if let frac = u.windowFraction, let w = u.contextWindow {
+                            let used = u.projectedTokens ?? u.pressureTokens ?? u.surfaceTokens ?? 0
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("上下文已用")
+                                        .font(.system(.footnote, weight: .medium))
+                                        .foregroundStyle(Palette.ink)
+                                    Spacer()
+                                    Text("\(Int((frac * 100).rounded()))%")
+                                        .font(.system(.title3, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(frac >= 0.85 ? Palette.warn : Palette.ink)
+                                }
+                                ProgressView(value: frac)
+                                    .tint(frac >= 0.85 ? Palette.warn : Palette.ink)
+                                Text("\(NearTokenUsage.num(used)) / \(NearTokenUsage.num(w)) token")
+                                    .font(.system(.caption2))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Palette.dim)
+                            }
+                            .padding(14)
+                            .contentCard(radius: 18)
+                        }
+
+                        // 累计
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("这一轮累计")
+                                .font(.system(.caption))
+                                .foregroundStyle(Palette.dim)
+                                .padding(.bottom, 6)
+                            row("输入", NearTokenUsage.num(u.inputTotal))
+                            row("输出", NearTokenUsage.num(u.outputTokens))
+                            row("命中缓存", NearTokenUsage.num(u.cacheReadTokens))
+                            row("写缓存", NearTokenUsage.num(u.cacheWriteTokens))
+                        }
+                        .padding(14)
+                        .contentCard(radius: 18)
+
+                        // 留存上下文按性质拆开
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("当前上下文按性质拆开")
+                                .font(.system(.caption))
+                                .foregroundStyle(Palette.dim)
+                                .padding(.bottom, 6)
+                            row("系统提示", NearTokenUsage.num(u.systemTokens))
+                            row("工具定义", NearTokenUsage.num(u.toolsTokens))
+                            row("对话正文", NearTokenUsage.num(u.messageTokens))
+                            row("合计", NearTokenUsage.num(u.surfaceTokens))
+                        }
+                        .padding(14)
+                        .contentCard(radius: 18)
+
+                        Text("全部数字来自引擎的 session/projections（tokenUsage / contextBreakdown / contextPressure）。"
+                             + "本地一个字不算 —— 没读到的显示「—」。")
+                            .font(.system(.caption2))
+                            .foregroundStyle(Palette.dimFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Palette.wash)
+            .navigationTitle("上下文用量")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showUsageSheet = false }
+                }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(.footnote))
+                .foregroundStyle(Palette.dim)
+            Spacer()
+            Text(value)
+                .font(.system(.footnote, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Palette.ink)
+        }
+        .frame(minHeight: 30)
+    }
+
     /// 长按预览用的那一份。
     ///
     /// 只画正文和图片数，不画思考块、不画工具行 —— 预览是「你按的是哪条」，
@@ -2320,6 +2544,30 @@ struct ChatView: View {
                             Label("新会话", systemImage: "square.and.pencil")
                         }
                     }
+
+                // **上下文用量胶囊**（主人：「上下文显示放聊天页方便」）。
+                //
+                // 常驻在顶栏 —— 以前那百分比只挂在圆脸下面、而且 `faceStatus`
+                // 只在「正在跑」时非空，跑完就没了。这里随时能看，点一下弹明细。
+                // 没有引擎读数时整个不显示（不摆一个 0% 糊人）
+                if let frac = store.usageFraction {
+                    Button {
+                        Haptics.tap()
+                        showUsageSheet = true
+                    } label: {
+                        Text("\(Int((frac * 100).rounded()))%")
+                            .font(.system(.caption2, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(frac >= 0.85 ? Palette.warn : Palette.dimSoft)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(.white.opacity(0.55)))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7))
+                    }
+                    .buttonStyle(GlassPressStyle())
+                    .offset(y: 3)
+                    .accessibilityLabel("上下文已用 \(Int((frac * 100).rounded()))%，点开看明细")
+                }
 
                 Spacer()
 

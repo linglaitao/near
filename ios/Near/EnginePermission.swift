@@ -159,7 +159,10 @@ final class EnginePermission: ObservableObject {
             workingDirectory = nil
             // 空会话没有投影 → 用量归零，别留着上一条会话的数字
             usage = NearTokenUsage()
-            if let app = AppStore.shared { app.usagePercent = nil }
+            if let app = AppStore.shared {
+                app.usagePercent = nil
+                app.usageDetail = NearTokenUsage()
+            }
             return
         }
         guard let base = NearEngine.shared.baseUrl,
@@ -197,6 +200,8 @@ final class EnginePermission: ObservableObject {
             if let app = AppStore.shared {
                 let f = usage.windowFraction
                 if app.usagePercent != f { app.usagePercent = f }
+                // 整份也抄过去：聊天页那个胶囊要显示输入/输出/缓存和窗口
+                if app.usageDetail != usage { app.usageDetail = usage }
             }
             lastError = nil
         } catch {

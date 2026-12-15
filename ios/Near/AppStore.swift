@@ -630,6 +630,14 @@ final class AppStore: ObservableObject {
     /// 这里只存不改 —— 存的是引擎真值算出来的比例，不是本地估的数
     @Published var usagePercent: Double?
 
+    /// **用量明细（给聊天页那个胶囊用的）。**
+    ///
+    /// 以前只有 `usagePercent` 一个数、而且只在「正在跑」时挂在圆脸那行尾巴上 ——
+    /// 停下来就看不见了。主人说「上下文显示放聊天页方便」，所以把整份
+    /// `NearTokenUsage`（输入/输出/缓存/三块拆分/窗口）也抄一份到这儿，
+    /// 聊天页随时能看
+    @Published var usageDetail: NearTokenUsage = NearTokenUsage()
+
     // `pickedModeValue` 整块删了。
     //
     // 它原本是「主人选了就压过引擎回读」的本地覆盖层，持久化在
