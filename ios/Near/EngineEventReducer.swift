@@ -427,6 +427,28 @@ final class EngineEventReducer {
                 delta.compactNote = "上下文裁掉 \(NearTokenUsage.num(cut)) 个 token 的旧记录"
             }
 
+        case "turn/error":
+            // **引擎侧的硬失败要说话。**
+            //
+            // 以前 `turn/error` 落进 `default:`，只往 `unknownTypes` 记一笔 ——
+            // 界面上一个字都不显示，主人看到的就是「会话直接用不了，断了」，
+            // 而引擎其实已经把原因写在事件里了。
+            //
+            // 实测的一种：`Previous tool results require reconciliation before
+            // another step` —— 意思是**上一轮有工具调用的结果没配对**（结果没
+            // 送回来 / 送晚了 / 通道被掐），引擎拒绝继续。这种只能在引擎侧
+            // 或会话侧收场，界面上唯一能做的是**把原话说出来 + 给一条自救的路**
+            let raw = event.data["error"] ?? event.data["reason"]
+                ?? event.data["message"] ?? event.data
+            let why = EngineChatService.oneLine(Self.errorLine(raw), limit: 120)
+            state = .failed(reason: why)
+            if why.contains("reconciliation") || why.contains("tool result") {
+                delta.compactNote = "这一轮断了：引擎说上一轮的工具结果没对上（\(why)）。"
+                    + "开个新会话能接着聊；这个会话里的一次工具调用没收尾，引擎不肯往下走"
+            } else {
+                delta.compactNote = "这一轮引擎报错了：\(why)"
+            }
+
         default:
             // 引擎内部账本 / 给模型的系统提示 / 投影快照 —— 都不上气泡。
             // 但**要留痕**：记进 unknownTypes，调试面板能看见
