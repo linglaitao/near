@@ -21,8 +21,11 @@ const rules = {
     /private static var progressValue: Double\?/.test(s) &&
     /static var scanProgress: Double\?/.test(s) &&
     /progressLock\.lock\(\)/.test(s),
+  // 进度由主线程轮询搬进 @Published（不是 worker 直接写 @State）。
+  // **轮询间隔不再写死 250ms**：降到 1 秒一次、只在整数百分比变化时才写，
+  // 因为 `@Published` 每写一次就整页重算（见 NearSandboxScan.pump 注释）
   pumping: (p) =>
-    /NearWorseQuery\.scanProgress/.test(p) && /Task\.sleep\(nanoseconds: 250_000_000\)/.test(p),
+    /NearWorseQuery\.scanProgress/.test(p) && /Task\.sleep\(nanoseconds:/.test(p),
 };
 
 const cases = [

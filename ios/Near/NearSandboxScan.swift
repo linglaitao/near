@@ -78,14 +78,25 @@ final class NearSandboxScan: ObservableObject {
         NearWorseQuery.scanProgress = nil
 
         // 进度搬运：主线程轮询。后台 worker 写带锁静态值，这里搬进 @Published
+        //
+        // **别 250ms 一次。** `inodeProgress` 是 `@Published`，而 `SettingsView`
+        // 和 `SandboxPage` 都是整个订阅这个对象的 —— 每次写都会让整页 body
+        // 重算（`SandboxPage.prereqCard` 还会再跑一遍 `NearSandboxProbe.measure()`）。
+        // 扫描几十分钟期间每秒 4 次整页重算 = 主人说的「运行起来卡卡的」。
+        // 现在 1 秒一次、而且只在**整数百分比**变化时才写
         pump = Task { @MainActor [weak self] in
+            var lastPct = -1
             while !Task.isCancelled {
                 guard let self else { return }
                 if let v = NearWorseQuery.scanProgress {
-                    let r = (v * 100).rounded() / 100
-                    if self.inodeProgress != r { self.inodeProgress = r }
+                    let pct = Int((v * 100).rounded())
+                    if pct != lastPct {
+                        lastPct = pct
+                        let r = Double(pct) / 100
+                        if self.inodeProgress != r { self.inodeProgress = r }
+                    }
                 }
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
 

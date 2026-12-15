@@ -83,6 +83,98 @@ struct NearBrowserWebView: UIViewRepresentable {
     }
 }
 
+// MARK: - 聊天页右下角的小窗
+//
+// 照鱼袋 `BrowserThumbnail`：112×140 的盒子、页面快照、点一下摊开浏览器页、
+// 右上角 ✕ 只关预览不关页面。
+//
+// **自己观察 NearBrowser、自己起快照循环。** 不能让 ChatView 观察 ——
+// 那 2 秒一次的 `@Published thumbnail` 会把整张聊天页的 body 每次都重算
+// （`rows` 是 O(items) 的计算属性，长会话直接卡成幻灯片）。
+// 观察圈缩到这个小视图里，重算的也只有它。
+struct BrowserThumbView: View {
+
+    var onTap: () -> Void
+
+    @ObservedObject private var browser = NearBrowser.shared
+
+    private static let box = CGSize(width: 112, height: 140)
+
+    var body: some View {
+        // 没有页面、或者主人关掉了预览 → 整块不画（不留一个地球占着位置）
+        if browser.hasPage && browser.previewShown {
+            thumb
+        }
+    }
+
+    private var thumb: some View {
+        let size: CGSize = {
+            guard let img = browser.thumbnail, img.size.width > 0, img.size.height > 0 else {
+                let s = min(Self.box.width / 9, Self.box.height / 17)
+                return CGSize(width: (9 * s).rounded(), height: (17 * s).rounded())
+            }
+            let s = min(Self.box.width / img.size.width, Self.box.height / img.size.height)
+            return CGSize(width: (img.size.width * s).rounded(),
+                          height: (img.size.height * s).rounded())
+        }()
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        return Button {
+            Haptics.tap()
+            onTap()
+        } label: {
+            ZStack {
+                if let img = browser.thumbnail {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                } else {
+                    Palette.cardSoft
+                    Image(systemName: "globe")
+                        .font(.system(.title3, weight: .light))
+                        .foregroundStyle(Palette.dimFaint)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
+            Button {
+                Haptics.tap()
+                NearBrowser.shared.dismissPreview()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Palette.dimSoft)
+                    .frame(width: 20, height: 20)
+                    .background(Palette.card, in: Circle())
+                    .overlay(Circle().strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+            }
+            .buttonStyle(.plain)
+            .offset(x: 8, y: -8)
+            .accessibilityLabel("关掉小窗")
+        }
+        .padding(.trailing, 18)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
+        // **小窗开着的时候拍快照。** 不在页面上就不拍（`takeThumbnail` 里判了）
+        .task {
+            while !Task.isCancelled {
+                await NearBrowser.shared.takeThumbnail()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+}
+
 // MARK: - 浏览器页里那块「真页面」
 //
 // 有页面开着就显示页面；还没打开就只留提示 —— 不摆一个空白 WebView，

@@ -57,10 +57,12 @@ struct ChatView: View {
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
-    /// **浏览器小窗**（照鱼袋的 BrowserThumbnail）。
-    /// 盯着它：页面快照更新时小窗要跟着重画
-    @ObservedObject private var browser = NearBrowser.shared
-    /// 点小窗 → 展开内置浏览器那一页
+    /// 点小窗 → 展开内置浏览器那一页。
+    ///
+    /// **不再在这里观察 `NearBrowser`**：小窗每 2 秒拍一张页面快照、写一次
+    /// `@Published thumbnail`，ChatView 观察它就会让整张聊天页每 2 秒全量
+    /// 重算（`rows` 是 O(items) 计算属性，长会话直接卡）。观察和快照循环
+    /// 都搬进 `BrowserThumbView` 自己了
     @State private var showBrowser = false
     @State private var showEngineUI = false
 
@@ -619,11 +621,14 @@ struct ChatView: View {
             //
             // 小窗只在**有页面开着**时出现；点它摊开浏览器那一页。
             // 层级放在 topBar(10) 之下、消息层(2) 之上 → zIndex 6：
-            // 它压消息（不然看不见），但不压顶栏和面板
-            if browser.hasPage && browser.previewShown {
-                browserThumb
-                    .zIndex(6)
-            }
+            // 它压消息（不然看不见），但不压顶栏和面板。
+            //
+            // **这里不再读 `browser`** —— 它自己是 `@ObservedObject`，
+            // 读一下就等于把整张聊天页挂到那 2 秒一次的快照上（body 每 2 秒
+            // 重算一遍，`rows` 又是个 O(items) 的计算属性）。可见性和快照
+            // 都住在 `BrowserThumbView` 里，只有它自己重算
+            browserThumb
+                .zIndex(6)
 
             // **输入条不再叠在 ZStack 里。**
             //
@@ -666,72 +671,12 @@ struct ChatView: View {
     /// **只在有页面开着时才有**（`browser.hasPage`）—— 空 WebView 摆个小窗
     /// 只会让主人以为浏览器在跑
     private var browserThumb: some View {
-        let box = CGSize(width: 112, height: 140)
-        // 有快照就按它的形状缩到盒子里；没快照就按手机的 9:17
-        let size: CGSize = {
-            guard let img = browser.thumbnail, img.size.width > 0, img.size.height > 0 else {
-                let s = min(box.width / 9, box.height / 17)
-                return CGSize(width: (9 * s).rounded(), height: (17 * s).rounded())
-            }
-            let s = min(box.width / img.size.width, box.height / img.size.height)
-            return CGSize(width: (img.size.width * s).rounded(),
-                          height: (img.size.height * s).rounded())
-        }()
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-
-        return Button {
-            Haptics.tap()
-            showBrowser = true
-        } label: {
-            ZStack {
-                if let img = browser.thumbnail {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                } else {
-                    Palette.cardSoft
-                    Image(systemName: "globe")
-                        .font(.system(.title3, weight: .light))
-                        .foregroundStyle(Palette.dimFaint)
-                }
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
-            // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
-            Button {
-                Haptics.tap()
-                NearBrowser.shared.dismissPreview()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Palette.dimSoft)
-                    .frame(width: 20, height: 20)
-                    .background(Palette.card, in: Circle())
-                    .overlay(Circle().strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-            }
-            .buttonStyle(.plain)
-            .offset(x: 8, y: -8)
-            .accessibilityLabel("关掉小窗")
-        }
-        .padding(.trailing, 18)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
-        // **小窗开着的时候拍快照。** 不在页面上就不拍（`takeThumbnail` 里判了）
-        .task {
-            while !Task.isCancelled {
-                await NearBrowser.shared.takeThumbnail()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
+        // **小窗抽成独立 View：它自己观察 NearBrowser。**
+        //
+        // 以前 `ChatView` 自己 `@ObservedObject browser`，而小窗每 2 秒拍一张
+        // 快照写 `@Published thumbnail` → **整张聊天页的 body 每 2 秒重算一遍**
+        // （rows 是 O(items) 的计算属性，一重算就全量扫）。现在快照只重算这个小窗
+        BrowserThumbView(onTap: { showBrowser = true })
     }
 
     private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {

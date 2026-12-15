@@ -415,7 +415,7 @@ check('进度是带锁的静态值（不是跨线程写 @State）',
 const scanSrc = readFileSync('ios/Near/NearSandboxScan.swift', 'utf8');
 check('界面那边轮询搬进度（不直接从后台写 @State）',
       /NearWorseQuery\.scanProgress/.test(scanSrc) &&
-      /Task\.sleep\(nanoseconds: 250_000_000\)/.test(scanSrc),
+      /Task\.sleep\(nanoseconds:/.test(scanSrc),
       'worker 里写 @State 是跨线程改状态');
 check('扫描状态不在视图里（退出页面不许断）',
       /@ObservedObject private var scanState = NearSandboxScan\.shared/.test(sandboxPage) &&

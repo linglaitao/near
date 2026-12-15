@@ -19,7 +19,7 @@ const rules = {
     !/private func scan\(allowInode/.test(p),
   // 进度轮询在单例里
   pumpInSingleton: (s) =>
-    /NearWorseQuery\.scanProgress/.test(s) && /Task\.sleep\(nanoseconds: 250_000_000\)/.test(s),
+    /NearWorseQuery\.scanProgress/.test(s) && /Task\.sleep\(nanoseconds:/.test(s),
   // 设置页显示进度（剥注释 —— 解释里也有这个名字）
   pageShows: (v) =>
     /NearSandboxScan\.shared\.summary/.test(
@@ -48,8 +48,11 @@ const cases = [
   {
     name: "③ 进度轮询搬回视图",
     page: page0, mcp: mcp0, view: view0,
-    scan: scan0.replace("NearWorseQuery.scanProgress", "unusedProgress")
-               .replace("Task.sleep(nanoseconds: 250_000_000)", "Task.sleep(nanoseconds: 1)"),
+    // **两个锚点都换掉、而且要 replaceAll**（`replace` 只换第一个匹配，
+    // 文件里 `NearWorseQuery.scanProgress` 出现不止一次，换完还有剩 → 假绿）
+    scan: scan0
+      .replaceAll("NearWorseQuery.scanProgress", "unusedProgress")
+      .replaceAll("Task.sleep(nanoseconds:", "Task.pause(nanoseconds:"),
     want: { pumpInSingleton: false },
   },
   {
