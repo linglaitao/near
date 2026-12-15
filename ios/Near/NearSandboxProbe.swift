@@ -47,7 +47,14 @@ enum NearSandboxProbe {
         "container_copy_sandbox_token"
     ]
 
-    struct Report {
+    /// `Sendable`：这份报告要能从后台线程交回界面。
+    ///
+    /// **量一次很贵**：`measure()` 里 `dlopen(managerPath, RTLD_NOW)` 会把
+    /// containermanager 那份私有 dylib 真加载一遍、解析全部符号，收尾再 `dlclose`
+    /// 卸掉。原来 `SandboxPage.prereqCard` 在 body 里直接调它 ——
+    /// 而那个页面订阅着扫描单例，**扫描期间每秒都要重算一次 body**，
+    /// 等于每秒在主线程重载/卸载一次 dylib。主人说的「卡卡的」有一份是它
+    struct Report: Sendable {
         /// 签名里到底有哪些 App Group。**空数组 = 真没带，这条路彻底不通**
         var signedGroups: [String] = []
         /// 这些 group 的容器路径；打不开的给 nil（不影响，worse_query 会自己建）

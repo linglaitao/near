@@ -30,13 +30,27 @@ const rules = {
   // instructions 列名单
   roster: (m) =>
     /NearAbilityRegistry\.all\.map\(\\\.name\)/.test(m) && /You have \\\(names\.count\) tools/.test(m),
+  // **前提卡只量一次**（主人报「运行起来卡卡的」时查出来的）
+  //
+  // `measure()` 里 `dlopen(RTLD_NOW)` + 8 个 dlsym + `dlclose` = 真加载一份
+  // 私有 dylib 再卸掉。写在视图 body 里，就跟着 body 一起重算 ——
+  // 而这个页面订阅着扫描单例，扫描期间每秒重算一次
+  probeOnce: (p) => {
+    if (!/NearSandboxProbe\.measure\(\)/.test(p)) return false;   // 量必须真的发生
+    const i = p.indexOf("private var prereqCard");
+    if (i < 0) return false;
+    // 但**不许**出现在 prereqCard 里（那一段是 body 的一部分）
+    const seg = p.slice(i, i + 1200);
+    return !/NearSandboxProbe\.measure\(\)/.test(seg);
+  },
 };
 
 const cases = [
   {
     name: "① 现状",
     page: page0, scan: scan0, mcp: mcp0, view: view0,
-    want: { outOfView: true, pumpInSingleton: true, pageShows: true, mainActor: true, roster: true },
+    want: { outOfView: true, pumpInSingleton: true, pageShows: true, mainActor: true,
+            roster: true, probeOnce: true },
   },
   {
     name: "② 扫描状态搬回视图（退出就断，上一版的写法）",
@@ -79,6 +93,21 @@ const cases = [
     mcp: mcp0.replace("You have \\(names.count) tools", "You have tools"),
     want: { roster: false },
   },
+  {
+    name: "⑦ 前提卡又在 body 里直接 measure（扫描期间每秒重载一次 dylib）",
+    page: page0.replace(
+      "            if let probe {\n                prereqRows(probe)",
+      "            if let probe {\n                let _ = NearSandboxProbe.measure()\n                prereqRows(probe)"
+    ),
+    scan: scan0, mcp: mcp0, view: view0,
+    want: { probeOnce: false },
+  },
+  {
+    name: "⑧ 前提根本不量（摆一屏假红叉）",
+    page: page0.replaceAll("NearSandboxProbe.measure()", "NearSandboxProbe.Report()"),
+    scan: scan0, mcp: mcp0, view: view0,
+    want: { probeOnce: false },
+  },
 ];
 
 let bad = 0;
@@ -89,6 +118,7 @@ for (const c of cases) {
     pageShows: rules.pageShows(c.view),
     mainActor: rules.mainActor(c.view),
     roster: rules.roster(c.mcp),
+    probeOnce: rules.probeOnce(c.page),
   };
   for (const k of Object.keys(c.want)) {
     const ok = got[k] === c.want[k];
@@ -103,6 +133,8 @@ const sanity = [
   ["④ 的替换真的改了", cases[3].view !== view0],
   ["⑤ 的替换真的改了", cases[4].view !== view0],
   ["⑥ 的替换真的改了", cases[5].mcp !== mcp0],
+  ["⑦ 的替换真的改了", cases[6].page !== page0],
+  ["⑧ 的替换真的改了", cases[7].page !== page0],
 ];
 for (const [name, ok] of sanity) {
   if (!ok) bad++;
@@ -113,4 +145,4 @@ if (bad) {
   console.log(`\n反向验证没过 ${bad} 项 —— 判据不可信`);
   process.exit(1);
 }
-console.log("\n反向验证通过：五条判据会真的红");
+console.log("\n反向验证通过：六条判据会真的红");

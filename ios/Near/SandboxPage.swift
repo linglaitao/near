@@ -49,6 +49,15 @@ struct SandboxPage: View {
     /// 打开开关前的二次确认
     @State private var confirmOn = false
 
+    /// **量好的前提，只量一次。**
+    ///
+    /// 原来 `prereqCard` 直接在 body 里调 `NearSandboxProbe.measure()`。
+    /// 那个函数里是 `dlopen(…, RTLD_NOW)` + 八个 `dlsym` + `dlclose` ——
+    /// 真把一份私有 dylib 加载一遍再卸掉。而这个页面订阅着 `scanState`，
+    /// **扫描期间每秒重算一次 body**，也就是每秒在主线程上重载/卸载一次 dylib。
+    /// 现在只在进来时量一次（还挪到后台线程），结果存这儿
+    @State private var probe: NearSandboxProbe.Report?
+
     private var containers: [NearWorseQuery.Container] { scanState.containers }
     private var scanError: String? { scanState.scanError }
     private var trail: [String] { scanState.trail }
@@ -79,6 +88,14 @@ struct SandboxPage: View {
         .task {
             if enabled && !scanState.scanning && scanState.containers.isEmpty {
                 scanState.start()
+            }
+            // 前提只量一次。**放后台**：dlopen + 八个 dlsym + dlclose
+            // 会抢主线程几十毫秒，扫描期间这个页面每秒都会被重算
+            if probe == nil {
+                let measured = await Task.detached(priority: .utility) {
+                    NearSandboxProbe.measure()
+                }.value
+                probe = measured
             }
         }
         .onChange(of: enabled) { on in
@@ -163,7 +180,24 @@ struct SandboxPage: View {
     /// 这一块的数据来自 `NearSandboxProbe`（只 dlsym 查符号，**不调任何私有 API**），
     /// 跟「系统权限」页那份是同一套口径
     private var prereqCard: some View {
-        let r = NearSandboxProbe.measure()
+        Group {
+            if let probe {
+                prereqRows(probe)
+            } else {
+                // 量着的那一瞬别摆一屏红叉 —— 会让人以为「前提全断了」
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.7)
+                    Text("正在量前提…")
+                        .font(.system(.caption))
+                        .foregroundStyle(Palette.dim)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    private func prereqRows(_ r: NearSandboxProbe.Report) -> some View {
         let rows: [(ok: Bool, title: String, detail: String)] = [
             // **系统版本排第一。** 它是前提，比签名更前置：
             // 封掉的版本上后面几项全绿也没用

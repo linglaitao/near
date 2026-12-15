@@ -541,14 +541,20 @@ check('沙盒页把前提画进 body（不是只定义了函数）',
         return /\bprereqCard\b/.test(seg);
       })(),
       '定义了却没画 = 主人还是只看得到「0 个容器」');
-check('前提卡里真的量了（调 NearSandboxProbe.measure）',
+check('前提卡真的量了，而且**只量一次**（不在 body 里同步 measure）',
       (() => {
+        // 量必须真的发生
+        if (!/NearSandboxProbe\.measure\(\)/.test(sandboxPage)) return false;
+        // 但**不许**出现在 `prereqCard` 里 —— 那一段是视图 body 的一部分，
+        // 而这个页面订阅着扫描单例，扫描期间每秒重算一次 body；
+        // `measure()` 里有 `dlopen(RTLD_NOW)` + 8 个 dlsym + `dlclose`，
+        // 等于每秒在主线程重载并卸载一份私有 dylib
         const i = sandboxPage.indexOf('private var prereqCard');
         if (i < 0) return false;
-        const seg = sandboxPage.slice(i, i + 400);
-        return /NearSandboxProbe\.measure\(\)/.test(seg);
+        const seg = sandboxPage.slice(i, i + 1200);
+        return !/NearSandboxProbe\.measure\(\)/.test(seg);
       })(),
-      '卡片画了但没量，等于一张空卡');
+      '卡片画了但没量等于一张空卡；量在 body 里则每帧重载一次 dylib');
 
 console.log(ok ? '\n全部通过' : '\n有失败项');
 process.exit(ok ? 0 : 1);
