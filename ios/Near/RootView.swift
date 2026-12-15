@@ -10,6 +10,11 @@ struct RootView: View {
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
     @Environment(\.scenePhase) private var phase
+    /// 上一次真正在后台过（`inactive` 不算）。下拉通知中心、来电、切 App 过程中
+    /// 都会先 `.inactive` 再 `.active`，那不是「回前台」，不该触发重连
+    @State private var wasBackground = false
+    /// 回前台那趟对齐（connect + restoreRunningState）的句柄。连续抖动只留最后一次
+    @State private var foregroundTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -38,10 +43,24 @@ struct RootView: View {
             AppVisibility.isForeground = (p == .active)
             switch p {
             case .background:
+                wasBackground = true
                 // 争取几十秒把会话写完，别让写入卡在被挂起的半路
                 BackgroundKeeper.shared.enterBackground()
             default:
                 BackgroundKeeper.shared.enterForeground()
+                // **只有「真从后台回来」才做那趟对齐。**
+                //
+                // `default` 以前把 `.inactive` 也包进来：下拉通知中心、来电、
+                // 切 App 的一瞬间都会 `.active → .inactive → .active`，每次都
+                // 开一个 Task 去 `connect()` + `restoreRunningState()` ——
+                // 几个 Task 叠着排队，`refreshSessions(force: true)` 串行等
+                // 15 秒超时，界面上就是主人说的「切个后台回来直接卡住，
+                // 只有加载圈在转」。现在只认 `.active` 且之前真进过后台
+                guard p == .active, wasBackground else { return }
+                wasBackground = false
+
+                // 先取消上一趟没跑完的，只留最后一次（连抖几下不堆任务）
+                foregroundTask?.cancel()
                 // **回到前台先看一眼信箱。**
                 //
                 // 从 Siri / 快捷指令进来时 App 可能是"已经活着、被拉到前台"，
@@ -61,8 +80,9 @@ struct RootView: View {
                 //
                 // 两件事按顺序做：**先连（它自己会重开订阅），再问状态**。
                 // 反过来的话问状态用的是死通道，问了也白问（栽过一次）
-                Task { @MainActor in
+                foregroundTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
                     EngineChatService.shared.connect()
                     if !store.sessionId.isEmpty {
                         await store.restoreRunningState(store.sessionId)

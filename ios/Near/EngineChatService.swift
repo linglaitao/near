@@ -2216,13 +2216,26 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 只看 `connection == .connected` 是不够的：上一轮收尾会把 socket 关掉，
         // 那时状态还是 .connected，可通道其实已经没了
         if channelLive || reconnectTask != nil { return }
+        // **死通道先收干净再重连。** `idlePump` 要是挂在那条已死的 socket 上，
+        // 不取消的话两条读循环会抢同一个 `receive()`（新连上的 + 旧的），
+        // 帧被随机吃掉
+        if socket != nil, socket?.state != .running {
+            stopIdlePump()
+        }
         setConnection(.connecting)
         scheduleReconnect()
     }
 
-    /// 空闲通道是不是真活着（socket 在，而且有条读循环在吃它）
+    /// 空闲通道是不是真活着（socket 在、而且是 `.running`，还有条读循环在吃它）
+    ///
+    /// **以前只判「不是 nil」。** 切后台回来 socket 可能是 `.suspended` / 已关闭 ——
+    /// `idlePump` 照样非 nil（它挂在那条死 socket 的 `receive()` 上），
+    /// 于是 `connect()` 看见 `channelLive` 就 return，**死通道永远不重建**：
+    /// 所有请求走 15 秒超时，界面上只有加载圈转，最后显示「已断开」。
+    /// 现在必须先看 `state == .running`，不是就放开重连
     private var channelLive: Bool {
-        idlePump != nil && socket != nil
+        guard let s = socket, s.state == .running else { return false }
+        return idlePump != nil
     }
 
     // MARK: - 长轮询兜底（dsh 网页端的做法）
@@ -2410,7 +2423,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     private func syncObserveStream() {
-        guard socket != nil, socket?.state == .running else { return }
+        // **socket 死了就别静默 return。** `observeStreamId` 还留着上一具尸体的话，
+        // `observe` 的重新开订阅会被旧标记挡住（下面 `observe` 里
+        // `cancelObserveStreamNow` 之后才换新的，但 `syncObserveStream` 自己被
+        // `guard observeTask == nil` 之外这一句挡掉 → 再也不补）
+        guard socket != nil, socket?.state == .running else {
+            if observeStreamId != nil { observeStreamId = nil }
+            return
+        }
         // **用 Task 句柄互斥，不用「标记是不是 nil」。**
         //
         // 这里的判断在同步段，进了 `Task { }` 之后不再复查 —— 而它有两个

@@ -133,6 +133,24 @@ final class EngineEventReducer {
     private(set) var state: EngineRunState = .idle
     private(set) var elapsedMs: Double?
 
+    /// **已经喂过的全部事件（按到达顺序）。**
+    ///
+    /// 为什么要留着：历史（`session/page`）和实时（`session/follow`）是两条路，
+    /// 谁先到不一定。旧的做法是「到达顺序 = 气泡顺序」，于是重进会话时
+    /// 先到的实时快照把新消息排在上面、后到的历史记录把老消息追在下面 ——
+    /// 主人看到的「第一条消息跑下面，后面的消息跑上面」。
+    ///
+    /// 现在 `rebuild(inserting:)` 拿它和一批历史事件按 `seq` 排序后整体重放：
+    /// 不管谁先到，时间线都只有一种顺序。
+    ///
+    /// 只存还没进 `items` 的事件？不 —— 要重排就得留全量。
+    /// 上限 2000 条：一屏历史 30 条消息，够翻很多页；超了从头截。
+    /// **只追加不带 seq 的活字分片不进这里**（它们不参与排序）。
+    private var allEvents: [EngineSessionEvent] = []
+    private static let allEventsLimit = 2000
+    /// 正在整段重放中（`rebuild` 调 `feed` 时）→ 别再往 `allEvents` 里塞一遍
+    private var replaying = false
+
     /// 认不出来的事件类型（去重、保序）。给调试面板看"缺口"长什么样 ——
     /// 以前 `default: continue` 把不认识的扔了，查都没法查
     private(set) var unknownTypes: [String] = []
@@ -190,6 +208,66 @@ final class EngineEventReducer {
         lastEventMs = nil
         attackStream.reset()
         attackFed = [:]
+        allEvents = []
+    }
+
+    // MARK: 按 seq 重排重放
+
+    /// **把一批历史事件按 `seq` 并进账本，然后整条时间线重放一遍。**
+    ///
+    /// 为什么必须这么做：`items` 的顺序以前等于「事件到达顺序」。历史
+    /// （`session/page`）和实时（`session/follow` 快照 / 增量）谁先到不一定 ——
+    /// 重进会话时 follow 快照先把最新一段灌进 items，历史页后到的旧记录
+    /// 被 **append 到尾部**，屏幕上就是「第一条消息在最下面」。
+    ///
+    /// 现在不管到达顺序如何，都拿全量账本按 `seq` 排好再喂：
+    ///   · 历史页与快照重叠的部分靠 `seenSeqs` 去重（同一 seq 只进一次）
+    ///   · 没 `seq` 的合成事件（活字 `assistant/attempt`）跟着它前一条有 seq 的
+    ///     事件后面走，保持相对顺序
+    /// 重放结果写回 `items` —— 时间线永远只有一种顺序。
+    func rebuild(inserting page: [EngineSessionEvent] = []) {
+        // ① 并进账本（seq 去重）
+        var have = Set<Int>()
+        for e in allEvents { if let s = e.seq { have.insert(s) } }
+        for e in page {
+            if let s = e.seq {
+                if have.contains(s) { continue }
+                have.insert(s)
+            }
+            allEvents.append(e)
+        }
+        if allEvents.count > Self.allEventsLimit {
+            allEvents.removeFirst(allEvents.count - Self.allEventsLimit)
+        }
+
+        // ② 排序键：有 seq 用 seq；无 seq 的贴在前一条的 seq 后面（递增小数保序）
+        var keys: [(Double, Int)] = []
+        keys.reserveCapacity(allEvents.count)
+        var lastSeq = 0.0
+        var bump = 0
+        for (i, e) in allEvents.enumerated() {
+            if let s = e.seq {
+                lastSeq = Double(s)
+                bump = 0
+                keys.append((lastSeq, i))
+            } else {
+                bump += 1
+                keys.append((lastSeq + Double(bump) / 1000.0, i))
+            }
+        }
+        let order = keys.sorted { a, b in
+            if a.0 != b.0 { return a.0 < b.0 }
+            return a.1 < b.1
+        }
+        let ordered = order.map { allEvents[$0.1] }
+
+        // ③ 整段重放（先抄一份，reset 会清空账本）
+        let kept = allEvents
+        reset()
+        allEvents = kept
+        replaying = true
+        for e in ordered { _ = feed(e) }
+        replaying = false
     }
 
     // MARK: 喂一条事件
@@ -207,6 +285,18 @@ final class EngineEventReducer {
             }
             seenSeqs.insert(seq)
             if seq > maxSeq { maxSeq = seq }
+        }
+        // **留全量账本，供按 seq 重排。**
+        //
+        // 只收带 `seq` 的落盘事件：活字分片合成的 `assistant/attempt` 没有 seq、
+        // 每几十毫秒就再来一条（全量），收进来只会把账本撑爆，而且重排后
+        // 它们的位置跟历史里那条真正落盘的 `assistant/attempt` 重叠。
+        // 重放时不再记（账本里本来就有）
+        if !replaying, event.seq != nil {
+            allEvents.append(event)
+            if allEvents.count > Self.allEventsLimit {
+                allEvents.removeFirst(allEvents.count - Self.allEventsLimit)
+            }
         }
 
         // ② 时间线：只往前走（引擎重启后 seq 会从 0 再来，时间也可能回退）

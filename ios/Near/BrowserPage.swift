@@ -28,6 +28,15 @@ struct BrowserPage: View {
 
             whatItIs
             addressCard
+            // **真页面**（主人：「内置浏览器看不到画面」）。
+            //
+            // 以前这一页只有三张文字卡，没有任何 WebView —— 模型在后台
+            // 用同一实例点来点去，主人什么也看不到。现在这块是同一个
+            // `WKWebView`（`NearBrowser.shared.currentWebView`），
+            // 大小跟着容器走，能看、能滚、能点。
+            //
+            // 给固定高度：ScrollView 里没有固有高度的 WKWebView 会被压成 0
+            pageSurface
             pageCard
             // **小窗被关了的话，在这儿能重新打开**（主人原话：关掉预览可在浏览器里开回来）
             if browser.hasPage && !browser.previewShown {
@@ -62,6 +71,11 @@ struct BrowserPage: View {
         .task {
             // 进页面读一次现有清单（没打开过就是空的）
             await read()
+        }
+        .onAppear {
+            // 页面一出来就把 web 接管走（不能等它自己 `didMoveToWindow` 之后
+            // 再看快照——那之间小窗拍到的会是空的）
+            NearBrowser.shared.attachIfDetached()
         }
     }
 
@@ -131,6 +145,24 @@ struct BrowserPage: View {
         let line = await browser.open(address)
         toast(line.split(separator: "\n").first.map(String.init) ?? line)
         await read()
+    }
+
+    // MARK: 真页面（那个 WKWebView）
+
+    /// 这一块是**同一个** `WKWebView`，不是副本。
+    ///
+    /// 高度写死 420：`ScrollView` 里的 `UIViewRepresentable` 没有固有高度，
+    /// 不给就是 0 —— 页面「在但看不见」，又跟以前一样了
+    private var pageSurface: some View {
+        NearBrowserSurface()
+            .frame(height: 420)
+            .background(Palette.card)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1)
+            )
+            .padding(.horizontal, 16)
     }
 
     // MARK: 当前页

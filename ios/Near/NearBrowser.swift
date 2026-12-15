@@ -63,6 +63,8 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 拍不到就留着上一张（不清空，免得小窗闪）
     @MainActor
     func takeThumbnail() async {
+        // **先保证在窗口里**：不在窗口的 WKWebView 拍出来是空图（见 attachIfDetached 注释）
+        attachIfDetached()
         guard !shooting, let w = web, w.window != nil, w.url != nil else { return }
         shooting = true
         defer { shooting = false }
@@ -76,6 +78,33 @@ final class NearBrowser: NSObject, ObservableObject {
 
     /// 有没有开着的页面（小窗据此决定显不显示）
     var hasPage: Bool { web != nil && !(url.isEmpty) }
+
+    /// **当前那个 WebView。** 给 `NearBrowserWebView`（浏览器页里真显示网页）用
+    /// —— 拿到的是同一个实例，不是另建一个（常驻、登录态、滚动位置都在这一个里）
+    var currentWebView: WKWebView? { web }
+
+    /// **把离屏的 WebView 挂进窗口最底层。**
+    ///
+    /// 主人报「内置浏览器看不到画面」时查出来的病根：`WKWebView` 从头到尾
+    /// 没进过任何 window。WebKit 对不在窗口里的视图**不布局、不绘制** ——
+    /// `takeSnapshot` 只能拿到空图（小窗就剩个地球图标），`innerWidth` 也只是
+    /// 我们自己塞的那 390。
+    ///
+    /// 照鱼袋 `BrowserView.swift:156` 的 `attachIfDetached()`：
+    /// 插到 keyWindow 的**最底层**（at: 0），被窗口内容盖住、用户看不见，
+    /// 但 WebKit 会把它当正常页面来排版和画。
+    ///
+    /// **幂等**：已经在窗口里就什么都不做（BrowserPage 里由 Holder 接管时也是
+    /// `web.window != nil`，不会被抢走）
+    @MainActor
+    func attachIfDetached() {
+        guard let w = web, w.window == nil else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        guard let win = windows.first(where: \.isKeyWindow) ?? windows.first else { return }
+        w.frame = win.bounds
+        win.insertSubview(w, at: 0)
+    }
 
     /// **小窗被主人关掉了。** 关掉之后不再显示（页面还在，浏览器那一页还能看）。
     /// 存 UserDefaults —— 重启 App 也记得他关过
@@ -265,6 +294,9 @@ final class NearBrowser: NSObject, ObservableObject {
             return "只支持 http / https，这个地址没打开：\(text)"
         }
         let w = webView()
+        // **加载前先挂进窗口**：不进窗口的 WebView 拿不到真实视口，
+        // 页面里的 `innerWidth` 是 0，注入脚本会把所有元素跳过（模型看到空清单）
+        attachIfDetached()
         let nav = w.load(URLRequest(url: u))
         _ = nav
         // 等加载完（或超时）。**不用轮询 isFinished** ——

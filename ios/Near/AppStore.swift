@@ -190,6 +190,7 @@ final class AppStore: ObservableObject {
         // 否则发了第一条消息之后还有人去翻上一屏的"更早消息"
         viewingEngineHistory = false
         historyLoading = false
+        historyInFlight = 0
         historyError = nil
         historyHasMore = false
         historyOldestSeq = nil
@@ -270,6 +271,9 @@ final class AppStore: ObservableObject {
     /// 重拉第一页，两次的 `sid` 一样，先发的那个回来会覆盖后发的。
     /// 加一个自增代数，旧的那发一看 `myEpoch != historyEpoch` 就自己退场
     private var historyEpoch = 0
+    /// 正在飞的历史请求数。`historyLoading` 由它派生：归零才落闸
+    /// （原来用 epoch 判，被顶掉那一发提前 return 时会把闸留在 true）
+    private var historyInFlight = 0
     /// 这一屏现在是不是"引擎里那条会话的回放"
     @Published private(set) var viewingEngineHistory = false
 
@@ -429,10 +433,20 @@ final class AppStore: ObservableObject {
         let myEpoch = historyEpoch
         historyLoading = true
         if reset { historyError = nil }
+        // **用计数松闸，不再用 epoch 判。**
+        //
+        // 以前是 `if myEpoch == historyEpoch { historyLoading = false }`：
+        // 后一发把 epoch 顶掉、而它自己在 `guard sid == sessionId` 那里
+        // 提前 return（没走到 defer 里那一句？—— 不，defer 照走，但它的
+        // epoch 已经是新的、会清），真正卡住的情形是：新一发把 epoch 加了
+        // 却在最早的 `guard viewingEngineHistory` / `guard !sid.isEmpty`
+        // 就 return，**一个 defer 都没注册** —— 于是旧的 `historyLoading`
+        // 永远停在 true，界面上「正在加载更早的消息…」那颗圈一直转。
+        // 现在进一次 +1、出一次 -1，回到 0 才落闸
+        historyInFlight += 1
         defer {
-            // **只有自己还是最新那一发时才松开**：被后一发顶掉的话，
-            // 提前把 loading 放成 false 会让第三发插队
-            if myEpoch == historyEpoch { historyLoading = false }
+            historyInFlight = max(0, historyInFlight - 1)
+            if historyInFlight == 0 { historyLoading = false }
         }
 
         do {
@@ -457,10 +471,13 @@ final class AppStore: ObservableObject {
                 // `user/message` 被建成第二条 `.me`，`upsert` 只按 UUID 比认不出来，
                 // 屏幕上就是主人说的「退出会话重新进会显示两条我的消息」。
                 //
-                // 现在历史也走主 reducer：一本账、一套身份，快照后到会被 seq 幂等挡掉
-                for record in page.records {
-                    if let event = EngineSessionEvent(record: record) { reducer.feed(event) }
-                }
+                // 现在历史也走主 reducer：一本账、一套身份，快照后到会被 seq 幂等挡掉。
+                //
+                // **而且必须按 seq 重排**（`rebuild(inserting:)`）——
+                // 重进会话时 follow 快照常常先到，先把最新一段灌进 items，
+                // 历史页后到的旧记录被 append 到尾部 → 「第一条消息跑下面」
+                let events = page.records.compactMap { EngineSessionEvent(record: $0) }
+                reducer.rebuild(inserting: events)
                 items = reducer.items
                 // 游标跟着真账本走。以前这里不存，`seqCursor` 停在 reset 后的 nil，
                 // 兜底轮询的 `afterSeq` 就是 nil = 从日志开头重放一遍，同样的病
@@ -474,12 +491,10 @@ final class AppStore: ObservableObject {
                 // 主 reducer 因为「没见过这些 seq」用另一套 UUID 又建一遍，
                 // 屏幕上同一个问题被问两遍。跟 reset 那条是同一个病，只是晚一步发作。
                 //
-                // 做法：按「从旧到新」的顺序喂进主 reducer，然后**整片重建**——
-                // reducer 的 `items` 就是这条会话的完整时间线，翻页只是把起点往前挪。
-                // 这样不必手工拼数组，也不会有两套 id 混在一起
-                for record in page.records {
-                    if let event = EngineSessionEvent(record: record) { reducer.feed(event) }
-                }
+                // 做法：**并入账本、按 seq 重排、整段重放**（同 reset 那条）——
+                // 翻页只是把起点往前挪，时间线顺序始终只由 seq 决定
+                let events = page.records.compactMap { EngineSessionEvent(record: $0) }
+                reducer.rebuild(inserting: events)
                 items = reducer.items
             }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq

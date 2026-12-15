@@ -17,7 +17,16 @@ struct SettingsView: View {
         self.store = store
         self.entry = entry
         self.close = close
-        _stack = State(initialValue: [entry])
+        // **从子页直接进来时，返回键要先回到设置首页。**
+        //
+        // 主人报：「点左上角就退到聊天页，退不出来」。原因是根上只有
+        // `[entry]` 一层 —— 从外部（会话列表的「自定义渠道」、深链）
+        // 直接进 `model` 这类子页时 `stack.count == 1`，左箭头走的那条
+        // 分支是 `close()`（切回聊天 tab），根本回不到设置首页。
+        // 现在垫一层 `home`：首页入口进来还是 `[home]`，子页入口是 `[home, 子页]`。
+        // `character` 是「角色」这个 tab 自己的根页，不垫（左箭头直接回聊天，跟以前一样）
+        _stack = State(initialValue: (entry == "home" || entry == "character")
+                       ? [entry] : ["home", entry])
     }
     @State private var editingRow: SettingRow?
     /// **订阅沙盒扫描状态。**

@@ -69,7 +69,8 @@ const resetBranch = (() => {
 // 「以前是 items = page.items」这句话讲清楚问题，注释会把检查变成假 FAIL
 const resetCode = codeOnly(resetBranch);
 check('reset 分支走主 reducer 重放',
-      /if reset \{[\s\S]{0,1200}?reducer\.feed\(event\)/.test(resetCode),
+      /if reset \{[\s\S]{0,1600}?reducer\.rebuild\(inserting:/.test(resetCode)
+        || /if reset \{[\s\S]{0,1600}?reducer\.feed\(event\)/.test(resetCode),
       'reset 分支没把 records 喂给主 reducer —— 账本又分裂了');
 
 check('reset 分支不再直接 items = page.items',
@@ -90,7 +91,9 @@ const elseBranch = (() => {
   return resetCode.slice(i, i + 400);
 })();
 check('往更早翻页的分支也走主 reducer 重放',
-      elseBranch.length > 0 && /reducer\.feed\(event\)/.test(elseBranch),
+      elseBranch.length > 0
+        && (/reducer\.rebuild\(inserting:/.test(elseBranch)
+            || /reducer\.feed\(event\)/.test(elseBranch)),
       '翻页还在用 page.items 拼 → 旧页身份跟主账本不同源，重复会晚一步发作');
 check('翻页分支不再 items = page.items + items',
       !/items = page\.items \+ items/.test(resetCode),
