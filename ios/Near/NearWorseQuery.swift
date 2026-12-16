@@ -554,7 +554,7 @@ enum NearWorseQuery {
     //
     // 也不用「包一层 struct MyError: Error」。这里的失败不是异常，
     // 是一句给人看的话 —— 一个二选一的枚举最贴，读代码的人不用 unpack error。
-    enum Fallible<T> {
+    enum Fallible<T: Sendable>: Sendable {
         case ok(T)
         case no(String)
 
@@ -603,7 +603,7 @@ enum NearWorseQuery {
     static let roots: [String] = [rootApplication, rootPluginKit, rootDaemon]
 
     /// 一个容器。给界面和模型都能读的扁平结构
-    struct Container: Identifiable, Equatable {
+    struct Container: Identifiable, Equatable, Sendable {
         var id: String { path }
         /// 容器根目录，**已 norm 成 `/private/var/...`**
         var path: String
@@ -1463,7 +1463,7 @@ enum NearWorseQuery {
     // 仍然只读：只 `readDirectory` 和 `open(O_RDONLY)`，不写、不删、不改名
 
     /// 一个目录项
-    struct Entry {
+    struct Entry: Sendable {
         var name: String
         var isDir: Bool
         var size: Int64

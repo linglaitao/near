@@ -273,8 +273,11 @@ console.log('\n— Result<T, String> 不许再出现 —');
 check('没有 Result<T, String>（String 不符合 Error，编不过）',
       !/Result<[^>]*,\s*String>/.test(wq),
       'Result 的失败类型必须是 Error；String 不是');
+// **判据要容忍泛型约束**：`enum Fallible<T: Sendable>: Sendable {` 也是 Fallible
+// （WorkBuddy 审查 建议 7：跨隔离域传它得 Sendable，加约束后这条正则会误红）
 check('用 Fallible 代替（.ok / .no）',
-      /enum Fallible<T> \{/.test(wq) && /case ok\(T\)/.test(wq) && /case no\(String\)/.test(wq));
+      /enum Fallible<[^>\n]*>[^\n{]*\{/.test(wq)
+      && /case ok\(T\)/.test(wq) && /case no\(String\)/.test(wq));
 check('四处返回都换成了 Fallible',
       (wq.match(/-> Fallible</g) || []).length >= 4,
       '还有地方在用 Result');
