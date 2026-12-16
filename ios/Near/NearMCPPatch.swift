@@ -131,7 +131,14 @@ enum NearMCPPatch {
               let a = old.range(of: beginMark),
               let b = old.range(of: endMark, range: a.upperBound..<old.endIndex) else { return false }
         var next = old.replacingCharacters(in: a.lowerBound..<b.upperBound, with: "")
-        if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next = "[]\n" }
+        // **只剩注释也要补回 `[]`。** YAML 里全是注释的文件 load 出来是 nil，
+        // `parsePatchList` 会报「must be a top-level YAML array」→ 整个 profile 起不来
+        let rest = next
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if rest.isEmpty { next = "[]\n" }
         do {
             try next.write(to: url, atomically: true, encoding: .utf8)
             return true
