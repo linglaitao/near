@@ -1474,6 +1474,11 @@ enum NearWorseQuery {
     /// - Returns: 成功给清单；失败给一句话
     static func listDirectory(_ path: String, limit: Int = 200) -> Fallible<[Entry]> {
         let granted = grantAccess(path: path)
+        // 用到的 handle 读完之后要 release —— 反复扫描/读文件不带 release 会
+        // 累积内核句柄（WorkBuddy 审查 建议 4）
+        var handle: Int64 = 0
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
         // **先把扩展放掉再读？不 —— 要读就得留着它。**
         // 但我们的 `grantAccess` 会在里面换回 Caches，而扩展是进程级的，
         // 换回来不影响已经 consume 的 handle。读操作在它返回之后仍然有效
@@ -1510,7 +1515,12 @@ enum NearWorseQuery {
     /// 上限是硬要求：不设的话模型读一个 2GB 的视频就把进程撑爆了。
     /// 256 KB 够读配置、日志、数据库导出这类文本
     static func readFile(_ path: String, maxBytes: Int = 256 * 1024) -> Fallible<String> {
-        switch grantAccess(path: path) {
+        let granted = grantAccess(path: path)
+        // 读完（不管走哪个分支）都把 handle 放掉 —— 见 listDirectory 同样那一段
+        var handle: Int64 = 0
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        switch granted {
         case .granted: break
         case .tokenButDenied:
             return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
@@ -1597,6 +1607,11 @@ enum NearWorseQuery {
         for root in roots {
             tried += 1
             let outcome = grantAccess(path: root)
+            var releaseHandle: Int64 = 0
+            if case .granted(let h) = outcome { releaseHandle = h }
+            // **读目录之前不许 release**（握着 handle 才有权限）—— defer 在
+            // 这一轮循环体退出时（含 continue）才跑，所以读目录用的是活的 handle
+            defer { if releaseHandle > 0 { _ = symbols?.release(releaseHandle) } }
             switch outcome {
             case .granted:
                 granted += 1
