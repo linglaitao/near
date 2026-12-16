@@ -31,6 +31,18 @@ struct NearBrowserWebView: UIViewRepresentable {
         view.adoptIfNeeded()
     }
 
+    /// **同一时刻只有一个 Holder 能抢这个 WKWebView**（WorkBuddy 审查 建议 6）。
+    ///
+    /// `BrowserPage`（设置里那一页）和 `BrowserFullView`（小窗点开那页）都通过
+    /// `NearBrowserSurface` 用同一个 web —— 而 `TabView` 会把非当前 tab 的
+    /// 视图树也留着。两边同时活着时，谁 `layoutSubviews` 后跑谁把 web 抢走，
+    /// 可能让全屏那页变空白。
+    ///
+    /// 判据：**谁最后进入 window 谁当宿主**（后出现的那个才在屏幕上）。
+    private final class ActiveHolder {
+        static var current: ObjectIdentifier?
+    }
+
     final class Holder: UIView {
 
         var web: WKWebView
@@ -54,24 +66,33 @@ struct NearBrowserWebView: UIViewRepresentable {
                 // 但那之前的快照全拍不到。先摘干净，让 `attachIfDetached`
                 // 下一步把它插回窗口底层
                 if web.superview === self { web.removeFromSuperview() }
+                if ActiveHolder.current == ObjectIdentifier(self) { ActiveHolder.current = nil }
                 return
             }
-            // 从窗口底层（或别的页面）拿过来
+            // 后出现的（进入 window 的）当宿主
+            ActiveHolder.current = ObjectIdentifier(self)
             adoptIfNeeded()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            // 不是当前宿主就别抢 —— 抢了会把全屏那页的 web 夺走。
+            // 但**宿主空着时谁都可以接手**：全屏那页关掉后 current 清成 nil，
+            // 设置里那一页还活着（TabView 留着非当前 tab 的视图树）
+            if let owner = ActiveHolder.current, owner != ObjectIdentifier(self) { return }
+            guard bounds.width > 0, bounds.height > 0 else { return }
             if web.superview === self, web.frame != bounds {
                 web.frame = bounds
-            } else if web.superview !== self, bounds.width > 0, bounds.height > 0 {
+            } else if web.superview !== self {
                 adoptIfNeeded()
             }
         }
 
         /// 让 web 成为这个容器的子视图，并且跟容器一样大
         func adoptIfNeeded() {
+            if let owner = ActiveHolder.current, owner != ObjectIdentifier(self) { return }
             guard bounds.width > 0, bounds.height > 0 else { return }
+            ActiveHolder.current = ObjectIdentifier(self)
             if web.superview !== self {
                 web.removeFromSuperview()
                 web.frame = bounds
