@@ -200,6 +200,16 @@ final class NearEngine: ObservableObject {
         }
     }
 
+    /// **给 NearMCPPatch 提前建目录用。**
+    ///
+    /// patch 落在 `$DSH_HOME/cordis.patch.yml`，而 `dshHomePath` 走的是 realpath ——
+    /// 目录不存在时 realpath 会退回「未解析」那条路径，写进去的位置就跟引擎
+    /// 真正读的不是同一个（iOS 沙盒里 /var 是 /private/var 的软链）。
+    /// 所以「写 patch」之前必须先把这个目录树建出来
+    func prepareForMCPPatch() {
+        try? prepareDirs()
+    }
+
     private func prepareDirs() throws {
         for d in [engineBase, guestDir, guestRoot, dshHome, workspace,
                   agentsHome, cacheDir, linuxTools] {

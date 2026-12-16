@@ -64,34 +64,37 @@ struct NearApp: App {
                 }
             }
 
-            NearEngine.shared.install { _ in
-                NearEngine.shared.start { _ in
-                    // MCP 登记：**先自测，通了才登记**（`NearMCPRegister.sync` 里做）。
-                    //
-                    // 上一版我因为「一涉及工具就断」把登记默认关了 —— 后来查下来
-                    // server 的握手、工具列表、405 全是照规范写的，当时的判断没有证据。
-                    // 现在改成：端点能握手就登记，让 AI 真的能指挥角色；
-                    // 握手不过就什么也不做，引擎那边顶多是「没这个工具」，
-                    // 不会因为一个半坏的端点把整张工具列表带崩。
-                    Task { @MainActor in
-                        // 没 describe 过的话 `namespace("mcp-manager")` 是 nil，
-                        // 登记会静默跳过 —— 先把设置拉一遍
-                        await EngineSettings.shared.refresh()
-                        // **等端口，更要等"登记真的写进去"。**
-                        //
-                        // 原来这个循环 break 出去就 `return` —— 它等的是**端口**
-                        // 不是**登记成功**。而端口几十毫秒就有，于是第一轮就冲出去
-                        // 调一次 sync 然后收工：那一刻引擎可能刚起、describe 还没
-                        // 落地，登记失败就再也没人重试（`AppStore` 那条引擎 ready
-                        // 链里也没有这一步），整个生命周期都不登记
-                        for _ in 0..<12 {
+            // **先把端口等出来，写进 patch，再起引擎。**
+            //
+            // 引擎只在 boot 时读一次 `$DSH_HOME/cordis.patch.yml`；而 MCP 的端口
+            // 是 `NearMCPServer` ready 之后才有的（异步）。原来是「先起引擎、
+            // 后等端口、再写 patch」—— 写进去的时候引擎已经读过一遍了，
+            // 得等下一次重启才生效，也就是主人装了新版第一次打开 AI 还是没工具。
+            // 现在把「等端口 → 写 patch → 起引擎」按这个顺序排好。
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                for _ in 0..<12 {
+                    let p = NearMCPServer.shared.port
+                    if p > 0 {
+                        // 先建目录（install 里还会做一次，这里是为了 ensure 能拿到
+                        // realpath 过的 dshHome）
+                        NearEngine.shared.prepareForMCPPatch()
+                        _ = NearMCPPatch.ensure(port: p)
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                NearEngine.shared.install { _ in
+                    NearEngine.shared.start { _ in
+                        // 起完再对一次：端口若刚变了，把 patch 改成新端口
+                        // （这时要等下一次引擎重启才被读到 —— ToolListPage 会提示）
+                        Task { @MainActor in
                             let p = NearMCPServer.shared.port
-                            if p > 0 {
-                                if await NearMCPRegister.sync(port: p) { return }
+                            guard p > 0 else { return }
+                            if NearMCPPatch.ensure(port: p) {
+                                NSLog("[near-mcp] 端口已变，patch 改到 \(p)（要重启引擎才生效）")
                             }
-                            try? await Task.sleep(nanoseconds: 250_000_000)
                         }
-                        NSLog("[near-mcp] 3 秒内没登记成功，交给引擎 ready 那一轮再对账")
                     }
                 }
             }
