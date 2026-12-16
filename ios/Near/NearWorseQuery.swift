@@ -1692,8 +1692,16 @@ enum NearWorseQuery {
         }
     }
 
+    /// 落盘快照的显式类型（复审补的：tuple 不能显式 conform Sendable，
+    /// 跨 `Fallible<T: Sendable>` 的约束在 Swift 6 会红。字段名保持 `at` / `list`，
+    /// 调用处 `snap.at` / `snap.list` 一个字不用改）
+    struct Snapshot: Sendable {
+        var at: Date
+        var list: [Container]
+    }
+
     /// 读上次扫描的结果。没有就 nil（让工具自己决定「要不要现场扫一遍」）
-    static func loadSnapshot() -> (at: Date, list: [Container])? {
+    static func loadSnapshot() -> Snapshot? {
         guard let url = snapshotURL,
               let data = try? Data(contentsOf: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1704,18 +1712,18 @@ enum NearWorseQuery {
             let cls = UInt64((row["cls"] as? NSNumber)?.uint64Value ?? 1)
             return Container(path: p, cls: cls)
         }
-        return (at, list)
+        return Snapshot(at: at, list: list)
     }
 
     /// 取清单：**先读落盘那份，没有才现扫**。
     ///
     /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
-    static func currentContainers() -> Fallible<(at: Date, list: [Container])> {
+    static func currentContainers() -> Fallible<Snapshot> {
         if let snap = loadSnapshot(), !snap.list.isEmpty { return .ok(snap) }
         switch listContainers() {
         case .ok(let list):
             persistSnapshot(list)
-            return .ok((Date(), list))
+            return .ok(Snapshot(at: Date(), list: list))
         case .no(let why):
             return .no(why)
         }
