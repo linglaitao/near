@@ -75,8 +75,17 @@ enum NearMCPPatch {
             //   · 文件不存在 / 空 / 是 `[]` → 直接就是这一块
             //     （`[]` 后面追数组元素是语法错）
             //   · 有内容 → 原样保留，末尾补换行再追（顶层数组追加元素合法）
-            let trimmed = old.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed == "[]" {
+            // **判空要剥注释**：引擎初始模板是 `[]` 带几行 `#` 说明，
+            // 手改过的还可能写成 `[]  # …`。只看 `trimmed == "[]"` 时
+            // 带注释的那种会被当成「有内容」→ 往 `[]` 后面追 `- insert:`，
+            // 那是 YAML 语法错（flow sequence 后不能跟 block 项）
+            let stripped = old
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let isEmptyArray = stripped.isEmpty || stripped.hasPrefix("[]")
+            if isEmptyArray {
                 next = want + "\n"
             } else {
                 var head = old
