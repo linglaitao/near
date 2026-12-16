@@ -37,6 +37,7 @@ const CHECKS = [
   ['反向验证 · 切模型', 'tools/verify-model-switch.mjs', null],
   ['反向验证 · 扫描口径', 'tools/verify-scan-scope.mjs', null],
   ['反向验证 · inode 并发', 'tools/verify-inode-concurrency.mjs', null],
+  ['反向验证 · 扫描安全（采样/取消/runId）', 'tools/verify-scan-safety.mjs', null],
   ['反向验证 · inode 增量', 'tools/verify-inode-resume.mjs', null],
   ['反向验证 · 冷启动读回快照', 'tools/verify-snapshot-restore.mjs', null],
   ['反向验证 · 用量全来自引擎', 'tools/verify-token-usage.mjs', null],
