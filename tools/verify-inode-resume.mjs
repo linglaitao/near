@@ -24,6 +24,13 @@ const rules = {
   earlyOut: (s) => /if scanFrom > maxInode \{/.test(s),
   // 扫完写回上界
   saves: (s) => /saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
+  // **只有这趟真扫完（没被取消）才写上界。**
+  // 取消时 `break worker` 退出、concurrentPerform 正常返回，函数照走下来 ——
+  // 不挡住的话把 `maxInode` 写上去，下一趟从 maxInode 起扫，
+  // 没扫到的那段（30% 就停剩 70%）被永久跳过，秒回 0 个容器。
+  // 判据查「guard 直接包住写回」，不是查「那行字在不在」
+  cancelGuard: (s) =>
+    /if !Self\.scanCancelled \{[^}]*saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
   // 换卷不复用旧下界
   fsidBound: (s) =>
     /inodeHighWaterFsidKey/.test(s) && /saved == fsidString\(fsid\)/.test(s),
@@ -46,8 +53,8 @@ const cases = [
     name: "① 现状",
     wq, scan,
     want: { resume: true, usesResume: true, totalSpan: true, saves: true,
-            fsidBound: true, resets: true, merges: true, keepsOnFail: true,
-            earlyOut: true, failStillReported: true },
+            cancelGuard: true, fsidBound: true, resets: true, merges: true,
+            keepsOnFail: true, earlyOut: true, failStillReported: true },
   },
   {
     name: "② 退回每次从头扫（下界写死 1）",
@@ -106,6 +113,14 @@ const cases = [
     scan: scan.replace("上面还是上一次的结果", ""),
     want: { failStillReported: false },
   },
+  {
+    name: "⑪ 取消后照写上界（没扫完的段被永久跳过）",
+    wq: wq.replace(
+      /if !Self\.scanCancelled \{\s*\n\s*saveInodeHighWater\(maxInode, fsid: fsid\)\s*\n\s*\}/,
+      "saveInodeHighWater(maxInode, fsid: fsid)"),
+    scan,
+    want: { cancelGuard: false },
+  },
 ];
 
 let bad = 0;
@@ -115,6 +130,7 @@ for (const c of cases) {
     usesResume: rules.usesResume(c.wq),
     totalSpan: rules.totalSpan(c.wq),
     saves: rules.saves(c.wq),
+    cancelGuard: rules.cancelGuard(c.wq),
     fsidBound: rules.fsidBound(c.wq),
     resets: rules.resets(c.scan),
     merges: rules.merges(c.scan),

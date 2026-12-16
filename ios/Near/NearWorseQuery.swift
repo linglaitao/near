@@ -1147,7 +1147,15 @@ enum NearWorseQuery {
 
         out.sort { $0.path < $1.path }
         // **扫完把新的上界写回去。** 下次就从这儿往后扫，不再从头来一遍
-        saveInodeHighWater(maxInode, fsid: fsid)
+        //
+        // **只有这趟真扫完（没被取消）才写上界。**
+        // 取消时 worker 已经在 `break worker` 退出，但 `concurrentPerform`
+        // 同步等所有 worker 返回，函数照走下来 —— 这时候把 `maxInode` 写上去，
+        // 下一趟就从 `maxInode` 起扫：没扫到的那段（30% 就停，剩 70%）被永久跳过，
+        // 秒回 0 个容器。被取消就不动上界，下一趟从上次的老上界接着扫，把漏掉的补上
+        if !Self.scanCancelled {
+            saveInodeHighWater(maxInode, fsid: fsid)
+        }
         let span = scanFrom == 1 ? "1...\(maxInode)" : "\(scanFrom)...\(maxInode)（接着上次）"
         return (out, "inode: 扫 \(span)（\(workers) 线程，\(etaNote)）得到 \(out.count) 个容器"
             + "（App \(out.filter { $0.parent == rootApplication }.count)"
