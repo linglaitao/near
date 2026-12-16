@@ -873,6 +873,8 @@ enum NearWorseQuery {
     /// 拿旧的下界去扫会漏掉一整段
     private static let inodeHighWaterKey = "near.wq.inodeHighWater"
     private static let inodeHighWaterFsidKey = "near.wq.inodeHighWaterFsid"
+    /// 增量扫往回多看多少（inode 会复用，见 `inodeList` 里 resumeFrom 那一段）
+    private static let inodeOverlook: Int64 = 100_000
 
     /// 上次扫到的上界（同一个卷才有意义）。nil = 没扫过 / 换了卷，要全扫
     private static func inodeHighWater(fsid: fsid_t) -> Int64? {
@@ -959,8 +961,12 @@ enum NearWorseQuery {
 
         // **增量扫的下界。** inode 只增不减，上次扫到哪这次就从哪开始，
         // 新装的 App 只会落在后面。没有记录 / 换了卷就从 1 开始全扫
+        //
+        // **往回多看 10 万个**（WorkBuddy 审查 建议 3）：inode 号在删除后会被
+        // 系统复用 —— 上次扫完之后新建的容器可能落在高水位以内，从高水位往后扫
+        // 就永远看不到它。往回收一段（~0.2 秒的额外扫描）把它兜回来
         let resumeFrom = inodeHighWater(fsid: fsid) ?? 1
-        let scanFrom = max(1, min(resumeFrom, maxInode))
+        let scanFrom = max(1, min(max(1, resumeFrom - Self.inodeOverlook), maxInode))
         // **`total` 可能是 0。** 上次已经扫到 `maxInode`（或更远）时
         // `maxInode - scanFrom + 1` 会算成 0 甚至负数，而下面进度是
         // `Double(d) / Double(total)` —— 除以 0 得到 NaN，界面上是个
