@@ -666,6 +666,16 @@ enum NearWorseQuery {
         // ② LaunchServices 路线
         let l = lsapiList()
         trail.append(l.note)
+        // **②b 目录枚举：拿到一个 sandbox 扩展之后直接列三个根。**
+        //
+        // 这是最快的一条路（几个毫秒）：`contentsOfDirectory` 一次读完
+        // `/private/var/mobile/Containers/Data/Application` 的所有条目，
+        // 不需要扫 inode。能不能成取决于这台 iOS 上 `grantAccess` 拿到的
+        // token 是否真的放行那个父目录 —— 不行就落回后面几条
+        if let d = dirListViaToken() {
+            trail.append(d.note)
+            if !d.list.isEmpty { return (.ok(d.list), trail) }
+        }
         let lsApps = l.list.filter { $0.parent == rootApplication }.count
         // **判据同 `WQAccess.m:1304`**：`!systemAreasReachable && lsApps > 1` 才采信。
         // iOS 27 上系统域可达性变了，lsapi 给的"清单"不再等于"能用的清单"，
@@ -1528,6 +1538,54 @@ enum NearWorseQuery {
             return false
         }
         return false        // 27.0 / 27.1 / 27.2.x
+    }
+
+    /// **目录枚举路：拿一个 sandbox 扩展，然后直接列三个根。**
+    ///
+    /// 三个根（`/private/var/mobile/Containers/Data/Application` 等）里
+    /// 每个条目就是一个容器。`contentsOfDirectory` 读一次目录项 = 几个毫秒，
+    /// 跟逐个 inode 号问 `fsgetpath`（千万次）不是一个量级。
+    ///
+    /// 能不能成取决于这台 iOS 上 `grantAccess` 拿到的 token 是否真的放行
+    /// 那个**父目录**（有的版本 token 只对具体容器内的路径有效）。
+    /// 任一根成功就返回那一份；全失败就 nil —— 落回后面几条路
+    private static func dirListViaToken() -> (list: [Container], note: String)? {
+        var out: [Container] = []
+        var tried = 0
+        var granted = 0
+        var firstWhy = ""
+        for root in roots {
+            tried += 1
+            let outcome = grantAccess(path: root)
+            switch outcome {
+            case .granted:
+                granted += 1
+            case .tokenButDenied:
+                if firstWhy.isEmpty { firstWhy = "拿到 token 但父目录不放行" }
+                continue
+            case .unavailable(let why):
+                if firstWhy.isEmpty { firstWhy = why }
+                continue
+            case .failed(_, let why):
+                if firstWhy.isEmpty { firstWhy = why }
+                continue
+            }
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: root) else {
+                if firstWhy.isEmpty { firstWhy = "token 拿到了，contentsOfDirectory 还是失败" }
+                continue
+            }
+            for name in names {
+                // 直接子目录；跳过点开头的
+                if name.hasPrefix(".") { continue }
+                let p = norm(root + "/" + name)
+                out.append(Container(path: p, cls: 0))
+            }
+        }
+        let note = "目录枚举: 试 \(tried) 根，拿到 token \(granted) 根 → \(out.count) 个"
+            + (out.isEmpty && !firstWhy.isEmpty ? "（\(firstWhy)）" : "")
+        if out.isEmpty { return nil }
+        out.sort { $0.path < $1.path }
+        return (out, note)
     }
 
     /// `kern.osversion`，例如 `24C5049d`
