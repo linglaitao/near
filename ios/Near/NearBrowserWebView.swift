@@ -126,30 +126,57 @@ struct BrowserThumbView: View {
         }()
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
-        return ZStack {
-            if let img = browser.thumbnail {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size.width, height: size.height)
-            } else {
-                Palette.cardSoft
-                Image(systemName: "globe")
-                    .font(.system(.title3, weight: .light))
-                    .foregroundStyle(Palette.dimFaint)
+        // **✕ 必须是手势外面的兄弟节点。**
+        //
+        // 原先 ✕ 挂在 `.overlay` 里、`.highPriorityGesture` 挂在 overlay 之后：
+        // highPriorityGesture 的优先级高于子视图手势，那个 20pt 的 ✕ 会被
+        // 「点一下摊开」的 onTapGesture 整个吃掉 —— 点 ✕ 反而摊开了浏览器。
+        // 现在 ✕ 和缩略图平级放在 ZStack 里，手势只加在缩略图那一块上
+        return ZStack(alignment: .topTrailing) {
+            ZStack {
+                if let img = browser.thumbnail {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                } else {
+                    Palette.cardSoft
+                    Image(systemName: "globe")
+                        .font(.system(.title3, weight: .light))
+                        .foregroundStyle(Palette.dimFaint)
+                }
             }
-        }
-        .frame(width: size.width, height: size.height)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-        .contentShape(shape)
-        // **点一下摊开**（不用 Button —— 拖动要跟点击共用这块区域）
-        .onTapGesture {
-            Haptics.tap()
-            onTap()
-        }
-        .overlay(alignment: .topTrailing) {
+            .frame(width: size.width, height: size.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            .contentShape(shape)
+            // **点一下摊开**（不用 Button —— 拖动要跟点击共用这块区域）
+            .onTapGesture {
+                Haptics.tap()
+                onTap()
+            }
+            // **拖拽把手势放在小窗自己身上**（不能放在外层铺满屏幕的 frame 上，
+            // 那样整块屏都会吃手势）。minimumDistance 10：短点仍走 onTapGesture
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { v in
+                        drag = v.translation
+                    }
+                    .onEnded { v in
+                        let dx = abs(v.translation.width)
+                        let dy = abs(v.translation.height)
+                        if dx > Self.hideX || dy > Self.hideY {
+                            // 拖出屏幕 → 隐藏（只是关预览，页面还在）
+                            Haptics.tap()
+                            NearBrowser.shared.dismissPreview()
+                        }
+                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
+                            drag = .zero
+                        }
+                    }
+            )
+
             // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
             Button {
                 Haptics.tap()
@@ -167,26 +194,6 @@ struct BrowserThumbView: View {
             .offset(x: 8, y: -8)
             .accessibilityLabel("关掉小窗")
         }
-        // **拖拽把手势放在小窗自己身上**（不能放在外层铺满屏幕的 frame 上，
-        // 那样整块屏都会吃手势）。minimumDistance 10：短点仍走 onTapGesture
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { v in
-                    drag = v.translation
-                }
-                .onEnded { v in
-                    let dx = abs(v.translation.width)
-                    let dy = abs(v.translation.height)
-                    if dx > Self.hideX || dy > Self.hideY {
-                        // 拖出屏幕 → 隐藏（只是关预览，页面还在）
-                        Haptics.tap()
-                        NearBrowser.shared.dismissPreview()
-                    }
-                    withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
-                        drag = .zero
-                    }
-                }
-        )
         .offset(drag)
         .padding(.trailing, 18)
         .padding(.bottom, 8)
