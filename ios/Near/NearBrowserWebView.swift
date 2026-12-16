@@ -39,8 +39,16 @@ struct NearBrowserWebView: UIViewRepresentable {
     /// 可能让全屏那页变空白。
     ///
     /// 判据：**谁最后进入 window 谁当宿主**（后出现的那个才在屏幕上）。
+    ///
+    /// **弱引用持有 Holder**（复审补的）：`ObjectIdentifier` 不 retain 对象，旧 Holder
+    /// 被释放后那个 ID 永远匹配不上任何活 Holder → 所有 Holder 都 return → 持续空白。
+    /// 用 WeakBox 存弱引用；owner 为空（已释放）或已离开 window 时，谁都能接手
+    private final class WeakBox<T: AnyObject> {
+        weak var value: T?
+        init(_ v: T) { value = v }
+    }
     private final class ActiveHolder {
-        static var current: ObjectIdentifier?
+        static var current: WeakBox<Holder>?
     }
 
     final class Holder: UIView {
@@ -55,6 +63,14 @@ struct NearBrowserWebView: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        /// 自己是不是（或者可以当）当前宿主
+        private var canAdopt: Bool {
+            guard let owner = ActiveHolder.current?.value else { return true }
+            if owner === self { return true }
+            // owner 已经离开 window（被释放或卸掉）→ 让给别人
+            return owner.window == nil
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil else {
@@ -66,20 +82,19 @@ struct NearBrowserWebView: UIViewRepresentable {
                 // 但那之前的快照全拍不到。先摘干净，让 `attachIfDetached`
                 // 下一步把它插回窗口底层
                 if web.superview === self { web.removeFromSuperview() }
-                if ActiveHolder.current == ObjectIdentifier(self) { ActiveHolder.current = nil }
                 return
             }
             // 后出现的（进入 window 的）当宿主
-            ActiveHolder.current = ObjectIdentifier(self)
+            ActiveHolder.current = WeakBox(self)
             adoptIfNeeded()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
             // 不是当前宿主就别抢 —— 抢了会把全屏那页的 web 夺走。
-            // 但**宿主空着时谁都可以接手**：全屏那页关掉后 current 清成 nil，
+            // 但**宿主空着时谁都可以接手**：全屏那页关掉后 owner 变 nil，
             // 设置里那一页还活着（TabView 留着非当前 tab 的视图树）
-            if let owner = ActiveHolder.current, owner != ObjectIdentifier(self) { return }
+            guard canAdopt else { return }
             guard bounds.width > 0, bounds.height > 0 else { return }
             if web.superview === self, web.frame != bounds {
                 web.frame = bounds
@@ -90,9 +105,9 @@ struct NearBrowserWebView: UIViewRepresentable {
 
         /// 让 web 成为这个容器的子视图，并且跟容器一样大
         func adoptIfNeeded() {
-            if let owner = ActiveHolder.current, owner != ObjectIdentifier(self) { return }
+            guard canAdopt else { return }
             guard bounds.width > 0, bounds.height > 0 else { return }
-            ActiveHolder.current = ObjectIdentifier(self)
+            ActiveHolder.current = WeakBox(self)
             if web.superview !== self {
                 web.removeFromSuperview()
                 web.frame = bounds
