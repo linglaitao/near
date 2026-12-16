@@ -40,7 +40,16 @@ struct ToolListPage: View {
                 kv("MCP 端点", NearMCPServer.shared.isRunning
                     ? NearMCPServer.shared.endpoint
                     : "还没起来"),
-                kv("登记名", NearMCPRegister.serverName)
+                kv("登记名", NearMCPRegister.serverName),
+                // **patch 里写的是不是当前端口 / 引擎有没有重启过。**
+                // 0.2.2-rc.1 的 MCP 登记走 home 级 cordis.patch.yml，
+                // 而那东西只在 boot 时读一次 —— 端口或文件晚于引擎启动，
+                // 模型手上就还是没工具。这一行把「未生效」摆明
+                kv("登记落点", NearMCPPatch.registeredPort().map {
+                    $0 == NearMCPServer.shared.port
+                        ? "cordis.patch.yml · :\($0)"
+                        : "cordis.patch.yml · :\($0)（与当前端口不一致，待重启引擎）"
+                } ?? "cordis.patch.yml · 还没写")
             ])
 
             selfTestCard
