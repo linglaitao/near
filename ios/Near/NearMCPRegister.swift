@@ -111,64 +111,32 @@ enum NearMCPRegister {
             NSLog("[near-mcp] 自测没过（\(why)），这次不登记 —— 让引擎连一个不存在的端点，好过连一个半坏的")
             return false
         }
-        let settings = EngineSettings.shared
-
-        // **这一步是关键。** 引擎起来之前 namespaces 是空的，`namespace()` 必然 nil。
-        // 以前那是「静默放弃」，现在先主动拉一次，还是空就再看几眼
-        var ns = settings.namespace("mcp-manager")
-        var tries = 0
-        while ns == nil, tries < attempts {
-            tries += 1
-            await settings.refresh()
-            ns = settings.namespace("mcp-manager")
-            if ns == nil { try? await Task.sleep(nanoseconds: 400_000_000) }
-        }
-        guard let ns else {
-            NSLog("[near-mcp] 拉 \(attempts) 次仍没有 mcp-manager 这个域，本次不登记（下次引擎 ready / 进前台会再试）")
-            return false
-        }
-
-        // 先把用户现有的 servers 读出来。
-        // 直接写一整份新的会把用户自己配的 MCP 全冲掉
-        var servers = (ns.value["servers"] as? [String: Any]) ?? [:]
-
-        // 只覆盖我们管的键；用户在这条里加过的东西（自定义 header 之类）留着
-        var entry = (servers[serverName] as? [String: Any]) ?? [:]
-        entry["transport"] = "streamable-http"
-        entry["url"] = "http://127.0.0.1:\(port)/mcp"
-        entry["enabled"] = true
-        if entry["startupTimeoutMs"] == nil { entry["startupTimeoutMs"] = 8000 }
-        servers[serverName] = entry
-
-        // **端口和 url 都已经对齐过就别再写了。**
-        // `mcp-manager` 用 `deepEqualJson` 比 entry 快照，同值重写既不 remount
-        // 也不重拉 `tools/list`（`dsh-mcp-manager/lib/index.js:393-398`）——
-        // 写了等于白发一次设置，还会顶一次 revision
-        if UserDefaults.standard.integer(forKey: registeredPortKey) == Int(port),
-           let existing = (ns.value["servers"] as? [String: Any])?[serverName] as? [String: Any],
-           existing["url"] as? String == "http://127.0.0.1:\(port)/mcp" {
-            return true
-        }
-
-        let failure = await settings.update(ns: "mcp-manager",
-                                            patch: ["servers": servers])
-        if let failure {
-            NSLog("[near-mcp] 登记失败：\(failure)")
+        // **0.2.2-rc.1 没有 `mcp-manager` 这个 settings 域。**
+        // 原来这里 `settings.namespace("mcp-manager")` 永远 nil，
+        // 重试三次后放弃 —— near-local 从没登记过，模型手上一条工具都没有。
+        // 现在写引擎真正认的登记处：`$DSH_HOME/cordis.patch.yml`（home 级，
+        // 见 NearMCPPatch 的注释：profile 级会被 --from-default-profile 重建掉）。
+        //
+        // **不是热加载**：patch 只在 boot 时读一次。这里写出去了就要有人重启引擎，
+        // 所以把「这次改动了文件」的结论带回去给调用方。
+        let changed = NearMCPPatch.ensure(port: port)
+        if NearMCPPatch.registeredPort() != port {
+            NSLog("[near-mcp] patch 写入后端口仍对不上，登记没落地")
             return false
         }
         UserDefaults.standard.set(Int(port), forKey: registeredPortKey)
-        NSLog("[near-mcp] 已登记 near-local → http://127.0.0.1:\(port)/mcp")
+        NSLog("[near-mcp] near-local → http://127.0.0.1:\(port)/mcp 已写入 profile patch"
+            + (changed ? "（需重启引擎生效）" : "（已经是这个端口，没动文件）"))
+        if changed, NearEngine.shared.phase == .running {
+            NSLog("[near-mcp] 引擎在跑：这次改动要重启引擎才生效")
+        }
         return true
     }
 
     /// 撤掉登记（调试用：想知道「工具不在」是不是这条引起的，先关它）
     static func remove() async {
-        let settings = EngineSettings.shared
-        guard let ns = settings.namespace("mcp-manager") else { return }
-        var servers = (ns.value["servers"] as? [String: Any]) ?? [:]
-        guard servers.removeValue(forKey: serverName) != nil else { return }
-        _ = await settings.update(ns: "mcp-manager", patch: ["servers": servers])
-        NSLog("[near-mcp] 已撤销登记")
+        _ = NearMCPPatch.remove()
+        NSLog("[near-mcp] 已撤销登记（重启引擎后生效）")
     }
 
     /// **每个"引擎可能刚就绪"的时机都可以无脑调它。** 幂等、便宜、失败只 NSLog。

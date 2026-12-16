@@ -383,18 +383,18 @@ struct ChatView: View {
         .fullScreenCover(isPresented: $showEngineUI) {
             EngineWebPage(engine: engine, close: { showEngineUI = false })
         }
-        // **浏览器那一页**（点右下角小窗摊开）
+        // **内置浏览器（全屏网页）** —— 小窗点开、AI 打开页面都走这里。
+        // 以前这里包的是 `BrowserPage`（设置风格那张卡片检视页），
+        // 主人说「在小窗点开别直接进设置」—— 换成只显示网页本身的 `BrowserFullView`
         .fullScreenCover(isPresented: $showBrowser) {
-            NavigationStack {
-                ScrollView { BrowserPage(toast: { pushToast($0) }) }
-                    .background(Palette.wash)
-                    .navigationTitle("内置浏览器")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("完成") { showBrowser = false }
-                        }
-                    }
+            BrowserFullView(close: { showBrowser = false })
+        }
+        // **AI 自己把浏览器打开**（主人原话：「内置浏览器要 ai 自己打开」）。
+        // 不观察 `NearBrowser`：它每 2 秒写一次 thumbnail，观察了整张聊天页都会重算。
+        // 这里只听一个「刚 open 完」的通知
+        .onReceive(NotificationCenter.default.publisher(for: .nearBrowserDidOpen)) { _ in
+            withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
+                showBrowser = true
             }
         }
         .fileImporter(

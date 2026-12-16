@@ -98,7 +98,14 @@ struct BrowserThumbView: View {
 
     @ObservedObject private var browser = NearBrowser.shared
 
+    /// 拖出去的位移。松手超过阈值 = 滑到屏幕外隐藏（调 dismissPreview）
+    @State private var drag: CGSize = .zero
+
     private static let box = CGSize(width: 112, height: 140)
+    /// 拖出多远算「滑出去」。横向 / 竖向分开给：横向只要 ~90，
+    /// 竖向要 ~160（小窗本身在右下角，往下拖出屏幕要跨过安全区）
+    private static let hideX: CGFloat = 90
+    private static let hideY: CGFloat = 160
 
     var body: some View {
         // 没有页面、或者主人关掉了预览 → 整块不画（不留一个地球占着位置）
@@ -119,30 +126,29 @@ struct BrowserThumbView: View {
         }()
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
-        return Button {
+        return ZStack {
+            if let img = browser.thumbnail {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+            } else {
+                Palette.cardSoft
+                Image(systemName: "globe")
+                    .font(.system(.title3, weight: .light))
+                    .foregroundStyle(Palette.dimFaint)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        .contentShape(shape)
+        // **点一下摊开**（不用 Button —— 拖动要跟点击共用这块区域）
+        .onTapGesture {
             Haptics.tap()
             onTap()
-        } label: {
-            ZStack {
-                if let img = browser.thumbnail {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                } else {
-                    Palette.cardSoft
-                    Image(systemName: "globe")
-                        .font(.system(.title3, weight: .light))
-                        .foregroundStyle(Palette.dimFaint)
-                }
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-            .contentShape(shape)
         }
-        .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
             Button {
@@ -161,6 +167,27 @@ struct BrowserThumbView: View {
             .offset(x: 8, y: -8)
             .accessibilityLabel("关掉小窗")
         }
+        // **拖拽把手势放在小窗自己身上**（不能放在外层铺满屏幕的 frame 上，
+        // 那样整块屏都会吃手势）。minimumDistance 10：短点仍走 onTapGesture
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { v in
+                    drag = v.translation
+                }
+                .onEnded { v in
+                    let dx = abs(v.translation.width)
+                    let dy = abs(v.translation.height)
+                    if dx > Self.hideX || dy > Self.hideY {
+                        // 拖出屏幕 → 隐藏（只是关预览，页面还在）
+                        Haptics.tap()
+                        NearBrowser.shared.dismissPreview()
+                    }
+                    withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
+                        drag = .zero
+                    }
+                }
+        )
+        .offset(drag)
         .padding(.trailing, 18)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

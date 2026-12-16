@@ -708,10 +708,13 @@ struct SettingsView: View {
             return "引擎没有这一域"
 
         case "插件", "MCP 服务":
-            let servers = s.namespace("mcp-manager")?.value["servers"] as? [String: Any]
-            let count = servers?.count ?? 0
-            if noEngine && label == "MCP 服务" { return "读不到" }
-            return count == 0 ? "0 个 MCP 服务" : "\(count) 个 MCP 服务"
+            // **引擎里没有 `mcp-manager` 这个 settings 域。** 0.2.2-rc.1 的 MCP
+            // 登记走 `$DSH_HOME/cordis.patch.yml`（home 级），所以这一行要读
+            // 那个文件里登记的端口，而不是去问一个不存在的 settings 域
+            if let port = NearMCPPatch.registeredPort() {
+                return "near-local → :\(port)"
+            }
+            return "没登记（patch 里没有 near-local）"
 
         case "联网搜索":
             let set = s.namespace("web-search-deepseek")?.secretState("apiKey")

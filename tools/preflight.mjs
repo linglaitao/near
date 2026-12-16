@@ -33,6 +33,7 @@ const CHECKS = [
   // 自检全绿）。这几条自己带反向验证，红就是「断言不管用了」
   ['反向验证 · instructions 三个要点', 'tools/verify-instructions-casing.mjs', null],
   ['反向验证 · MCP 端口不漂', 'tools/verify-mcp-port.mjs', null],
+  ['反向验证 · MCP 登记走 profile patch', 'tools/verify-mcp-patch.mjs', null],
   ['反向验证 · 切模型', 'tools/verify-model-switch.mjs', null],
   ['反向验证 · 扫描口径', 'tools/verify-scan-scope.mjs', null],
   ['反向验证 · inode 并发', 'tools/verify-inode-concurrency.mjs', null],

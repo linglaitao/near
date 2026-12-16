@@ -38,6 +38,11 @@ import UIKit
 ///
 /// 这里的约定：**`@Published` 只在主线程写**（下面每一处都 `onMain`）。
 /// `WKWebView` 的调用也都在主线程（`NearAbility` 那边是 `Task { @MainActor in }` 进来的）。
+extension Notification.Name {
+    /// AI 打开了一个新页面（聊天页据此把全屏浏览器摊开）
+    static let nearBrowserDidOpen = Notification.Name("near.browser.didOpen")
+}
+
 final class NearBrowser: NSObject, ObservableObject {
 
     static let shared = NearBrowser()
@@ -45,6 +50,13 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 页面标题 / 地址（界面上显示用）
     @Published private(set) var title: String = ""
     @Published private(set) var url: String = ""
+    /// 每成功打开一次页面就 +1。
+    ///
+    /// **给聊天页一个很小的"页面有了"信号**，让 AI 调 `browser_open` 之后
+    /// 界面自己把浏览器摊开（主人原话：「内置浏览器要 ai 自己打开」）。
+    /// 单独一个 Int 是为了别让 ChatView 观察 `thumbnail` —— 那个 2 秒写一次，
+    /// 会把整张聊天页 body 拖下来重算
+    @Published private(set) var pageOpenTick: Int = 0
 
     private var web: WKWebView?
     private let lock = NSLock()
@@ -313,6 +325,11 @@ final class NearBrowser: NSObject, ObservableObject {
         // `open` 本身是 `@MainActor`，直接写就行
         title = t
         url = now
+        // 通知聊天页：AI 开了页面，界面自己摊开（见 ChatView 的 onReceive）
+        // 用通知而不是让 ChatView 观察本对象 —— 它还有 2 秒一次的 thumbnail，
+        // 观察了会把整张聊天页 body 拖下来重算（之前已经栽过一次）
+        pageOpenTick &+= 1
+        NotificationCenter.default.post(name: .nearBrowserDidOpen, object: nil)
         return "打开了 \(t.isEmpty ? now : t)\n\(now)"
     }
 

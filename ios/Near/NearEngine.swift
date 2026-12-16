@@ -95,6 +95,13 @@ final class NearEngine: ObservableObject {
     private var guestDir: URL { support.appendingPathComponent("guest", isDirectory: true) }
     private var guestRoot: URL { guestDir.appendingPathComponent("root", isDirectory: true) }
     private var dshHome: URL { guestRoot.appendingPathComponent(".dsh", isDirectory: true) }
+    /// **给 MCP 登记用：DSH_HOME 的绝对路径（realpath 过）。**
+    ///
+    /// 0.2.2-rc.1 的引擎里没有 `mcp-manager` 这个 settings 域，MCP server 的
+    /// 唯一登记处是 profile / home 的 `cordis.patch.yml`。home 级那份落在这里：
+    /// `$DSH_HOME/cordis.patch.yml`（引擎 `readProfilePatches` 会读它，
+    /// 而且它不在 `--from-default-profile` 会重建的 profile 目录里，重启不丢）
+    var dshHomePath: String { real(dshHome).path }
     private var workspace: URL { guestRoot.appendingPathComponent("workspace", isDirectory: true) }
 
     /// **会话的工作目录必须是这个**，不是 iOS 的 Documents。
@@ -211,6 +218,17 @@ final class NearEngine: ObservableObject {
         //
         // 只保留清理：之前写进去的那一份得删掉，不然手机上会一直脏着
         removeLegacyInstructions()
+
+        // **把 MCP 登记写进 home patch。**
+        //
+        // 0.2.2-rc.1 的引擎没有 `mcp-manager` settings 域，MCP 客户端只能从
+        // `$DSH_HOME/cordis.patch.yml` 来。这一笔必须在 native.begin 之前落盘——
+        // 引擎只在 boot 时读一次，晚一步就得等下一次重启。
+        // 端口还没定（0）就跳过：MCP 服务 ready 时会再写一遍
+        let port = NearMCPServer.shared.port
+        if port > 0 {
+            _ = NearMCPPatch.ensure(port: port)
+        }
     }
 
     /// 删掉以前误写进工作区的 `AGENTS.md`。

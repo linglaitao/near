@@ -154,8 +154,11 @@ struct BrowserPage: View {
     /// 高度写死 420：`ScrollView` 里的 `UIViewRepresentable` 没有固有高度，
     /// 不给就是 0 —— 页面「在但看不见」，又跟以前一样了
     private var pageSurface: some View {
+        // **高度跟着屏幕走。** 原来写死 420：小屏上能看一点，大屏上就剩上半截
+        // —— 主人说的「浏览器页面显示不全」有一半是这来的。
+        // 下面仍是 ScrollView，所以只给「至少 60% 屏高」的下限，内容多了照样能滚
         NearBrowserSurface()
-            .frame(height: 420)
+            .frame(height: max(420, Screen.height * 0.6))
             .background(Palette.card)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
