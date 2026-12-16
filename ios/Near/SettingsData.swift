@@ -331,7 +331,9 @@ enum SettingsData {
     static let pluginsPage = SettingPage(title: "插件", groups: [
         SettingGroup(rows: [
             SettingRow(label: "MCP 服务", kind: .readonly(value: ""), value: ""),
-            SettingRow(label: "写在", kind: .readonly(value: "mcp-manager.servers"), value: "mcp-manager.servers")
+            // 0.2.2-rc.1 的引擎里没有 `mcp-manager` 这个 settings 域，
+            // MCP 客户端登记在 home 级 `cordis.patch.yml`（见 NearMCPPatch）
+            SettingRow(label: "写在", kind: .readonly(value: "$DSH_HOME/cordis.patch.yml"), value: "$DSH_HOME/cordis.patch.yml")
         ])
     ])
 
