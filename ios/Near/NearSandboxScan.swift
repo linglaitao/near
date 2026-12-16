@@ -69,9 +69,20 @@ final class NearSandboxScan: ObservableObject {
 
     /// 扫一次（`allowInode` = 走那条慢的全盘扫）
     ///
-    /// **重入保护**：已经在跑就直接返回，不叠第二趟
+    /// **跑着的这趟代号。** 取消时 +1，收尾时对不上就什么都不写。
+    ///
+    /// `Task.detached` 里的 `DispatchQueue.concurrentPerform` 是**同步阻塞**的 ——
+    /// `job.cancel()` 打断不了它，那一趟还会在后台继续跑到完。而原来的
+    /// `cancel()` 立刻把 `job = nil`，于是再按一次「全盘扫」就又起一趟：
+    /// **两趟 concurrentPerform 同时抢满核**，手机发烫、界面卡死、内存翻倍。
+    /// 代号让「那一趟虽然还在跑，但它已经不是当前这一趟了」——
+    /// 收尾不写状态、不落盘、不覆盖新一趟的结果
+    private var runId = 0
+
     func start(allowInode: Bool = false) {
         guard job == nil else { return }
+        runId &+= 1
+        let myRun = runId
         scanning = true
         scanError = nil
         inodeProgress = allowInode ? 0 : nil
@@ -125,6 +136,9 @@ final class NearSandboxScan: ObservableObject {
                 NearWorseQuery.listContainersReport(allowInode: allow)
             }.value
             guard let self else { return }
+            // **这一趟过气了就别写。** 取消后 `concurrentPerform` 还在后台跑，
+            // 跑完回来要是照写，就会把「新一趟」的进度/结果盖掉
+            guard myRun == self.runId else { return }
             // 收口在主线程
             self.trail = result.trail
             switch result.list {
@@ -187,6 +201,10 @@ final class NearSandboxScan: ObservableObject {
 
     /// 取消（主人中途想停）
     func cancel() {
+        // **取消 = 让那一趟过气。** `concurrentPerform` 打断不了，它会继续跑完，
+        // 但那个 runId 已作废：不再写进度、不再落盘、收尾也不动状态。
+        // 这样再按一次「全盘扫」不会跟还在跑的老一趟叠成两趟
+        runId &+= 1
         job?.cancel()
         pump?.cancel()
         job = nil
