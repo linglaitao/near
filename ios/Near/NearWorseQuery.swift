@@ -56,7 +56,14 @@ enum NearWorseQuery {
     static let groupID = "group.com.near.app.WQ"
 
     /// 签名里声明了的全部 app group（`SecTask` 读不到时退回扫 Mach-O 签名段）
-    static var signedGroupIDs: [String] { NearSandboxProbe.measure().signedGroups }
+    ///
+    /// **缓存住。** 这一串进程生命周期里不会变，而 `grantAccess`（每次
+    /// `container_ls` / `container_read` 都走它）→ `resolvedGroupID` → 这里
+    /// → `NearSandboxProbe.measure()` 里有 `dlopen(RTLD_NOW)` + 8 个 `dlsym`
+    /// + `dlclose`：模型每读一个文件就重载再卸载一次一份私有 dylib。
+    /// 主线程上这一下是几十毫秒，连着读几个文件就是肉眼可见的顿
+    private static let signedGroupsCache: [String] = NearSandboxProbe.measure().signedGroups
+    static var signedGroupIDs: [String] { signedGroupsCache }
 
     /// 真正拿来申请扩展的那个 group：**先在签名名单里挑，再挑容器能打开的**。
     ///
@@ -805,6 +812,18 @@ enum NearWorseQuery {
         set { partialLock.lock(); partialValue = newValue; partialLock.unlock() }
     }
 
+    /// **取消旗标**（`NearSandboxScan.cancel()` 置位）。
+    ///
+    /// `DispatchQueue.concurrentPerform` 是同步阻塞的，`Task.cancel()` 打不断它 ——
+    /// 用户按了「停」，那趟全盘扫还在后台照跑几十分钟。worker 每 128 个 inode
+    /// 读一次这个值，置位就退出（块级 break，已找到的结果照常返回）
+    private static let cancelLock = NSLock()
+    private static var cancelValue = false
+    static var scanCancelled: Bool {
+        get { cancelLock.lock(); defer { cancelLock.unlock() }; return cancelValue }
+        set { cancelLock.lock(); cancelValue = newValue; cancelLock.unlock() }
+    }
+
     /// **增量扫的下界。** 上次全盘扫扫到的最大 inode 存在这里。
     ///
     /// 主人报的「还是好慢」：千万级 id 全扫一遍就是几十秒起。
@@ -869,6 +888,8 @@ enum NearWorseQuery {
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
         }
+        // 每一趟开始先清掉取消旗标（上一趟被停过的残留不能带进来）
+        scanCancelled = false
         // 卷 fsid 从根目录 statfs 拿（statfs 不是 open，不碰任何文件内容）。
         // **用 dlsym 取来的函数指针**，直接写 `statfs(...)` 会被当成构造结构体
         guard let statfsCall = statfsFn else {
@@ -884,6 +905,20 @@ enum NearWorseQuery {
         guard maxInode > 0 else {
             return ([], "inode: 探不到卷的 inode 上界（建临时文件失败，或者不在同一个卷）")
         }
+
+        // **先花 ~1 秒采样，别一头扎进几十分钟。** 照 WQ 的 `wq_fsgetpath_sees_others`：
+        // 抽 20000 个点，看有多少条路径落在自己家外面。
+        //   · 一条都没有 → 这台 iOS 的 fsgetpath 只解析自己的文件，
+        //     扫到底也是空 —— **当场收工**，不烧那几十分钟
+        //   · 有 → 顺手把 ids/s 估出来，写进 trail（界面能看 ETA）
+        let sample = sampleFsgetpath(fsgetpath: fsgetpath, fsid: fsid, maxInode: maxInode)
+        if !sample.seesOthers {
+            return ([], "inode: 采样 \(sample.sampled) 个 id，没有一条解到自己容器外面 —— "
+                + "这台 iOS 上 fsgetpath 只解析自己的文件，全盘扫也不会有结果"
+                + "（\(sample.millis) ms）")
+        }
+        let etaNote = sample.idsPerSecond > 0
+            ? String(format: "约 %.0f id/s", sample.idsPerSecond) : "速度没测出来"
 
         // **增量扫的下界。** inode 只增不减，上次扫到哪这次就从哪开始，
         // 新装的 App 只会落在后面。没有记录 / 换了卷就从 1 开始全扫
@@ -1025,6 +1060,11 @@ enum NearWorseQuery {
                 let last = min(first + chunk - 1, maxInode)
                 var ino = first
                 while ino <= last {
+                    // **每 128 个看一眼取消旗标。** 不检查的话用户按「停」，
+                    // 这趟 concurrentPerform 还会跑到几十分钟之后
+                    if (ino & 127) == 0, Self.scanCancelled {
+                        break worker
+                    }
                     let n = fsgetpath(raw, cap, &localFid, UInt64(ino))
                     ino += 1
                     // ① 长度预筛：一次整数比较，最便宜的一关
@@ -1099,10 +1139,56 @@ enum NearWorseQuery {
         // **扫完把新的上界写回去。** 下次就从这儿往后扫，不再从头来一遍
         saveInodeHighWater(maxInode, fsid: fsid)
         let span = scanFrom == 1 ? "1...\(maxInode)" : "\(scanFrom)...\(maxInode)（接着上次）"
-        return (out, "inode: 扫 \(span)（\(workers) 线程）得到 \(out.count) 个容器"
+        return (out, "inode: 扫 \(span)（\(workers) 线程，\(etaNote)）得到 \(out.count) 个容器"
             + "（App \(out.filter { $0.parent == rootApplication }.count)"
             + " / 扩展 \(out.filter { $0.parent == rootPluginKit }.count)"
             + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）")
+    }
+
+    // MARK: - fsgetpath 采样探测（照 WQ 的 wq_fsgetpath_sees_others）
+    //
+    // 有的 iOS 版本上 `fsgetpath` 只解析调用方自己的文件 —— 那种机器上
+    // 全盘扫几十分钟一条别人的容器也找不到。先花 ~1 秒抽 20000 个点：
+    // 一条自己家外面的路径都没有 → 当场收工，不烧那几十分钟。
+    private struct SampleResult {
+        var sampled = 0
+        var resolved = 0
+        var foreign = 0
+        var millis = 0
+        var idsPerSecond: Double = 0
+        var seesOthers: Bool { foreign > 0 }
+    }
+
+    private static func sampleFsgetpath(fsgetpath: FSGetPath, fsid: fsid_t,
+                                        maxInode: Int64) -> SampleResult {
+        var r = SampleResult()
+        let own = [norm(NSHomeDirectory()), norm(Bundle.main.bundlePath)]
+        let stride = max(1, maxInode / 20000)
+        // 起点随机偏一下，免得每次都抽到同一批
+        let start = 1 + Int64(arc4random_uniform(UInt32(min(stride, Int64(UInt32.max)))))
+        let raw = UnsafeMutablePointer<CChar>.allocate(capacity: 1200)
+        let cap = 1200
+        var localFid = fsid
+        let t0 = Date()
+        defer { raw.deallocate() }
+        var ino = start
+        while ino <= maxInode {
+            r.sampled += 1
+            let n = fsgetpath(raw, cap, &localFid, UInt64(ino))
+            if n > 0 {
+                r.resolved += 1
+                let path = String(cString: raw)
+                if !own.contains(where: { path.hasPrefix($0) }) {
+                    r.foreign += 1
+                }
+            }
+            ino += stride
+        }
+        r.millis = Int(Date().timeIntervalSince(t0) * 1000)
+        if r.millis > 0 {
+            r.idsPerSecond = Double(r.sampled) / (Double(r.millis) / 1000)
+        }
+        return r
     }
 
     // MARK: - LaunchServices 路线

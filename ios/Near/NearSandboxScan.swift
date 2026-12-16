@@ -205,6 +205,7 @@ final class NearSandboxScan: ObservableObject {
         // 但那个 runId 已作废：不再写进度、不再落盘、收尾也不动状态。
         // 这样再按一次「全盘扫」不会跟还在跑的老一趟叠成两趟
         runId &+= 1
+        NearWorseQuery.scanCancelled = true
         job?.cancel()
         pump?.cancel()
         job = nil
