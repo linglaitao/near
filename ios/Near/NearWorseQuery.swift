@@ -822,16 +822,41 @@ enum NearWorseQuery {
         set { partialLock.lock(); partialValue = newValue; partialLock.unlock() }
     }
 
-    /// **取消旗标**（`NearSandboxScan.cancel()` 置位）。
+    /// **取消按「趟」记，不是一个全局 bool。**
     ///
     /// `DispatchQueue.concurrentPerform` 是同步阻塞的，`Task.cancel()` 打不断它 ——
-    /// 用户按了「停」，那趟全盘扫还在后台照跑几十分钟。worker 每 128 个 inode
-    /// 读一次这个值，置位就退出（块级 break，已找到的结果照常返回）
+    /// 用户按了「停」，那趟全盘扫还在后台照跑几十分钟。
+    ///
+    /// 以前是一个静态 `scanCancelled` 布尔：`cancel()` 置 true，下一趟 `inodeList`
+    /// 开头又把它清回 false。可老趟的 `concurrentPerform` 还在跑着 ——
+    /// 它读到 false 就不退出了，收尾还把没扫完的区间写进上界 → **永久漏扫**
+    /// （WorkBuddy 审查 ①）。
+    ///
+    /// 现在每趟一个趟号：开趟 +1 并清旗标（只有新趟有权清），worker 认**自己那个趟号**，
+    /// 「被按停」或者「自己已经不是当前趟了」就退出；收尾同样只有
+    /// 「自己还是当前趟且没被按停」才写高水位
     private static let cancelLock = NSLock()
     private static var cancelValue = false
-    static var scanCancelled: Bool {
-        get { cancelLock.lock(); defer { cancelLock.unlock() }; return cancelValue }
-        set { cancelLock.lock(); cancelValue = newValue; cancelLock.unlock() }
+    private static var genValue: Int64 = 0
+
+    /// 开一趟新的：趟号 +1，顺手把取消旗标清掉
+    static func beginScan() -> Int64 {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        genValue &+= 1
+        cancelValue = false
+        return genValue
+    }
+
+    /// 按停当前趟（`NearSandboxScan.cancel()` 调）
+    static func cancelScan() {
+        cancelLock.lock(); cancelValue = true; cancelLock.unlock()
+    }
+
+    /// 这一趟还该不该继续 / 能不能收尾。
+    /// 既看「有没有人按停」，也看「自己是不是还是当前趟」
+    static func scanLive(_ gen: Int64) -> Bool {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        return !cancelValue && gen == genValue
     }
 
     /// **增量扫的下界。** 上次全盘扫扫到的最大 inode 存在这里。
@@ -898,8 +923,10 @@ enum NearWorseQuery {
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
         }
-        // 每一趟开始先清掉取消旗标（上一趟被停过的残留不能带进来）
-        scanCancelled = false
+        // 开一趟新的：趟号 +1、清掉上一趟的取消旗标。
+        // **只有这一趟自己认这个号** —— 老趟还在 concurrentPerform 里跑着，
+        // 它拿的是旧号，scanLive(旧号) 立刻为 false，自己就退出了
+        let scanGen = beginScan()
         // 卷 fsid 从根目录 statfs 拿（statfs 不是 open，不碰任何文件内容）。
         // **用 dlsym 取来的函数指针**，直接写 `statfs(...)` 会被当成构造结构体
         guard let statfsCall = statfsFn else {
@@ -1072,7 +1099,7 @@ enum NearWorseQuery {
                 while ino <= last {
                     // **每 128 个看一眼取消旗标。** 不检查的话用户按「停」，
                     // 这趟 concurrentPerform 还会跑到几十分钟之后
-                    if (ino & 127) == 0, Self.scanCancelled {
+                    if (ino & 127) == 0, !Self.scanLive(scanGen) {
                         break worker
                     }
                     let n = fsgetpath(raw, cap, &localFid, UInt64(ino))
@@ -1132,7 +1159,9 @@ enum NearWorseQuery {
                 // 而主线程每秒读一次就够，中间那些小数位没人看得见
                 let frac = Double(d) / Double(total)
                 let pct = Int(frac * 100)
-                if pct != lastPct {
+                // **老趟不许再写进度。** 它已经被按停 / 被新一趟顶掉了，
+                // 再写就会盖掉新一趟的进度条和半路结果
+                if pct != lastPct, Self.scanLive(scanGen) {
                     lastPct = pct
                     Self.scanProgress = frac
                     // 顺手交一份「到目前找到的」—— 界面边扫边长，不是转圈等
@@ -1148,12 +1177,15 @@ enum NearWorseQuery {
         out.sort { $0.path < $1.path }
         // **扫完把新的上界写回去。** 下次就从这儿往后扫，不再从头来一遍
         //
-        // **只有这趟真扫完（没被取消）才写上界。**
+        // **只有这趟真扫完（没被取消、也还是当前趟）才写上界。**
         // 取消时 worker 已经在 `break worker` 退出，但 `concurrentPerform`
         // 同步等所有 worker 返回，函数照走下来 —— 这时候把 `maxInode` 写上去，
         // 下一趟就从 `maxInode` 起扫：没扫到的那段（30% 就停，剩 70%）被永久跳过，
         // 秒回 0 个容器。被取消就不动上界，下一趟从上次的老上界接着扫，把漏掉的补上
-        if !Self.scanCancelled {
+        //
+        // **判「还活着」而不只是「没被按停」**：老趟（已经被新一趟顶掉）就算
+        // 旗标是新趟清过的，它的趟号也对不上 —— 照样不许写上界
+        if Self.scanLive(scanGen) {
             saveInodeHighWater(maxInode, fsid: fsid)
         }
         let span = scanFrom == 1 ? "1...\(maxInode)" : "\(scanFrom)...\(maxInode)（接着上次）"

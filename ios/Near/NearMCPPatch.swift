@@ -29,6 +29,13 @@ enum NearMCPPatch {
     private static let beginMark = "# >>> near-local mcp (near app managed) >>>"
     private static let endMark = "# <<< near-local mcp <<<"
 
+    /// **写文件要互斥。** ensure / remove 有三个调用来源（启动 Task、后台
+    /// prepareDirs、MCP listener ready 回调），并发进来会互相读-改-写覆盖
+    /// （WorkBuddy 审查 建议 5）。读-改-写在锁内整体做完，不做细粒度分段
+    private static let fileLock = NSLock()
+    /// 备份文件名的序号（见 ensure 里的备份那一段）
+    private static var fileSeq: Int64 = 0
+
     /// `$DSH_HOME/cordis.patch.yml`（home 级）
     static var patchURL: URL? {
         let base = NearEngine.shared.dshHomePath
@@ -56,6 +63,7 @@ enum NearMCPPatch {
     @discardableResult
     static func ensure(port: UInt16) -> Bool {
         guard port > 0, let url = patchURL else { return false }
+        fileLock.lock(); defer { fileLock.unlock() }
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
         if !fm.fileExists(atPath: dir.path) {
@@ -97,8 +105,11 @@ enum NearMCPPatch {
 
         // **改之前先留一份原件**：解析错了还能人工捞回来
         if !old.isEmpty {
-            let stamp = Int(Date().timeIntervalSince1970)
-            let backup = dir.appendingPathComponent("cordis.patch.yml.near-\(stamp).bak")
+            // **备份名带毫秒 + 序号**：以前只到秒，同秒改两次（端口变 → 又改）
+            // 会互相覆盖，丢了一份原件（WorkBuddy 审查 建议 5）
+            let ms = Int(Date().timeIntervalSince1970 * 1000)
+            fileSeq &+= 1
+            let backup = dir.appendingPathComponent("cordis.patch.yml.near-\(ms)-\(fileSeq).bak")
             try? old.write(to: backup, atomically: true, encoding: .utf8)
         }
         do {
@@ -126,8 +137,9 @@ enum NearMCPPatch {
     /// 把我们的块从文件里摘掉（撤掉登记用）
     @discardableResult
     static func remove() -> Bool {
-        guard let url = patchURL,
-              let old = try? String(contentsOf: url, encoding: .utf8),
+        guard let url = patchURL else { return false }
+        fileLock.lock(); defer { fileLock.unlock() }
+        guard let old = try? String(contentsOf: url, encoding: .utf8),
               let a = old.range(of: beginMark),
               let b = old.range(of: endMark, range: a.upperBound..<old.endIndex) else { return false }
         var next = old.replacingCharacters(in: a.lowerBound..<b.upperBound, with: "")

@@ -87,7 +87,11 @@ enum NearMCPRegister {
         return tools.compactMap { $0["name"] as? String }
     }
 
-    /// 上一次**成功**写进 mcp-manager 的端口。用来做幂等：值没变就不必再写一遍
+    /// 上一次**成功**写进 patch 的端口。
+    ///
+    /// **不是幂等短路**（WorkBuddy 审查 ② 点过：`sync` 从来没读过它，以前注释说它做短路是假的）。
+    /// 现在它只当**留痕**：给诊断包/工具清单页看「上次登记的是哪个端口」；
+    /// 幂等本身交给 `NearMCPPatch.ensure` 的「内容相同就不写」
     static let registeredPortKey = "near.mcp.registeredPort"
 
     /// 登记（或就地更新）一条。
@@ -99,7 +103,8 @@ enum NearMCPRegister {
     ///      跳过一次就等于整个生命周期都不登记 —— 模型从此看不见任何工具
     ///      （主人说的「模型自己都不知道自己能调用」）
     ///   ② 返回值改成 Bool，调用方知道成没成
-    ///   ③ 成功后把端口记进 UserDefaults，重复调用是幂等空转
+    ///   ③ 成功后把端口记进 UserDefaults（留痕，不是幂等短路 —— 幂等交给
+    ///      `NearMCPPatch.ensure` 的「内容相同就不写」）
     @discardableResult
     static func sync(port: UInt16, attempts: Int = 3) async -> Bool {
         guard port > 0 else {
@@ -151,19 +156,32 @@ enum NearMCPRegister {
         _ = await sync(port: port)
     }
 
-    /// **让引擎重拉一次工具表。**
+    /// **工具表变了 —— 说清楚它要重启引擎才生效。**
     ///
     /// 场景：设置里打开了「读写别的 App 容器」开关 —— 那三条工具这时才进
-    /// `NearAbilityRegistry.builtins`，但引擎手上是上一次 `tools/list` 的缓存。
+    /// `NearAbilityRegistry.builtins`，但引擎手上是上一次 `tools/list` 的结果。
     ///
-    /// **注意：同值重写推不动。** 我上一版注释里说「把同一个 url 再写一遍就会
-    /// 重读 mcp-manager 顺带重拉清单」—— 那是错的。`mcp-manager` 用
-    /// `deepEqualJson` 比 entry 快照，值没变就既不 retire 也不 remount，
-    /// 更不会去拉 `tools/list`（`dsh-mcp-manager/lib/index.js:393-398`）。
-    /// 所以这里先把"已登记端口"的标记清掉，让幂等短路失效，才真的写出一次
-    static func reannounceTools() async {
-        UserDefaults.standard.removeObject(forKey: registeredPortKey)
-        await ensureRegistered()
-        NSLog("[near-mcp] 工具表变了，已重写登记推动引擎重拉")
+    /// **以前这里是假动作**（WorkBuddy 审查 ②）：
+    ///   · `registeredPortKey` 写着「幂等短路」，可 `sync` 从不读它 —— 删了也不起作用
+    ///   · 就算文件真重写了一遍，patch 只在 boot 时读一次，引擎也不会重拉 `tools/list`
+    ///   · 日志却写着「已重写登记推动引擎重拉」，骗了所有看日志的人
+    ///
+    /// 现在：把 patch 对齐到当前端口（内容通常不变），并把「引擎得重启」这件事
+    /// 如实写进日志与返回值。真正能让工具表立刻生效的只有重启引擎
+    /// （`NearEngine.resetRuntime` 会重装运行时，太重；下次冷启动起引擎时自然读到）
+    ///
+    /// - Returns: true = patch 文件确实改了或端口对不上，引擎重启后才生效
+    @discardableResult
+    static func reannounceTools() async -> Bool {
+        let port = await MainActor.run { NearMCPServer.shared.port }
+        guard port > 0 else {
+            NSLog("[near-mcp] 工具表变了，但 MCP 端口还是 0 —— 没法登记")
+            return false
+        }
+        let changed = NearMCPPatch.ensure(port: port)
+        let matched = NearMCPPatch.registeredPort() == port
+        NSLog("[near-mcp] 工具表变了：patch \(changed ? "已重写" : "内容没变")、端口\(matched ? "对得上" : "对不上")"
+            + " —— 引擎只在 boot 时读一次 patch，**重启引擎后**新工具才会出现在 tools/list 里")
+        return changed || !matched
     }
 }

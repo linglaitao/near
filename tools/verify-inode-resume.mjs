@@ -24,13 +24,15 @@ const rules = {
   earlyOut: (s) => /if scanFrom > maxInode \{/.test(s),
   // 扫完写回上界
   saves: (s) => /saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
-  // **只有这趟真扫完（没被取消）才写上界。**
+  // **只有这趟真扫完（没被取消、也还是当前趟）才写上界。**
   // 取消时 `break worker` 退出、concurrentPerform 正常返回，函数照走下来 ——
   // 不挡住的话把 `maxInode` 写上去，下一趟从 maxInode 起扫，
   // 没扫到的那段（30% 就停剩 70%）被永久跳过，秒回 0 个容器。
-  // 判据查「guard 直接包住写回」，不是查「那行字在不在」
+  // 判据查「guard 直接包住写回」，不是查「那行字在不在」。
+  // **认趟号**（WorkBuddy 审查 ①）：全局 bool 会被下一趟清回 false，
+  // 老趟的 concurrentPerform 还在跑着就照样写上界了
   cancelGuard: (s) =>
-    /if !Self\.scanCancelled \{[^}]*saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
+    /if Self\.scanLive\(scanGen\) \{[^}]*saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
   // 换卷不复用旧下界
   fsidBound: (s) =>
     /inodeHighWaterFsidKey/.test(s) && /saved == fsidString\(fsid\)/.test(s),
@@ -116,7 +118,7 @@ const cases = [
   {
     name: "⑪ 取消后照写上界（没扫完的段被永久跳过）",
     wq: wq.replace(
-      /if !Self\.scanCancelled \{\s*\n\s*saveInodeHighWater\(maxInode, fsid: fsid\)\s*\n\s*\}/,
+      /if Self\.scanLive\(scanGen\) \{\s*\n\s*saveInodeHighWater\(maxInode, fsid: fsid\)\s*\n\s*\}/,
       "saveInodeHighWater(maxInode, fsid: fsid)"),
     scan,
     want: { cancelGuard: false },

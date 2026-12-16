@@ -48,6 +48,19 @@ const rules = {
   },
   // 引擎 prepareDirs 里、native.begin 之前要落一次（boot 只读一次）
   beforeBoot: (e) => /NearMCPPatch\.ensure\(port:/.test(stripComments(e)),
+  // reannounceTools 不再假装「推动引擎重拉」：日志必须说重启引擎后才生效，
+  // 且不再靠清 registeredPortKey 做假短路（WorkBuddy 审查 ②：
+  // 以前 removeObject + ensureRegistered 是空动作，日志却写「已推动引擎重拉」）
+  reannounceHonest: (s) => {
+    const t = stripComments(s);
+    const i = t.indexOf("static func reannounceTools(");
+    if (i < 0) return false;
+    const seg = t.slice(i);
+    return /重启引擎后/.test(seg) &&
+      !/推动引擎重拉/.test(seg) &&
+      !/removeObject\(forKey: registeredPortKey\)/.test(seg) &&
+      /NearMCPPatch\.ensure\(port: port\)/.test(seg);
+  },
 };
 
 const cases = [
@@ -57,6 +70,7 @@ const cases = [
     want: {
       noSettingsDomain: true, usesPatch: true, homeLevel: true,
       pluginName: true, mergeSafe: true, beforeBoot: true,
+      reannounceHonest: true,
     },
   },
   {
@@ -96,6 +110,14 @@ const cases = [
     reg, patch, app,
     want: { beforeBoot: false },
   },
+  {
+    name: "⑦ reannounceTools 退回假做法（清标记 + 日志说推动引擎重拉）",
+    reg: reg.replace("static func reannounceTools() async -> Bool {",
+        "static func reannounceTools() async -> Bool {\n        UserDefaults.standard.removeObject(forKey: registeredPortKey)\n        await ensureRegistered()\n        NSLog(\"已重写登记推动引擎重拉\")")
+      .replace(/重启引擎后/g, "立即"),
+    patch, app, engine,
+    want: { reannounceHonest: false },
+  },
 ];
 
 let bad = 0;
@@ -107,6 +129,7 @@ for (const c of cases) {
     pluginName: rules.pluginName(c.patch),
     mergeSafe: rules.mergeSafe(c.patch),
     beforeBoot: rules.beforeBoot(c.engine),
+    reannounceHonest: rules.reannounceHonest(c.reg),
   };
   for (const k of Object.keys(c.want)) {
     const ok = got[k] === c.want[k];
@@ -121,6 +144,7 @@ const sanity = [
   ["④ 的替换真的改了", cases[3].patch !== patch],
   ["⑤ 的替换真的改了", cases[4].patch !== patch],
   ["⑥ 的替换真的改了", cases[5].engine !== engine],
+  ["⑦ 的替换真的改了", cases[6].reg !== reg],
 ];
 for (const [name, ok] of sanity) {
   if (!ok) bad++;
