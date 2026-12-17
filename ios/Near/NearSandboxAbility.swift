@@ -40,11 +40,15 @@ enum NearSandboxAbilities {
 
     static let containerList = NearAbility(
         name: "container_list",
-        summary: "列出这台手机上已安装 App 的容器目录（只给路径，不读内容）。"
-            + "要读某个 App 的文件之前先用这条找路径。",
+        summary: "列出这台手机上已安装 App 的容器目录（只给路径 + bundle id，不读内容）。"
+            + "要读某个 App 的文件之前先用这条找路径。"
+            + "lists 是分页的（offset/limit），返回 total / nextOffset；"
+            + "refresh=true 强制重扫（清单有 30 分钟缓存）。",
         params: [
-            NearParam("contains", summary: "只看路径里含这个词的（可省）", required: false),
-            NearParam("limit", summary: "最多返回几个（默认 40，最多 200）", required: false)
+            NearParam("contains", summary: "只看路径或 bundle id 里含这个词的（可省）", required: false),
+            NearParam("limit", summary: "最多返回几个（默认 40，最多 200）", required: false),
+            NearParam("offset", kind: .integer, summary: "从第几个开始（分页，默认 0）", required: false),
+            NearParam("refresh", kind: .boolean, summary: "true = 强制重扫，不用 30 分钟缓存", required: false)
         ]
     ) { a, done in
         guard isEnabled else { disabled(done); return }
@@ -55,9 +59,11 @@ enum NearSandboxAbilities {
         // 取成 String / Int 就没有这个问题（那些是值类型）
         let needle = (a.str("contains") ?? "").lowercased()
         let limit = min(max(a.int("limit") ?? 40, 1), 200)
+        let offset = max(0, a.int("offset") ?? 0)
+        let refresh = a.flag("refresh") ?? false
         // **不在主线程枚举**：它内部有文件系统调用
         Task.detached(priority: .userInitiated) {
-            let result = NearWorseQuery.currentContainers()
+            let result = NearWorseQuery.currentContainers(forceRefresh: refresh)
             // 结果在主线程一次交回去 —— `done` 也只能在主线程调
             await MainActor.run {
                 switch result {
@@ -66,20 +72,32 @@ enum NearSandboxAbilities {
                 case .ok(let snap):
                     var list = snap.list
                     if !needle.isEmpty {
-                        list = list.filter { $0.path.lowercased().contains(needle) }
+                        list = list.filter {
+                            $0.path.lowercased().contains(needle)
+                                || $0.bundleID.lowercased().contains(needle)
+                        }
                     }
-                    let shown = Array(list.prefix(limit))
-                    let rows: [[String: Any]] = shown.map {
-                        ["path": $0.path, "class": $0.cls]
+                    let total = list.count
+                    let start = min(offset, total)
+                    let shown = Array(list[start..<min(total, start + limit)])
+                    let rows: [[String: Any]] = shown.map { c in
+                        var r: [String: Any] = ["path": c.path, "class": c.cls]
+                        if !c.bundleID.isEmpty { r["bundle_id"] = c.bundleID }
+                        return r
                     }
+                    let next = start + rows.count
                     let payload: [String: Any] = [
-                        "count": list.count,
+                        "total": total,
+                        "offset": start,
+                        "limit": limit,
                         "shown": rows.count,
+                        "nextOffset": next < total ? next : NSNull(),
                         // **显式写类型名，不用 `Self`。**
                         // 这是 `static let` 的初始化闭包内部 —— 那里引用 `Self`
                         // 在某些 Swift 版本上会撞「在自身初始化期间使用」，
                         // 写全名没有歧义
                         "scanned_at": NearSandboxAbilities.stamp(snap.at),
+                        "age_seconds": Int(max(0, Date().timeIntervalSince(snap.at))),
                         "items": rows
                     ]
                     done(NearSupport.jsonText(payload), false)

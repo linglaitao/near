@@ -62,8 +62,11 @@ check('八个 container_query 符号全在',
        'container_query_free',
        'container_copy_sandbox_token'].every((s) => wq.includes(s)));
 // 最重要的一条：token 不是权限
+// **2026-12-17 改口径**：只有 EPERM 才算「沙盒拒绝」。原来 `let opened = opens(path)`
+// 把 ENOENT（要新建的文件还不存在）也判成 denied → 新建文件永远失败。
+// 现在先取 errno 再判（opens() 仍是「非 EPERM 即通过」，见它的注释）
 check('拿到 token 之后实测 open()，不是直接算成功',
-      /let token = s\.consume\(rawToken\)[\s\S]{0,900}?let opened = opens\(path\)/.test(wq),
+      /let token = s\.consume\(rawToken\)[\s\S]{0,1200}?let e = openErrno\(path\)[\s\S]{0,200}?let opened = \(e != EPERM\)/.test(wq),
       'token 可以「发了但打不开」，必须紧跟 open 判 errno');
 check('有 tokenButDenied 这个档（别把「有 token」说成「通了」）',
       /case tokenButDenied\(handle: Int64\)/.test(wq));
@@ -77,10 +80,10 @@ check('申请前先量基线（不然 open 成功证明不了任何事）',
       /let baseline = opens\(path\)/.test(wq),
       '缺基线：拿自己容器测会一路报「通了」');
 check('基线能开时不许报 granted（那是在骗人）',
-      /if opened && baseline \{[\s\S]{0,600}?return \.failed/.test(wq),
+      /if e == 0 && baseline \{[\s\S]{0,600}?return \.failed/.test(wq),
       '交换前就能开还报成功 = 假绿');
 check('基线能开时把 handle 放掉（不漏）',
-      /if opened && baseline \{[\s\S]{0,300}?_ = s\.release\(token\)/.test(wq));
+      /if e == 0 && baseline \{[\s\S]{0,300}?_ = s\.release\(token\)/.test(wq));
 check('基线能开时告诉用户「换个别的 App 的路径再试」',
       /换一个别的 App 的容器路径再试/.test(wq),
       '只说「验不出」不够，得说下一步做什么');
@@ -226,25 +229,30 @@ check('判「是不是软链」有两条路（悬空链在 attributesOfItem 上�
 // **判据要分清「写给谁」。** 原来这里是全文件禁 `O_WRONLY|O_CREAT` ——
 // 而 inode 那一路照 WQAccess.m:705-744 要**在自己临时目录里建一个探测文件**
 // 才能拿到卷的 inode 上界（建完立刻 unlink）。那是给自己写，不是给别人写。
-// 一刀切会把那道必须的动作判红，而它真正要防的是「往容器里写」。
-// 所以判据按行看：这两个 flag 只许出现在 `volumeMaxInode` 里
+// 2026-12-17：`container_write` 是**故意**开的（开关 `near.sandbox.enabled` 关着时
+// 工具不进表），所以写权限现在允许出现在三个地方：volumeMaxInode 探测、
+// writeFile、deletePath。别的函数里出现 O_WRONLY/O_RDWR 仍然是不该有的。
 const writeFlagsOutsideProbe = (() => {
   const lines = wq.split('\n');
   const bad = [];
+  let ctx = '';
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    // **只认**顶层缩进的 func 定义（4 空格）；嵌套在 func 里的局部函
+    // （比如 writeFile 里的 attemptOpen）不该覆盖外层上下文
+    const fn = line.match(/^    (?:private |internal |public )?(?:static )?func (\w+)/);
+    if (fn) ctx = fn[1];
     if (!/\bO_WRONLY\b|\bO_RDWR\b/.test(line)) continue;
     if (/^\s*(\/\/|\*|\/\*)/.test(line.trim())) continue;   // 注释不算
-    // 只看前方 80 行里有没有 volumeMaxInode —— 探测函数本身极短
-    const before = lines.slice(Math.max(0, i - 80), i).join('\n');
-    if (!/func volumeMaxInode/.test(before)) bad.push(i + 1);
+    if (['volumeMaxInode', 'writeFile', 'deletePath'].includes(ctx)) continue;
+    bad.push(i + 1);
   }
   return bad;
 })();
-check('写权限只出现在 inode 探测里（不在容器路径上）',
+check('写权限只出现在 inode 探测或写/删函数里（别处不许）',
       writeFlagsOutsideProbe.length === 0,
       '出现在这些行：' + writeFlagsOutsideProbe.join(', ')
-        + ' —— 那意味着能往别人容器里写');
+        + ' —— 那意味着在没被开关罩住的地方能往别人容器里写');
 check('open 带 O_NOFOLLOW（别跟着软链跑到别处）', /O_NOFOLLOW/.test(wq));
 // GPL：不许把 Erosion/WQManager 的 .m 搬进来
 check('仓库里没有 GPL 的 worse_query.m 副本', (() => {

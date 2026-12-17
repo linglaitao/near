@@ -356,20 +356,32 @@ struct ChatView: View {
         // `pushToast` 统一管队列和定时器：排队、一次只显示一条
         .onChange(of: store.approvalNotice) { v in
             guard let v, !v.isEmpty else { return }
-            store.approvalNotice = nil
+            // **清空必须挪到下一拍。** 这些 onChange 是在视图更新周期里跑的，
+            // 原地 `store.approvalNotice = nil` 会再发一次 ObservableObjectPublisher，
+            // 把这一轮更新又打回去 —— 一层套一层的栈就是这个（崩溃日志：
+            // `Published.subscript.setter` → `ObservableObjectPublisher.send` →
+            // `AttributeInvalidatingSubscriber` → `GraphHost.flushTransactions`，
+            // 最后 `Thread stack size exceeded due to excessive recursion`）
+            Task { @MainActor in
+                if store.approvalNotice != nil { store.approvalNotice = nil }
+            }
             pushToast(v)
         }
         // 提问卡的收场同理：撤回了 / 超时了 / 没送回去，都要说一声
         .onChange(of: store.userQuestionNotice) { v in
             guard let v, !v.isEmpty else { return }
-            store.userQuestionNotice = nil
+            Task { @MainActor in
+                if store.userQuestionNotice != nil { store.userQuestionNotice = nil }
+            }
             pushToast(v)
         }
         // 插话成功：同一通道，内容轻 —— 它不是"出事了"，
         // 只是告诉主人这句塞进当前轮了
         .onChange(of: store.steerNotice) { v in
             guard let v, !v.isEmpty else { return }
-            store.steerNotice = nil
+            Task { @MainActor in
+                if store.steerNotice != nil { store.steerNotice = nil }
+            }
             pushToast(v)
         }
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
@@ -1185,7 +1197,14 @@ struct ChatView: View {
                             Color.clear
                                 .frame(height: 1)
                                 .onAppear {
-                                    Task { @MainActor in await store.loadHistoryPage() }
+                                    // **节流再翻页。** 这个 onAppear 会在
+                                    // `historyLoading` 翻转、视图重建时反复触发；
+                                    // 不节流就是一页接一页自激（12-10 那批
+                                    // `Thread stack size exceeded` 就是它）
+                                    Task { @MainActor in
+                                        guard store.takeAutoOlderSlot() else { return }
+                                        await store.loadHistoryPage()
+                                    }
                                 }
                         }
 

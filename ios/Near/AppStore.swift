@@ -515,6 +515,28 @@ final class AppStore: ObservableObject {
         Task { @MainActor in await loadHistoryPage(reset: true) }
     }
 
+    /// 自动往更早翻页的节流闸。
+    ///
+    /// **为什么必须有这道闸。** ChatView 里挂着 `Color.clear.onAppear` 做
+    /// 「一页不够铺满屏幕就再拉一页」的自动翻页。可 `historyLoading` 每次
+    /// 翻转都会让 SwiftUI 重建那个触发视图 —— 于是 onAppear 立刻又进一次，
+    /// 一页接一页，屏幕还停在同一屏上疯狂往后翻。
+    /// 2026-12-10 那批崩溃（`Thread stack size exceeded due to excessive recursion`，
+    /// 栈里是 `loadHistoryPage(reset:)` 连续 6 帧 + `ObservableObjectPublisher.send`）
+    /// 就是这条自激链。
+    ///
+    /// 现在两次自动翻页之间至少隔 0.6 秒 —— 手滑翻得再快也够看一眼，机器不会打转。
+    private var lastAutoOlderAt: Date = .distantPast
+
+    /// 现在能不能自动往更早翻一页。顺便把节流时间戳往前推。
+    @MainActor
+    func takeAutoOlderSlot() -> Bool {
+        let now = Date()
+        guard now.timeIntervalSince(lastAutoOlderAt) >= 0.6 else { return false }
+        lastAutoOlderAt = now
+        return true
+    }
+
     /// 当前这一屏最后一条消息的预览。
     ///
     /// 列表上那句摘要：**当前这屏直接读本地 `items`**，不等 `session/page` 那一趟。
