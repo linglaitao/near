@@ -12,6 +12,7 @@ jobs:
       - run: echo "ubuntu ok"; uname -a
 
   mac:
-    runs-on: macos-13
+    # macos-13 已退役（排 24h 自动取消）；现有可用标签是 macos-15 / macos-26
+    runs-on: macos-15
     steps:
       - run: echo "macos ok"; sw_vers

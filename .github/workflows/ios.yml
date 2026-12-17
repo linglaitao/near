@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-13
+    # **别用 macos-13** —— 这个镜像已退役，任务排 24 小时就自动取消
+    # （2026-12-17 实测：连排 20 个全部 queued→cancelled；ubuntu 那个立刻跑）。
+    # 现在可用的标签只有 macos-15 / macos-26（macos-15 是 arm64，xcodebuild 照样出 iphoneos）
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
@@ -45,8 +48,14 @@ jobs:
           p = pathlib.Path("Near/Info.plist")
           s = p.read_text()
           s = s.replace("__DS_KEY__", key)
+          # **构建 commit 也要写进去** —— 没有它「装上的到底是哪一版」看不出来。
+          # 以前只有 Codemagic 那边注入 CM_COMMIT，GitHub 这条路漏了，市面上一堆
+          # NearBuildCommit="__BUILD_COMMIT__" 的包（2026-12-17 补）
+          commit = (os.environ.get("GITHUB_SHA", "") or "local")[:7]
+          s = s.replace("__BUILD_COMMIT__", commit)
           p.write_text(s)
-          print("key len =", len(key), "(0 表示仓库没配 DS_KEY，界面能看但聊不了天)")
+          print("key len =", len(key), "commit =", commit,
+                "(0 表示仓库没配 DS_KEY，界面能看但聊不了天)")
           PY
 
       - name: 生成工程
