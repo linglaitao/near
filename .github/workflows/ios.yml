@@ -82,6 +82,11 @@ jobs:
             build > build.log 2>&1 || {
               echo "---- 编译失败，error 行 ----"
               grep -n "error:" build.log | head -40
+              # **同时打 GitHub 注解**：匿名读不到 job 日志，但 check-run 的
+              # annotations 是公开可读的（2026-12-17 用这条路拿编译错误）
+              grep "error:" build.log | head -20 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
               echo "---- 最后 60 行 ----"
               tail -60 build.log
               exit 1
