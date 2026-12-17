@@ -12,8 +12,10 @@ jobs:
   build:
     # **别用 macos-13** —— 这个镜像已退役，任务排 24 小时就自动取消
     # （2026-12-17 实测：连排 20 个全部 queued→cancelled；ubuntu 那个立刻跑）。
-    # 现在可用的标签只有 macos-15 / macos-26（macos-15 是 arm64，xcodebuild 照样出 iphoneos）
-    runs-on: macos-15
+    # 现在可用的标签是 macos-15 / macos-26（arm64，容量紧张）和
+    # macos-15-intel / macos-26-intel。arm64 两轮都报
+    # 「The job was not acquired by Runner ... capacity constraints」→ 走 intel 那档
+    runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
@@ -39,8 +41,9 @@ jobs:
           elif [ -d /Applications/Xcode_26.2.app ]; then
             sudo xcode-select -s /Applications/Xcode_26.2.app
           else
-            ls /Applications | grep -i "Xcode_26" || true
-            sudo xcode-select -s /Applications/Xcode.app
+            # 任何 Xcode_26* 都行（镜像里的补丁版本会变）
+            XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | head -1)
+            if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; else sudo xcode-select -s /Applications/Xcode.app; fi
           fi
           xcodebuild -version
 
