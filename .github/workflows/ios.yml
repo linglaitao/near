@@ -67,6 +67,10 @@ jobs:
       - name: 编译（不签名）
         run: |
           cd ios
+          # **别把 xcodebuild 的输出喂给 `| tail -80`**：没有 pipefail，编译挂了这条
+          # 还是绿的，后面 cp 一个空 $APP、zip 出一个只有 web 资源的 91 MB 假包
+          # （2026-12-17 实测：包过了 upload，但里面没有 Info.plist 和主二进制）
+          set -o pipefail
           xcodebuild -project Near.xcodeproj \
             -scheme Near \
             -configuration Release \
@@ -75,17 +79,34 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build | tail -80
+            build > build.log 2>&1 || {
+              echo "---- 编译失败，error 行 ----"
+              grep -n "error:" build.log | head -40
+              echo "---- 最后 60 行 ----"
+              tail -60 build.log
+              exit 1
+            }
+          tail -20 build.log
 
       - name: 打包成 ipa
         run: |
           cd ios
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
           echo "app = $APP"
+          # **没有 .app 就是编译没成**：立刻失败，别打一个假包出来
+          test -n "$APP" && test -d "$APP" || {
+            echo "FATAL: 找不到 Release-iphoneos/*.app"
+            find build -maxdepth 4 | head -40
+            exit 1
+          }
+          test -f "$APP/Info.plist" || { echo "FATAL: 包里没有 Info.plist"; exit 1; }
+          test -x "$APP/Near" || { echo "FATAL: 包里没有主二进制 Near"; exit 1; }
           rm -rf Payload Near-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry Near-unsigned.ipa Payload
+          unzip -l Near-unsigned.ipa > ipa-list.txt 2>&1 || true
+          grep -q "Payload/Near.app/Info.plist" ipa-list.txt || { echo "FATAL: ipa 里没 Info.plist"; exit 1; }
           ls -lh Near-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
