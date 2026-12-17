@@ -27,7 +27,7 @@ enum NearSandboxAbilities {
     }
 
     static var all: [NearAbility] {
-        [containerList, containerLs, containerRead]
+        [containerList, containerLs, containerRead, containerWrite, containerDelete, containerStat]
     }
 
     /// 关着的时候统一回这一句。**别让它以为「工具坏了」**
@@ -124,22 +124,139 @@ enum NearSandboxAbilities {
 
     static let containerRead = NearAbility(
         name: "container_read",
-        summary: "读一个容器里的文本文件（UTF-8，上限 256 KB）。只读。"
+        summary: "读一个容器里的文件。文本（UTF-8）直接回正文；"
+            + "二进制（plist/sqlite 这类）回 base64。默认从第一个字节读，"
+            + "可用 offset/limit 分块读（limit 最多 1 MB）。"
             + "读完要跟主人说清读了哪个路径 —— 内容会随对话发出去。",
         params: [
-            NearParam("path", summary: "文件完整路径", required: true)
+            NearParam("path", summary: "文件完整路径", required: true),
+            NearParam("offset", kind: .integer, summary: "从第几个字节开始（默认 0）", required: false),
+            NearParam("limit", kind: .integer, summary: "最多读多少字节（默认 262144，最大 1048576）", required: false),
+            NearParam("encoding", summary: "utf8（自动判断）| base64（强制按字节）", required: false)
+        ]
+    ) { a, done in
+        guard isEnabled else { disabled(done); return }
+        guard let p = a.str("path") else { done("缺少参数 path", true); return }
+        let offset = max(0, a.int("offset") ?? 0)
+        let limit = min(max(a.int("limit") ?? 262144, 1), 1048576)
+        let forceB64 = (a.str("encoding") ?? "").lowercased() == "base64"
+        Task.detached(priority: .userInitiated) {
+            // **二进制也能读**：先按字节读（必成功），再决定怎么呈现
+            switch NearWorseQuery.readBytes(p, offset: offset, maxBytes: limit) {
+            case .no(let why):
+                await MainActor.run { done("读不出 \(p)：\(why)", true) }
+            case .ok(let r):
+                let data = r.data
+                let isBinary: Bool = {
+                    if forceB64 { return true }
+                    if data.prefix(64).contains(0) { return true }
+                    return String(data: data, encoding: .utf8) == nil
+                }()
+                if isBinary {
+                    let b64 = data.base64EncodedString()
+                    let tail = r.truncated
+                        ? "\n（还有更多，offset=\((offset + data.count)) 继续读）" : ""
+                    await MainActor.run {
+                        done("【读自 \(p) · base64 · \(data.count) 字节】\n" + b64 + tail, false)
+                    }
+                } else {
+                    let text = String(data: data, encoding: .utf8) ?? ""
+                    let tail = r.truncated ? "\n（还有更多，offset=\((offset + data.count)) 继续读）" : ""
+                    await MainActor.run {
+                        done("【读自 \(p)】\n" + text + tail, false)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 写文件
+
+    static let containerWrite = NearAbility(
+        name: "container_write",
+        summary: "往容器里写文件（覆盖或追加）。content 是文本；"
+            + "要写二进制先用 base64 编码并带 encoding=base64。"
+            + "写完要跟主人说清写了哪个路径 —— 这是在改别的 App 的东西。",
+        params: [
+            NearParam("path", summary: "目标文件路径", required: true),
+            NearParam("content", summary: "文件内容（文本，或 base64 字串）", required: true),
+            NearParam("encoding", summary: "utf8（默认）| base64", required: false),
+            NearParam("append", kind: .boolean, summary: "true = 追加到末尾", required: false)
+        ]
+    ) { a, done in
+        guard isEnabled else { disabled(done); return }
+        guard let p = a.str("path") else { done("缺少参数 path", true); return }
+        guard let content = a.str("content") else { done("缺少参数 content", true); return }
+        let append = a.flag("append") ?? false
+        let b64 = (a.str("encoding") ?? "").lowercased() == "base64"
+        let data: Data? = b64 ? Data(base64Encoded: content) : content.data(using: .utf8)
+        guard let data else {
+            done("content 不是合法的 base64（encoding=base64 时必填）", true)
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let result = NearWorseQuery.writeFile(p, data: data, append: append)
+            await MainActor.run {
+                switch result {
+                case .no(let why):
+                    done("写不进 \(p)：\(why)", true)
+                case .ok(let n):
+                    done(NearSupport.jsonText([
+                        "path": p,
+                        "wrote_bytes": n,
+                        "append": append
+                    ]), false)
+                }
+            }
+        }
+    }
+
+    // MARK: 删文件 / 目录
+
+    static let containerDelete = NearAbility(
+        name: "container_delete",
+        summary: "删掉容器里的一个文件或目录。删目录要显式带 recursive=true。"
+            + "**不可逆** —— 删之前先跟主人确认删的是哪个。",
+        params: [
+            NearParam("path", summary: "要删的路径", required: true),
+            NearParam("recursive", kind: .boolean, summary: "true = 递归删目录", required: false)
+        ]
+    ) { a, done in
+        guard isEnabled else { disabled(done); return }
+        guard let p = a.str("path") else { done("缺少参数 path", true); return }
+        let recursive = a.flag("recursive") ?? false
+        Task.detached(priority: .userInitiated) {
+            let result = NearWorseQuery.deletePath(p, recursive: recursive)
+            await MainActor.run {
+                switch result {
+                case .no(let why):
+                    done("删不掉 \(p)：\(why)", true)
+                case .ok(let msg):
+                    done(msg, false)
+                }
+            }
+        }
+    }
+
+    // MARK: stat
+
+    static let containerStat = NearAbility(
+        name: "container_stat",
+        summary: "看一个容器路径的元信息：存不存在、是不是目录、大小、权限、修改时间。",
+        params: [
+            NearParam("path", summary: "路径", required: true)
         ]
     ) { a, done in
         guard isEnabled else { disabled(done); return }
         guard let p = a.str("path") else { done("缺少参数 path", true); return }
         Task.detached(priority: .userInitiated) {
-            let result = NearWorseQuery.readFile(p)
+            let result = NearWorseQuery.statPath(p)
             await MainActor.run {
                 switch result {
                 case .no(let why):
-                    done("读不出 \(p)：\(why)", true)
-                case .ok(let text):
-                    done("【读自 \(p)】\n\(text)", false)
+                    done("stat 失败 \(p)：\(why)", true)
+                case .ok(let info):
+                    done(NearSupport.jsonText(info), false)
                 }
             }
         }

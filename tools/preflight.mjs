@@ -39,6 +39,7 @@ const CHECKS = [
   ['反向验证 · inode 并发', 'tools/verify-inode-concurrency.mjs', null],
   ['反向验证 · 扫描安全（采样/取消/runId）', 'tools/verify-scan-safety.mjs', null],
   ['反向验证 · 引擎 profile 写锁卡死', 'tools/verify-engine-lock.mjs', null],
+  ['反向验证 · 容器发现/二进制读写/音乐/小窗', 'tools/verify-container-and-browser.mjs', null],
   ['反向验证 · inode 增量', 'tools/verify-inode-resume.mjs', null],
   ['反向验证 · 冷启动读回快照', 'tools/verify-snapshot-restore.mjs', null],
   ['反向验证 · 用量全来自引擎', 'tools/verify-token-usage.mjs', null],

@@ -134,47 +134,58 @@ struct BrowserThumbView: View {
 
     @ObservedObject private var browser = NearBrowser.shared
 
-    /// 拖出去的位移。松手超过阈值 = 滑到屏幕外隐藏（调 dismissPreview）
+    /// **停靠位置**（左上角点，屏幕坐标）。nil = 还没拖过 → 默认右下角
+    @State private var resting: CGPoint?
+    /// 当前手势位移
     @State private var drag: CGSize = .zero
+    /// 滑到屏幕外、只露一点点
+    @State private var hidden = false
 
+    /// **固定尺寸**（不再按快照图片比例算）。
+    ///
+    /// 主人 2026-12-17：小窗拖动会闪动、还会自动弹回原位。
+    /// 闪是因为 `size` 每次根据 `thumbnail` 的宽高算 —— 每 2 秒一张新快照，
+    /// 宽高比略有不同 → 小窗尺寸跳着变。现在盒子写死 112×140，`scaledToFill` + 裁切
     private static let box = CGSize(width: 112, height: 140)
-    /// 拖出多远算「滑出去」。横向 / 竖向分开给：横向只要 ~90，
-    /// 竖向要 ~160（小窗本身在右下角，往下拖出屏幕要跨过安全区）
-    private static let hideX: CGFloat = 90
-    private static let hideY: CGFloat = 160
+    /// 默认离右边/下边多远
+    private static let edge: CGFloat = 18
+    /// 滑出屏幕后露出来的那一点点（pt）
+    private static let peep: CGFloat = 20
 
     var body: some View {
         // 没有页面、或者主人关掉了预览 → 整块不画（不留一个地球占着位置）
         if browser.hasPage && browser.previewShown {
-            thumb
+            GeometryReader { geo in
+                thumb(in: geo.size)
+            }
         }
     }
 
-    private var thumb: some View {
-        let size: CGSize = {
-            guard let img = browser.thumbnail, img.size.width > 0, img.size.height > 0 else {
-                let s = min(Self.box.width / 9, Self.box.height / 17)
-                return CGSize(width: (9 * s).rounded(), height: (17 * s).rounded())
-            }
-            let s = min(Self.box.width / img.size.width, Self.box.height / img.size.height)
-            return CGSize(width: (img.size.width * s).rounded(),
-                          height: (img.size.height * s).rounded())
-        }()
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    /// 当前位置：隐藏时贴右边缘露一点点；否则 `resting ?? 右下角`，再加手势位移
+    private func origin(in box: CGSize) -> CGPoint {
+        let home = CGPoint(x: box.width - Self.edge - Self.box.width,
+                           y: box.height - Self.edge - Self.box.height)
+        let base: CGPoint
+        if hidden {
+            base = CGPoint(x: box.width - Self.peep, y: home.y)
+        } else {
+            base = resting ?? home
+        }
+        return CGPoint(x: base.x + drag.width, y: base.y + drag.height)
+    }
 
-        // **✕ 必须是手势外面的兄弟节点。**
-        //
-        // 原先 ✕ 挂在 `.overlay` 里、`.highPriorityGesture` 挂在 overlay 之后：
-        // highPriorityGesture 的优先级高于子视图手势，那个 20pt 的 ✕ 会被
-        // 「点一下摊开」的 onTapGesture 整个吃掉 —— 点 ✕ 反而摊开了浏览器。
-        // 现在 ✕ 和缩略图平级放在 ZStack 里，手势只加在缩略图那一块上
-        return ZStack(alignment: .topTrailing) {
+    @ViewBuilder
+    private func thumb(in container: CGSize) -> some View {
+        let p = origin(in: container)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        ZStack(alignment: .topLeading) {
             ZStack {
                 if let img = browser.thumbnail {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: size.width, height: size.height)
+                        .frame(width: Self.box.width, height: Self.box.height)
+                        .clipped()
                 } else {
                     Palette.cardSoft
                     Image(systemName: "globe")
@@ -182,38 +193,27 @@ struct BrowserThumbView: View {
                         .foregroundStyle(Palette.dimFaint)
                 }
             }
-            .frame(width: size.width, height: size.height)
+            .frame(width: Self.box.width, height: Self.box.height)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .contentShape(shape)
-            // **点一下摊开**（不用 Button —— 拖动要跟点击共用这块区域）
             .onTapGesture {
                 Haptics.tap()
-                onTap()
+                if hidden {
+                    // 点一下露出的那一点 → 回右下角
+                    withAnimation(Motion.spring(response: 0.3, dampingFraction: 0.82)) {
+                        hidden = false
+                        resting = nil
+                    }
+                } else {
+                    onTap()
+                }
             }
-            // **拖拽把手势放在小窗自己身上**（不能放在外层铺满屏幕的 frame 上，
-            // 那样整块屏都会吃手势）。minimumDistance 10：短点仍走 onTapGesture
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 10)
-                    .onChanged { v in
-                        drag = v.translation
-                    }
-                    .onEnded { v in
-                        let dx = abs(v.translation.width)
-                        let dy = abs(v.translation.height)
-                        if dx > Self.hideX || dy > Self.hideY {
-                            // 拖出屏幕 → 隐藏（只是关预览，页面还在）
-                            Haptics.tap()
-                            NearBrowser.shared.dismissPreview()
-                        }
-                        withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
-                            drag = .zero
-                        }
-                    }
-            )
+            .highPriorityGesture(dragGesture(container: container))
+            .offset(x: p.x, y: p.y)
 
-            // ✕ = 只是关掉这个小窗，页面还在（点浏览器那一页能看到）
+            // ✕ 独立在卡片外（不能被拖动手势吃掉）—— 只关预览，页面还在
             Button {
                 Haptics.tap()
                 NearBrowser.shared.dismissPreview()
@@ -227,21 +227,48 @@ struct BrowserThumbView: View {
                     .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
             }
             .buttonStyle(.plain)
-            .offset(x: 8, y: -8)
+            .offset(x: p.x + Self.box.width - 10, y: p.y - 10)
             .accessibilityLabel("关掉小窗")
         }
-        .offset(drag)
-        .padding(.trailing, 18)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .frame(width: container.width, height: container.height, alignment: .topLeading)
         .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
-        // **小窗开着的时候拍快照。** 不在页面上就不拍（`takeThumbnail` 里判了）
         .task {
             while !Task.isCancelled {
                 await NearBrowser.shared.takeThumbnail()
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+
+    private func dragGesture(container: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { v in
+                if hidden { hidden = false }   // 一拖就从隐藏位出来
+                drag = v.translation
+            }
+            .onEnded { v in
+                let p = origin(in: container)   // 已含 drag
+                let right = p.x >= container.width - Self.peep
+                let left = p.x + Self.box.width <= Self.peep
+                let bottom = p.y >= container.height - Self.peep
+
+                if right || left || bottom {
+                    Haptics.tap()
+                    withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
+                        hidden = true
+                        resting = nil
+                        drag = .zero
+                    }
+                    return
+                }
+                // 放哪停哪（夹在屏幕内）
+                let nx = min(max(0, p.x), max(0, container.width - Self.box.width))
+                let ny = min(max(0, p.y), max(0, container.height - Self.box.height))
+                withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
+                    resting = CGPoint(x: nx, y: ny)
+                    drag = .zero
+                }
+            }
     }
 }
 

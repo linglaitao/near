@@ -292,6 +292,9 @@ enum NearWorseQuery {
         // 把真正的原因（token 有、权限没有）盖掉了
         var lastDenied: Int64 = 0
         var tried = 0
+        // **把每一次尝试的失败原因记下来。** 原来这里只有一句「两组 flags 都试过」，
+        // 看不出是 token 被拒、open 被拒、还是查不到 —— 主人报了「错误信息粒度不够」
+        var attemptNotes: [String] = []
         for flags in [flagsStandard, flagsAlternate] {
             tried += 1
             // ① 交换：把 Caches 改名留存，再建一条指向目标的软链
@@ -299,7 +302,7 @@ enum NearWorseQuery {
             guard swapped.ok else {
                 // **没好，也得先试着换回来**，然后如实报「连交换都没成」
                 let back = restore(caches: caches, preserved: preserved)
-                return .failed(code: -4, why: swapped.why
+                return .failed(code: -4, why: "[阶段=swap] " + swapped.why
                     + (back.ok ? "" : "；而且换回来也失败了：\(back.why)，重启 App 会收拾"))
             }
             // ② 申请
@@ -313,7 +316,7 @@ enum NearWorseQuery {
                 // 已 consume 的 handle 也在这儿一起放掉，别漏
                 if case .granted(let h) = outcome { _ = s.release(h) }
                 if case .tokenButDenied(let h) = outcome { _ = s.release(h) }
-                return .failed(code: -7, why: "Caches 没换回来：\(back.why)。"
+                return .failed(code: -7, why: "[阶段=restore] Caches 没换回来：\(back.why)。"
                     + "重启 App 会自动收拾"
                     + (hadLeftovers ? "；这一轮之前还有上一轮的残留" : ""))
             }
@@ -322,12 +325,17 @@ enum NearWorseQuery {
                 return .granted(handle: h)
             case .tokenButDenied(let h):
                 lastDenied = h
-            case .failed, .unavailable:
-                break
+                attemptNotes.append("flags=\(flags == flagsStandard ? "标准" : "备用"): [阶段=open] 拿到 token 但 open 被拒")
+            case .failed(let code, let why):
+                attemptNotes.append("flags=\(flags == flagsStandard ? "标准" : "备用"): [阶段=query] code=\(code) \(why)")
+            case .unavailable(let why):
+                attemptNotes.append("flags=\(flags == flagsStandard ? "标准" : "备用"): [阶段=symbol] \(why)")
             }
         }
         if lastDenied > 0 { return .tokenButDenied(handle: lastDenied) }
-        return .failed(code: 0, why: "两组 flags 都试过（\(tried) 次），没拿到能用的 token")
+        return .failed(code: 0,
+                       why: "两组 flags 都试过（\(tried) 次），没拿到能用的 token"
+                        + (attemptNotes.isEmpty ? "" : "；" + attemptNotes.joined(separator: "｜")))
     }
 
     /// 一把锁。换 Caches 期间它是全局独占状态
@@ -692,7 +700,25 @@ enum NearWorseQuery {
         }
         trail.append("LaunchServices 也没给到（App 容器 \(lsApps) 个）")
 
-        // ③ **inode 全盘扫。** 前两条都空时这是最后一条路。
+        // ③ **lsd 的 CSStore（bdsl）**：读 LaunchServices 数据库文件，里面有
+        //   「bundle id ↔ data container 路径」的映射。
+        //
+        //   2026-12-17 主人实测：MCM 回 0、LaunchServices 的
+        //   allInstalledApplications 回空数组 —— 两条注册式路线都死了。
+        //   但 lsd 写的那个库还在盘上，只要读得到（走 grantAccess 拿到
+        //   InternalDaemon 容器的 token）就能把清单挖出来，**毫秒级**，
+        //   不用扫 inode。
+        //
+        //   只读三样东西：容器目录（找 store 文件）、store 文件本身、
+        //   从中解析出的 bundle id / 路径。不读 App 名、不读内容。
+        let csStore = csStoreList()
+        trail.append(csStore.note)
+        if !csStore.list.isEmpty {
+            trail.append("采用 lsd bdsl store（\(csStore.list.count) 个容器）")
+            return (.ok(csStore.list), trail)
+        }
+
+        // ④ **inode 全盘扫。** 前三条都空时这是最后一条路。
         //
         // 主人 27.2.1 实测：MCM 回 `class none`，LaunchServices 回空数组 ——
         // 两条注册式路线都被系统掐了。而 `fsgetpath` 是**文件系统层**的，
@@ -1553,6 +1579,167 @@ enum NearWorseQuery {
         return .no("这个文件不是 UTF-8 文本（\(data.count) 字节，看着是二进制）")
     }
 
+    /// **按字节读**（二进制文件也读得动）。返回 `(data, truncated)`。
+    ///
+    /// 2026-12-17 主人报：`container_read` 读 AppGroup 的 metadata plist 直接报
+    /// 「这个文件不是 UTF-8 文本（581 字节，看着是二进制）」—— 别的 App 的
+    /// plist / sqlite / 缓存基本都是二进制。所以多开一条按字节读的路。
+    ///
+    /// - Parameters:
+    ///   - path: 文件完整路径
+    ///   - maxBytes: 最多读多少（默认 1 MB）
+    ///   - offset: 从第几个字节开始（默认 0，分块读用）
+    static func readBytes(_ path: String, offset: Int = 0,
+                          maxBytes: Int = 1024 * 1024) -> Fallible<(data: Data, truncated: Bool)> {
+        var handle: Int64 = 0
+        let granted = grantAccess(path: path)
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        switch granted {
+        case .granted: break
+        case .tokenButDenied:
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .no("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .no(why)
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return .no("这个路径读不到属性")
+        }
+        let size = (attrs[.size] as? Int64) ?? 0
+        let start = max(0, offset)
+        guard start < size || size == 0 else {
+            return .no("offset \(start) 超出文件大小 \(size)")
+        }
+        guard let fh = FileHandle(forReadingAtPath: path) else {
+            return .no("打不开文件（可能不是普通文件，或者没有读权限）")
+        }
+        defer { try? fh.close() }
+        try? fh.seek(toOffset: UInt64(start))
+        let data: Data
+        do {
+            data = try fh.read(upToCount: max(1, maxBytes)) ?? Data()
+        } catch {
+            return .no("读失败：\(error.localizedDescription)")
+        }
+        // 文件头 64 字节里有没有 NUL → 大概就是二进制
+        let isBinary = data.prefix(64).contains(0)
+        return .ok((data, isBinary || start + data.count < size))
+    }
+
+    /// **写文件（覆盖或追加）**。底层 token 是 read-write，能力层面补上这条。
+    ///
+    /// - Parameters:
+    ///   - path: 目标路径
+    ///   - data: 要写的内容
+    ///   - append: true = 追加到末尾
+    static func writeFile(_ path: String, data: Data, append: Bool = false) -> Fallible<Int> {
+        guard !path.isEmpty else { return .no("路径是空的") }
+        var handle: Int64 = 0
+        let granted = grantAccess(path: path)
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        switch granted {
+        case .granted: break
+        case .tokenButDenied:
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .no("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .no(why)
+        }
+        let fm = FileManager.default
+        if append, fm.fileExists(atPath: path) {
+            if let h = FileHandle(forWritingAtPath: path) {
+                defer { try? h.close() }
+                do {
+                    try h.seekToEnd()
+                    try h.write(contentsOf: data)
+                    return .ok(data.count)
+                } catch {
+                    return .no("写失败：\(error.localizedDescription)")
+                }
+            }
+            return .no("打不开文件（可能没有写权限）")
+        }
+        // 覆盖写：父目录不存在就建一层
+        let dir = (path as NSString).deletingLastPathComponent
+        if !dir.isEmpty, !fm.fileExists(atPath: dir) {
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        do {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            return .ok(data.count)
+        } catch {
+            return .no("写失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// **删文件 / 目录**（只删你给的那个路径，递归删除要多显式）
+    static func deletePath(_ path: String, recursive: Bool = false) -> Fallible<String> {
+        guard !path.isEmpty else { return .no("路径是空的") }
+        var handle: Int64 = 0
+        let granted = grantAccess(path: path)
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        switch granted {
+        case .granted: break
+        case .tokenButDenied:
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .no("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .no(why)
+        }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+            return .no("路径不存在：\(path)")
+        }
+        if isDir.boolValue && !recursive {
+            return .no("这是个目录，要删它得带 recursive")
+        }
+        do {
+            try fm.removeItem(atPath: path)
+            return .ok(isDir.boolValue ? "删掉了目录：\(path)" : "删掉了文件：\(path)")
+        } catch {
+            return .no("删失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// **看一个路径的元信息**（大小、类型、修改时间、权限）
+    static func statPath(_ path: String) -> Fallible<[String: Any]> {
+        guard !path.isEmpty else { return .no("路径是空的") }
+        var handle: Int64 = 0
+        let granted = grantAccess(path: path)
+        if case .granted(let h) = granted { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        switch granted {
+        case .granted: break
+        case .tokenButDenied:
+            return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
+        case .unavailable(let why):
+            return .no("这套办法不可用：\(why)")
+        case .failed(_, let why):
+            return .no(why)
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return .no("这个路径 stat 不到（可能不存在，或者没有权限）")
+        }
+        let type = attrs[.type] as? FileAttributeType
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date) ?? Date()
+        return .ok([
+            "path": path,
+            "exists": true,
+            "is_dir": type == .typeDirectory,
+            "size": size,
+            "mode": (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0,
+            "modified": Int(mtime.timeIntervalSince1970)
+        ])
+    }
+
     /// 这台机器上这套办法大概能不能用（只看符号层，不申请任何东西）
     static func availability() -> String {
         if handle == nil { return "containermanager 拉不起来" }
@@ -1649,6 +1836,61 @@ enum NearWorseQuery {
         return (out, note)
     }
 
+    /// **lsd 的 LaunchServices 数据库（bdsl CSStore）** 路线。
+    ///
+    /// 2026-12-17：MCM 与 LaunchServices 两条注册式路线在 iOS 27.2.1 上都被掐
+    /// （前者回 0，后者 allInstalledApplications 回空数组）。但 lsd 写的库还在：
+    /// `/private/var/mobile/Containers/Data/InternalDaemon/<uuid>/Library/Caches/
+    ///  com.apple.LaunchServices-<hash>.csstore`
+    ///
+    /// 从它里能读出「bundle id → data container 路径」。只要 grantAccess 能拿到
+    /// InternalDaemon 容器的 token，就能把这个库读出来 —— **毫秒级**，
+    /// 不用扫 inode。
+    private static func csStoreList() -> (list: [Container], note: String) {
+        // ① 先找一个 InternalDaemon 容器：拿 token 之后列它的 Library/Caches
+        let outcome = grantAccess(path: rootDaemon)
+        var handle: Int64 = 0
+        if case .granted(let h) = outcome { handle = h }
+        defer { if handle > 0 { _ = symbols?.release(handle) } }
+        var daemonDirs: [String] = []
+        var why = ""
+        switch outcome {
+        case .granted:
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: rootDaemon) {
+                daemonDirs = names.filter { !$0.hasPrefix(".") }
+                    .map { norm(rootDaemon + "/" + $0) }
+            } else {
+                why = "拿到 token 但列不出 InternalDaemon"
+            }
+        case .tokenButDenied: why = "拿到 token 但 InternalDaemon 不放行"
+        case .unavailable(let s): why = s
+        case .failed(_, let s): why = s
+        }
+        let tried = daemonDirs.count
+        let path = NearContainerStore.findStore(inDaemonContainers: daemonDirs)
+        guard let path else {
+            return ([], "lsd bdsl: " + (why.isEmpty
+                ? "看了 \(tried) 个 daemon 容器没找到 LaunchServices 的 .csstore"
+                : "\(why)（\(tried) 个 daemon 容器）"))
+        }
+        // 读 store 文件本身也要 token —— 跟列它目录用的是同一把
+        let outcome2 = grantAccess(path: path)
+        var h2: Int64 = 0
+        if case .granted(let x) = outcome2 { h2 = x }
+        defer { if h2 > 0 { _ = symbols?.release(h2) } }
+        if case .tokenButDenied = outcome2 {
+            return ([], "lsd bdsl: 找到 store 但拿不到它的 token（\(path)）")
+        }
+        let parsed = NearContainerStore.loadStore(path)
+        var list: [Container] = []
+        for (p, _) in parsed.pairs {
+            list.append(Container(path: p, cls: 0))
+        }
+        list.sort { $0.path < $1.path }
+        let n = list.count
+        return (list, "lsd bdsl: " + (n > 0 ? "\(n) 个容器（\(parsed.note)）" : parsed.note))
+    }
+
     /// `kern.osversion`，例如 `24C5049d`
     private static func osBuildNumber() -> String {
         var buf = [CChar](repeating: 0, count: 16)
@@ -1720,12 +1962,25 @@ enum NearWorseQuery {
     /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
     static func currentContainers() -> Fallible<Snapshot> {
         if let snap = loadSnapshot(), !snap.list.isEmpty { return .ok(snap) }
-        switch listContainers() {
+
+        // **`allowInode: true`。** 2026-12-17 主人实测 iOS 27.2.1：
+        //   container_list 回 `containermanager 0 App / 0 扩展 / 0 daemon；
+        //   LaunchServices allInstalledApplications 回了个空数组`
+        // —— 两条注册式路线都被系统掐了，只剩 fsgetpath 那一条能看见容器。
+        // 而这里之前调的是 `listContainers()`（`allowInode` 默认 **false**），
+        // 于是永远拿不到清单、还要报「列不出清单」。
+        //
+        // 换成 `listContainersReport(allowInode: true)`：前两条空时自动落到
+        // inode 扫描（有 20s 采样快筛：fsgetpath 只解自己文件时当场收工，不会白烧）
+        let report = listContainersReport(allowInode: true)
+        switch report.list {
         case .ok(let list):
-            persistSnapshot(list)
+            if !list.isEmpty { persistSnapshot(list) }
             return .ok(Snapshot(at: Date(), list: list))
         case .no(let why):
-            return .no(why)
+            // 把 trail 也带上 —— 只说「列不出」看不出断在哪一路
+            let trail = report.trail.isEmpty ? "" : "\n" + report.trail.joined(separator: "\n")
+            return .no(why + trail)
         }
     }
 }

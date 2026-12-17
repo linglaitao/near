@@ -278,6 +278,10 @@ final class NearBrowser: NSObject, ObservableObject {
         )
         let w = WKWebView(frame: .zero, configuration: cfg)
         w.navigationDelegate = self
+        // **uiDelegate 也得挂上** —— `target=_blank` 的链接由它决定怎么办。
+        // 不挂的话 WebKit 直接丢掉这次打开（返回 nil）→ 点了没反应、URL 不变
+        // （主人 2026-12-17：点 DeepSeek 官网的「Harness」「API 文档」链接没反应）
+        w.uiDelegate = self
         //
         // **给非主窗口一个兜底大小。**
         // 离屏 WebView 的 `innerWidth` 是 0 的话，注入脚本里那道
@@ -502,5 +506,49 @@ extension NearBrowser: WKNavigationDelegate {
         } else {
             decisionHandler(.cancel)
         }
+    }
+}
+
+// MARK: - 新窗口（`target=_blank`）与弹窗
+//
+// 2026-12-17 主人实测：点 DeepSeek 官网的「Harness」「API 文档」两个链接，
+// 返回成功但 URL 和标题都不变 —— 那两个是 `target=_blank`。
+// WKWebView 对 `target=_blank` 走 `WKUIDelegate.createWebViewWith`；
+// **没设 uiDelegate（或实现返回 nil）时 WebKit 直接丢掉这次打开**。
+// 于是「点了没反应」。
+//
+// 现在：把它当成普通导航，在当前这个 WebView 里打开（同一个页面、同一个
+// 登录态、模型看得见）。返回 nil 告诉 WebKit「不用给我新窗口」。
+extension NearBrowser: WKUIDelegate {
+
+    func webView(_ webView: WKWebView,
+                 createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" {
+            // **在当前 webView 里加载** —— 不另开一个（否则模型看不见、登录态也丢）
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    /// JS `alert()`：没有这个 delegate 的话 WKWebView 会直接吞掉，
+    /// 有的站点点了之后像是没反应（其实是 alert 挡着）
+    func webView(_ webView: WKWebView,
+                 runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping () -> Void) {
+        completionHandler()
+    }
+
+    /// JS `confirm()`：默认返回 false（页面里点确认对话框就别指望了）。
+    /// 不实现会吞掉，实现空完成也算吞掉 —— 这里保持原样、不加默认弹窗，
+    /// 免得模型调试时被系统弹窗卡住
+    func webView(_ webView: WKWebView,
+                 runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(false)
     }
 }

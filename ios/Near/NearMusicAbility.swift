@@ -62,12 +62,20 @@ enum NearMusicLibrary {
         ]
         let store = it.playbackStoreID
         if !store.isEmpty { d["store_id"] = store }
-        // **「本机有没有这份音频文件」看 `assetURL`，不看 `isCloudItem`。**
+        // **`local` 只报「资料库标记它是不是云曲目」，不要再拿 assetURL 当判据。**
         //
-        // `isCloudItem` 只表示「这首歌属于 iCloud 音乐资料库」，已经下到本机
-        // 的歌**照样是 true** —— 拿它判「能不能本地播」会把一堆能放的歌误判成
-        // 不能放。真正该问的是「有没有一份本地文件」，那就是 `assetURL != nil`
-        d["local"] = (it.assetURL != nil)
+        // 2026-12-17 真机实测（主人报的）：
+        //   音乐 App 里《ふわふわ時間》明确显示「已下载」，点它也能正常播放，
+        //   但 `assetURL` 是 nil —— 于是 `local` 报 false、`music_play` 直接拒收。
+        //   Apple Music 的下载是受保护媒体资源，第三方进程 `assetURL` 拿不到，
+        //   拿它判「有没有下到本机」必错。
+        //
+        // 所以：`local` 语义改回「是不是 iCloud 曲目（= 不在本机资料库里）」的
+        // 反面。它是个**展示字段**，不能再拿来决定能不能播 —— 能不能播交给
+        // 系统音乐 App，`music_play` 一律把队列交过去。
+        d["local"] = !it.isCloudItem
+        // assetURL 只当附加线索（非 nil 说明确实有本地文件），不再参与判断
+        if it.assetURL != nil { d["has_asset_url"] = true }
         return d
     }
 
@@ -239,13 +247,16 @@ enum NearMusicAbilities {
             }
             guard let it = target else { done("没找到这首", true); return }
 
-            // **云曲目没下到本机时，没网就放不出来。** 判定看 `assetURL`：
-            // `isCloudItem` 为 true 也可能是「已下载的 iCloud 曲」，拿它拦
-            // 会把能放的歌挡在外面。assetURL 为 nil 才是真的没有本地文件
-            if it.assetURL == nil {
-                done("这首在 iCloud 上还没下到本机（没有本地音频文件），得先在音乐 App 里下载", true)
-                return
-            }
+            // **不拿 `assetURL` 拦歌（2026-12-17 改）。**
+            //
+            // 上一版在这里判 `it.assetURL == nil` 就拒收 —— 真机实测：已下载的
+            // Apple Music 曲目 `assetURL` 照样是 nil（受保护媒体资源，第三方
+            // 进程根本拿不到），曲目在音乐 App 里显示「已下载」且能正常播放。
+            // 结果所有 Apple Music 收藏/下载曲目全被误拒。
+            //
+            // 现在：**一律交给系统音乐 App 去放**，能不能出声是它的事。
+            // 除非系统明确报错（setQueue/play 抛异常，这里是同步 API 拿不到），
+            // 否则只报「交给系统了」，由 music_now_playing 去确认有没有真的在响
             let p = NearMusicLibrary.player
             p.setQueue(with: MPMediaItemCollection(items: [it]))
             p.play()
@@ -256,6 +267,7 @@ enum NearMusicAbilities {
                 "queued": "\(it.title ?? "") — \(it.artist ?? "")",
                 "seconds": NearMusicLibrary.safeInt(it.playbackDuration),
                 "persistent_id": String(it.persistentID),
+                "cloud": it.isCloudItem,
                 "note": "已交给系统音乐 App，播放状态用 music_now_playing 确认"
             ]), false)
         }
