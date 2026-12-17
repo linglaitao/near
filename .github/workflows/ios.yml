@@ -31,7 +31,17 @@ jobs:
       - name: 选 Xcode
         run: |
           ls /Applications | grep -i Xcode || true
-          sudo xcode-select -s /Applications/Xcode.app
+          # **必须用 Xcode 26**：代码里有 iOS 26 才有的 API
+          # （tabBarMinimizeBehavior / UIGlassEffect / IntentModes 等），
+          # macos-15 镜像默认的 Xcode 16.4 编不过（2026-12-17 实测报错）
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+          elif [ -d /Applications/Xcode_26.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app
+          else
+            ls /Applications | grep -i "Xcode_26" || true
+            sudo xcode-select -s /Applications/Xcode.app
+          fi
           xcodebuild -version
 
       - name: 装 XcodeGen
