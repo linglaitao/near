@@ -67,7 +67,7 @@ struct SettingsView: View {
                 // 权限默认档位：这是引擎的字段，改完立刻发回去
                 if editingRow?.label == "改档位" {
                     Task { @MainActor in
-                        let error = await engineSettings.update(ns: "permission",
+                        let error = await engineSettings.updateRecoveringLock(ns: "permission",
                                                                patch: ["defaultPreset": v])
                         if let error = error {
                             showToast(error)

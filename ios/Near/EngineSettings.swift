@@ -561,6 +561,31 @@ final class EngineSettings: ObservableObject {
         }
     }
 
+    /// **写设置被引擎的锁挡住时，清锁再试一次。**
+    ///
+    /// 真机（2026-12-17）：`settings/update` 回
+    /// `settings/rejected: atomic-write: timed out waiting for the writer lock at
+    /// .../profiles/web/package.json.lock` —— 上一轮进程被 iOS 杀掉留下一把
+    /// 永远接管不掉的锁（详见 NearEngineLocks 注释）。
+    ///
+    /// 这里在 `update` 失败且文案里带 "timed out waiting for the writer lock at " 时，
+    /// 把报错里那个锁文件删掉，重建一次 namespace 快照，再 update 一次。
+    /// 不是万能：如果引擎这边真有合法持有者，删了它下一次更新会自己重建锁。
+    @discardableResult
+    func updateRecoveringLock(ns: String, patch: [String: Any]) async -> String? {
+        if let first = await update(ns: ns, patch: patch) {
+            if let r = first.range(of: "timed out waiting for the writer lock at ") {
+                let path = String(first[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if NearEngineLocks.clearLock(namedIn: "timed out waiting for the writer lock at " + path) {
+                    NSLog("[near-settings] 删掉了卡死的锁 \(path)，重试一次 settings/update")
+                    return await update(ns: ns, patch: patch)
+                }
+            }
+            return first
+        }
+        return nil
+    }
+
     /// 单字段便捷写
     @discardableResult
     func set(ns: String, field: String, value: Any) async -> String? {

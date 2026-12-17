@@ -431,7 +431,7 @@ struct EngineSettingsPage: View {
     private func saveValue(ns: SettingsNamespace, field: String, value: Any) {
         Task { @MainActor in
             busyNamespace = ns.ns
-            let error = await settings.update(ns: ns.ns, patch: [field: value])
+            let error = await settings.updateRecoveringLock(ns: ns.ns, patch: [field: value])
             busyNamespace = nil
             if let error = error {
                 Haptics.warn()
@@ -479,7 +479,7 @@ struct EngineSettingsPage: View {
     private func writeValue(_ box: FieldEditor, value: Any) {
         Task { @MainActor in
             busyNamespace = box.ns
-            let error = await settings.update(ns: box.ns, patch: [box.field: value])
+            let error = await settings.updateRecoveringLock(ns: box.ns, patch: [box.field: value])
             busyNamespace = nil
             if let error = error {
                 Haptics.warn()

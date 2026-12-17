@@ -316,6 +316,18 @@ final class NearEngine: ObservableObject {
                     self.native = try NativeEngine()
                 }
 
+                // **引擎还没起来：把上一轮的 profile 写锁残留清掉。**
+                //
+                // 真机报：`atomic-write: timed out waiting for the writer lock at
+                // .../profiles/web/package.json.lock` → 之后所有设置写入都失败。
+                // 锁是上一轮进程被杀时留下的；引擎只有在「锁里的 pid 查不到」时才接管，
+                // 而 iOS 沙盒里 kill(pid,0) 常回 EPERM（不是 ESRCH）→ 永远接管不了。
+                // 引擎此刻没跑，删锁是安全的（见 NearEngineLocks 注释）
+                let cleared = NearEngineLocks.clearAll(dshHome: self.real(self.dshHome).path)
+                if cleared > 0 {
+                    NSLog("near-engine: 清掉 \(cleared) 个残留的 profile 写锁（上一轮进程被杀留下的）")
+                }
+
                 // **先问宿主现在是什么状态。**
                 //
                 // 宿主（`DshNodeHost`）里引擎是**进程级单例**：它还活着的时候再调
