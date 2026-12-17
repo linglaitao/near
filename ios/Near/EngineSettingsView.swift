@@ -699,42 +699,14 @@ struct EngineModelPage: View {
 
     // MARK: 当前在用什么
 
+    // **拆成小块。** 原来这一个 `currentCard` 表达式连着 40 多行、
+    // 七八个 ?? 三元和链式修饰符，Xcode 26 的类型检查直接报
+    // 「unable to type-check this expression in reasonable time」（2026-12-17 云端实测）。
+    // 拆成 header / extras / 各自独立的 computed property 之后每个都够小
     private var currentCard: some View {
-        let entry = settings.currentModelEntry
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry?.name ?? settings.currentModelId ?? "引擎没给模型")
-                        .font(.system(.title3, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                    Text("provider · " + (settings.currentProvider ?? "—") +
-                         "   model · " + (settings.currentModelId ?? "—"))
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(Palette.hintGray)
-                }
-                Spacer()
-                Button {
-                    Task { await settings.refresh() }
-                } label: {
-                    Text(settings.loading ? "读取中" : "重读")
-                        .font(.system(.caption, weight: .medium))
-                        .foregroundStyle(Palette.blue)
-                }
-                .disabled(settings.loading)
-            }
-
-            if let summary = entry?.summary, !summary.isEmpty {
-                Text(summary)
-                    .font(.system(.caption))
-                    .foregroundStyle(Palette.dim)
-            }
-            if let desc = entry?.description, !desc.isEmpty {
-                Text(desc)
-                    .font(.system(.caption2))
-                    .foregroundStyle(Palette.hintGray)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
+        VStack(alignment: .leading, spacing: 12) {
+            currentCardHeader
+            currentCardExtras
             if let err = settings.lastError {
                 Text(err)
                     .font(.system(.caption2, design: .monospaced))
@@ -745,6 +717,53 @@ struct EngineModelPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .contentCard(radius: 18)
+    }
+
+    private var currentCardHeader: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(currentModelTitle)
+                    .font(.system(.title3, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text(currentModelSubtitle)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.hintGray)
+            }
+            Spacer()
+            Button {
+                Task { await settings.refresh() }
+            } label: {
+                Text(settings.loading ? "读取中" : "重读")
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(Palette.blue)
+            }
+            .disabled(settings.loading)
+        }
+    }
+
+    private var currentModelTitle: String {
+        settings.currentModelEntry?.name ?? settings.currentModelId ?? "引擎没给模型"
+    }
+
+    private var currentModelSubtitle: String {
+        let prov = settings.currentProvider ?? "—"
+        let model = settings.currentModelId ?? "—"
+        return "provider · " + prov + "   model · " + model
+    }
+
+    @ViewBuilder
+    private var currentCardExtras: some View {
+        if let summary = settings.currentModelEntry?.summary, !summary.isEmpty {
+            Text(summary)
+                .font(.system(.caption))
+                .foregroundStyle(Palette.dim)
+        }
+        if let desc = settings.currentModelEntry?.description, !desc.isEmpty {
+            Text(desc)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.hintGray)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: 清单
