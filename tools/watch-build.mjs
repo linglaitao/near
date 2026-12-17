@@ -78,6 +78,24 @@ if (build.status === 'finished') {
     '--retry-all-errors', '-m', '1200', '-H', 'x-auth-token: ' + token,
     '-o', out, ipa.url], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   console.log('已落盘 ' + out);
+
+  // **打完就发主人 TG。** 主人 2026-12-17 加的规矩：
+  // 「以后每次打包完都发我 tg 上，如果 bot 发不了就发我的收藏里」。
+  // 脚本自己先试 bot（sendDocument，上限 50MB），不行就落收藏夹（Saved Messages）。
+  // 失败不许拦着收工 —— 只打一行日志。
+  try {
+    const py = process.env.NEAR_PY || (process.env.USERPROFILE + '\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe');
+    const text = [
+      'near 新包 · ' + ipa.name,
+      (ipa.size / 1048576).toFixed(2) + ' MB',
+      'commit ' + ((build.commit && build.commit.hash) || '').slice(0, 7),
+      'build ' + (build.index != null ? build.index : id),
+    ].join(' · ');
+    const r = execFileSync(py, ['tools/push_ipa_tg.py', out, text], { encoding: 'utf8', timeout: 600000 });
+    console.log(r.trim().split('\n').slice(-2).join('  '));
+  } catch (e) {
+    console.log('TG 推送失败（不影响包）：' + String(e).slice(0, 160));
+  }
   process.exit(0);
 }
 
