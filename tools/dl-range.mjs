@@ -1,7 +1,7 @@
 // 分段并行下载一个大文件（GitHub Release 资产）。
 // 单连接走代理只有几十 KB/s，8 段并行能快 4~6 倍。
 // 用法: node tools/dl-range.mjs <url> <输出路径> [段数=8]
-import { writeFileSync, createWriteStream, existsSync, statSync } from 'node:fs';
+import { createWriteStream, existsSync, statSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 const url = process.argv[2];
@@ -46,7 +46,11 @@ for (let i = 0; i < parts; i++) {
 if (ok !== parts) { console.log(`只有 ${ok}/${parts} 段完整，拼不了`); process.exit(1); }
 // 拼接
 const fd = createWriteStream(out);
-import { readFileSync } from 'node:fs';
 for (const f of tmp) fd.write(readFileSync(f));
 fd.end();
+// **等 flush 完再 stat** —— 原来 write 完就 stat，文件还没落盘 → ENOENT
+await new Promise((resolve, reject) => {
+  fd.on('finish', resolve);
+  fd.on('error', reject);
+});
 console.log('拼好了', out, statSync(out).size, 'bytes');
