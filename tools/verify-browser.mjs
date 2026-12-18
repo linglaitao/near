@@ -101,7 +101,9 @@ const cases = [
     ability, tool: actorTool,
     want: { nativeSetter: false } },
   { name: "⑤ 注入等到 documentEnd（SPA 时 DOM 还是空）",
-    browser: browser.replace("injectionTime: .atDocumentStart", "injectionTime: .atDocumentEnd"),
+    // 2026-12-18：现在有两处 atDocumentStart（元素脚本 + 桌面视口修正脚本），
+    // 反向例要**全换**才测得出「注入时机退化了」
+    browser: browser.split("injectionTime: .atDocumentStart").join("injectionTime: .atDocumentEnd"),
     ability, tool: actorTool,
     want: { atDocumentStart: false } },
   { name: "⑥ 离屏 WebView 不给视口（innerWidth=0，全被跳过）",

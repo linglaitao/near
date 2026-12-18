@@ -489,10 +489,9 @@ struct SandboxPage: View {
                         Image(systemName: "shippingbox")
                             .font(.system(.caption2))
                             .foregroundStyle(Palette.iconGray)
-                        // **只显示末尾那段 uuid** —— 长路径一屏放不下，
-                        // 而且中间那段对认人没用
-                        Text(c.name)
-                            .font(.system(.caption2, design: .monospaced))
+                        // **有 App 名就显示名字**（2026-12-18：以前只显示 uuid，认不出人）
+                        Text(c.appName.isEmpty ? c.name : c.appName)
+                            .font(.system(.caption2, design: c.appName.isEmpty ? .monospaced : .default))
                             .foregroundStyle(Palette.inkSoft)
                             .lineLimit(1)
                             .truncationMode(.middle)

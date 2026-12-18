@@ -401,13 +401,12 @@ struct ChatView: View {
         .fullScreenCover(isPresented: $showBrowser) {
             BrowserFullView(close: { showBrowser = false })
         }
-        // **AI 自己把浏览器打开**（主人原话：「内置浏览器要 ai 自己打开」）。
-        // 不观察 `NearBrowser`：它每 2 秒写一次 thumbnail，观察了整张聊天页都会重算。
-        // 这里只听一个「刚 open 完」的通知
+        // **AI 打开浏览器：只出右下角小窗，不弹全屏**。
+        // 2026-12-18 主人：「ai用浏览器自动出来小窗不要一整个页面糊上来」。
+        // 小窗本来就是 `hasPage` 驱动（`BrowserThumbView`），这里不再把
+        // `showBrowser` 置 true —— 全屏留给主人自己点小窗进去
         .onReceive(NotificationCenter.default.publisher(for: .nearBrowserDidOpen)) { _ in
-            withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.86)) {
-                showBrowser = true
-            }
+            // 只让浏览器的小窗出现（不用做别的：hasPage 变了它自己会出来）
         }
         .fileImporter(
             isPresented: $showFilePicker,

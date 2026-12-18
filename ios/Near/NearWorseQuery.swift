@@ -643,8 +643,11 @@ enum NearWorseQuery {
         var path: String
         /// 枚举时它属于哪个 class（1 通常是 App；走 LaunchServices 来的填 0）
         var cls: UInt64
-        /// bundle id（从 lsd 的 bdsl store 解出来的；没有就空串）
+        /// bundle id（从 lsd 的 bdsl store 或 metadata plist 解出来的；没有就空串）
         var bundleID: String = ""
+        /// App 显示名（LSApplicationProxy 的 localizedName；拿不到就空串）。
+        /// 2026-12-18 主人报：按名字搜 Safari 命中不了 —— 只有 path 没法认人
+        var appName: String = ""
         /// 路径末尾那一段（`<uuid>` 或 bundle 目录名）
         var name: String { (path as NSString).lastPathComponent }
         /// 上级目录 —— 用来分堆
@@ -681,7 +684,8 @@ enum NearWorseQuery {
     ///   **它在后台线程被调**，传进来的闭包自己负责跳主线程
     static func listContainersReport(allowInode: Bool = false,
                                      inodeProgress: ((Int64, Int64) -> Void)? = nil,
-                                     inodeFullReset: Bool = false)
+                                     inodeFullReset: Bool = false,
+                                     inodeFullScan: Bool = false)
         -> (list: Fallible<[Container]>, trail: [String]) {
         var trail: [String] = []
         let v = ProcessInfo.processInfo.operatingSystemVersion
@@ -761,11 +765,18 @@ enum NearWorseQuery {
         // 而当前容器在 131.0M —— 增量扫从 132.8M 起永远扫不到它，返回 0 个。
         // `refresh=true` 必须能把游标清掉（`fullInode`），从 1 重扫，而不是「接着上次」
         if allowInode {
-            let d = inodeList(progress: inodeProgress, fullReset: inodeFullReset)
-            trail.append(d.note)
-            if !d.list.isEmpty {
-                trail.append("采用 inode 全盘扫（\(d.list.count) 个）")
-                return (.ok(d.list), trail)
+            // **后台全量扫在跑时，同步这一趟不要去抢趟号** —— 两趟 inodeList
+            // 会互相 `beginScan()` 把对方的趟号顶掉，谁都不出结果
+            if bgFullScanRunning {
+                trail.append("inode: 后台全量扫在跑（等它扫完，或再调 container_list 看进度）")
+            } else {
+                let d = inodeList(progress: inodeProgress, fullReset: inodeFullReset,
+                                  fullScan: inodeFullScan)
+                trail.append(d.note)
+                if !d.list.isEmpty {
+                    trail.append("采用 inode 全盘扫（\(d.list.count) 个）")
+                    return (.ok(d.list), trail)
+                }
             }
         } else {
             trail.append("inode 全盘扫可用，但慢（千万级 id，几十分钟）—— "
@@ -998,9 +1009,11 @@ enum NearWorseQuery {
     /// 单线程扫千万级 id 就是几十倍时间。这里照它的分块 + 并发
     ///
     /// - Parameter progress: 给了就每块报一次进度（**在后台线程调**）
-    /// - Parameter fullReset: true = 不看清高水位，从 1 重扫（`refresh` 用）
+    /// - Parameter fullReset: true = 从当前容器 inode 锚点窗口重扫（`refresh` 用）
+    /// - Parameter fullScan: true = 从 1 扫到卷尾（真正的全量重扫，清空缓存后用）
     static func inodeList(progress: ((Int64, Int64) -> Void)? = nil,
-                          fullReset: Bool = false) -> (list: [Container], note: String) {
+                          fullReset: Bool = false,
+                          fullScan: Bool = false) -> (list: [Container], note: String) {
         lastScanNote = ""
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
@@ -1061,20 +1074,30 @@ enum NearWorseQuery {
         let ownHome = NSHomeDirectory()
         if ownHome.withCString({ lstat($0, &ownSt) }) == 0 { ownInode = Int64(ownSt.st_ino) }
         let resetByWater = highWater > maxInode
-        // **重建时的起点 = 锚点前 5 万**（当前容器的 inode 就在这儿，先扫到它）。
-        // 从锚点一路扫到 maxInode 分几次 25 秒预算走完（每次推进 ~65 万）
+        // **三种扫法（2026-12-18 主人报「清掉旧缓存后 refresh 只剩附近十几个」）：**
+        //   · fullScan  = 从 1 扫到卷尾（**真正的全量**），断点续扫，清空缓存后用
+        //   · fullReset = 从当前容器 inode 前 5 万起扫到卷尾（窗口快刷），有底子时用
+        //   · 都不是    = 接着高水位往前（增量）
+        // 「从 1 扫到卷尾」一次 14 秒预算只扫得完 ~35 万——**会分十几次续扫完**，
+        // 每次 container_list 回来一段，最后自然凑齐 1700+。
         let anchorBack: Int64 = 50_000
         let rebuilding = fullReset || highWater == 0 || resetByWater
         let scanFrom: Int64
         let scanTo: Int64 = maxInode
-        if rebuilding {
+        if fullScan {
+            // 断点在高水位：上次没扫完就从那儿接着扫（resume 由高水位决定）。
+            // 高水位 > 上界（换了 inode 空间）→ 从 1 重来
+            let hw = inodeHighWater(fsid: fsid) ?? 0
+            scanFrom = (hw > 0 && hw <= maxInode && !fullReset) ? max(1, hw) : 1
+        } else if rebuilding {
             scanFrom = ownInode > 0 ? max(1, min(ownInode - anchorBack, maxInode)) : 1
         } else {
-            // **接着上次的断点扫**（断点是 stoppedAt，不是 maxInode）
             scanFrom = max(1, min(max(1, highWater - Self.inodeOverlook), maxInode))
         }
         let spanNote: String
-        if fullReset {
+        if fullScan {
+            spanNote = "（全量重扫：1...\(scanTo) 分次扫，这次从 \(scanFrom) 起）"
+        } else if fullReset {
             spanNote = "（重建索引：从当前容器 inode \(ownInode) 前 \(anchorBack) 起，"
                 + "\(scanFrom)...\(scanTo) 一段一段扫）"
         } else if resetByWater {
@@ -1180,9 +1203,10 @@ enum NearWorseQuery {
         var seen = Set<String>()
         var doneCount: Int64 = 0
         // **时间预算：跑太久不返回，工具调用（MCP）就挂了。**
-        // 主人报「container_list 直接报错」—— 一边是游标错，一边是整趟扫不完。
-        // 给一趟 25 秒：到点就收手，把「扫到哪」写成断点游标，下次接着扫
-        let deadline = Date().addingTimeInterval(25)
+        // 主人报「container_list 直接报错」—— MCP 那边 `callTimeout = 20` 秒，
+        // 25 秒的预算必超时。给一趟 14 秒（留 6 秒余量）：到点收手，
+        // 把「扫到哪」写成断点游标，下次接着扫
+        let deadline = Date().addingTimeInterval(14)
         var unfinished = false
         // **断点取「连续完成的块数」** —— 多 worker 是乱序领块、乱序完成的，
         // 用最大已扫位置当断点会跳过中间还没扫完的块；用一个 Bool 数组
@@ -2024,54 +2048,95 @@ enum NearWorseQuery {
     /// `/private/var/mobile/Containers/Data/InternalDaemon/<uuid>/Library/Caches/
     ///  com.apple.LaunchServices-<hash>.csstore`
     ///
-    /// 从它里能读出「bundle id → data container 路径」。只要 grantAccess 能拿到
+    /// 从它里能读出「bundle id + App 名 → data container 路径」。只要 grantAccess 能拿到
     /// InternalDaemon 容器的 token，就能把这个库读出来 —— **毫秒级**，
     /// 不用扫 inode。
     private static func csStoreList() -> (list: [Container], note: String) {
         let r = csStoreBundleMap()
-        var list: [Container] = r.map.map { Container(path: $0.key, cls: 0, bundleID: $0.value) }
+        var list: [Container] = r.map.map {
+            Container(path: $0.key, cls: 0, bundleID: $0.value, appName: r.names[$0.key] ?? "")
+        }
         list.sort { $0.path < $1.path }
         return (list, r.note)
     }
 
-    /// **只取 bdsl 的「容器路径 → bundle id」映射**（给 enrichment 用，不要 note）
-    private static func csStoreBundleMap() -> (map: [String: String], note: String) {
-        // ① 先找一个 InternalDaemon 容器：拿 token 之后列它的 Library/Caches
+    /// **只取 bdsl 的「容器路径 → bundle id / App 名」映射**
+    ///
+    /// 2026-12-18：`rootDaemon` 这个父目录拿不到 token（主人日志 code=-6）时
+    /// 以前直接放弃；现在**对每个 daemon 容器路径单独 grantAccess** 再列
+    /// `Library/Caches` 找 store —— 具体容器路径比父目录好拿（主人实测
+    /// 对 00D7AAC7 那个容器读 metadata 是通的）
+    ///
+    /// **结果缓存 120 秒**：一次 `container_list` 里 `csStoreList()` 与
+    /// `enrichBundleIDs()` 都会调它 —— 不缓存就要对 30 多个 daemon 容器
+    /// 各做一遍 grantAccess（每次换 Caches + 还原）
+    private static let storeCacheLock = NSLock()
+    private static var storeCacheAt: Date = .distantPast
+    private static var storeCacheValue: (map: [String: String], names: [String: String], note: String)?
+
+    /// **本次清单里的 daemon 容器**（找 store 的候选，比翻旧快照准）
+    private static let storeHintLock = NSLock()
+    private static var storeHintDaemons: [String] = []
+
+    private static func takeStoreHintDaemons() -> [String] {
+        storeHintLock.lock(); defer { storeHintLock.unlock() }
+        return storeHintDaemons
+    }
+
+    private static func csStoreBundleMap() -> (map: [String: String], names: [String: String], note: String) {
+        storeCacheLock.lock()
+        if let v = storeCacheValue, Date().timeIntervalSince(storeCacheAt) < 120 {
+            storeCacheLock.unlock()
+            return v
+        }
+        storeCacheLock.unlock()
+        let fresh = csStoreBundleMapUncached()
+        storeCacheLock.lock()
+        storeCacheValue = fresh
+        storeCacheAt = Date()
+        storeCacheLock.unlock()
+        return fresh
+    }
+
+    private static func csStoreBundleMapUncached() -> (map: [String: String], names: [String: String], note: String) {
+        // ① 先试父目录
         let outcome = grantAccess(path: rootDaemon)
         var handle: Int64 = 0
         if case .granted(let h) = outcome { handle = h }
-        defer { if handle > 0 { _ = symbols?.release(handle) } }
         var daemonDirs: [String] = []
         var why = ""
-        switch outcome {
-        case .granted:
+        if case .granted = outcome {
             if let names = try? FileManager.default.contentsOfDirectory(atPath: rootDaemon) {
                 daemonDirs = names.filter { !$0.hasPrefix(".") }
                     .map { norm(rootDaemon + "/" + $0) }
-            } else {
-                why = "拿到 token 但列不出 InternalDaemon"
             }
-        case .tokenButDenied: why = "拿到 token 但 InternalDaemon 不放行"
-        case .unavailable(let s): why = s
-        case .failed(_, let s): why = s
+            if handle > 0 { _ = symbols?.release(handle); handle = 0 }
+        } else {
+            switch outcome {
+            case .tokenButDenied: why = "拿到 token 但 InternalDaemon 不放行"
+            case .unavailable(let s): why = s
+            case .failed(_, let s): why = s
+            default: break
+            }
         }
-        var tried = daemonDirs.count
-        // **InternalDaemon 列不出来时，用 inode 扫出来的 daemon 容器兜一次。**
-        // 主人报「lsd bdsl 0 个 daemon 容器」：`grantAccess(rootDaemon)` 拿不到
-        // token 时 daemonDirs 就是空，连 store 文件都找不到。而 inode 那一路
-        // 扫出来的是「具体容器」—— 从里面挑 InternalDaemon 的路径再试
+        // ② 父目录不行 → 从快照 / 上次扫到的清单里找 daemon 容器
         if daemonDirs.isEmpty {
-            let daemonFromInode = scanDaemonContainers()
-            if !daemonFromInode.isEmpty {
-                daemonDirs = daemonFromInode
-                tried = daemonDirs.count
-            }
+            daemonDirs = scanDaemonContainers()
         }
-        let path = NearContainerStore.findStore(inDaemonContainers: daemonDirs)
-        guard let path else {
-            return ([:], "lsd bdsl: " + (why.isEmpty
-                ? "看了 \(tried) 个 daemon 容器没找到 LaunchServices 的 .csstore"
-                : "\(why)（\(tried) 个 daemon 容器）"))
+        if daemonDirs.isEmpty {
+            daemonDirs = takeStoreHintDaemons()
+        }
+        let tried = daemonDirs.count
+        guard !daemonDirs.isEmpty else {
+            return ([:], [:], "lsd bdsl: " + (why.isEmpty
+                ? "没有 daemon 容器可试（父目录列不出来，快照里也没有 InternalDaemon）"
+                : "\(why)（0 个 daemon 容器）"))
+        }
+        // ③ **逐个容器试**：grantAccess(容器的 Library/Caches) 成功才能列目录
+        let found = findStoreByGranting(daemonDirs)
+        guard let path = found.path else {
+            return ([:], [:], "lsd bdsl: 试了 \(tried) 个 daemon 容器（拿到 token \(found.granted) 个）"
+                + "没找到 LaunchServices 的 .csstore")
         }
         // 读 store 文件本身也要 token —— 跟列它目录用的是同一把
         let outcome2 = grantAccess(path: path)
@@ -2079,11 +2144,47 @@ enum NearWorseQuery {
         if case .granted(let x) = outcome2 { h2 = x }
         defer { if h2 > 0 { _ = symbols?.release(h2) } }
         if case .tokenButDenied = outcome2 {
-            return ([:], "lsd bdsl: 找到 store 但拿不到它的 token（\(path)）")
+            return ([:], [:], "lsd bdsl: 找到 store 但拿不到它的 token（\(path)）")
         }
         let parsed = NearContainerStore.loadStore(path)
         let n = parsed.pairs.count
-        return (parsed.pairs, "lsd bdsl: " + (n > 0 ? "\(n) 个容器（\(parsed.note)）" : parsed.note))
+        return (parsed.pairs, parsed.names,
+                "lsd bdsl: " + (n > 0 ? "\(n) 个容器（\(parsed.note)）" : parsed.note))
+    }
+
+    /// **逐个 daemon 容器试着找 LaunchServices 的 .csstore。**
+    ///
+    /// 2026-12-18 主人报：`lsd bdsl` 0 个 daemon 容器、拿不到 query 的 token。
+    /// 父目录的 token 拿不到，不代表具体容器路径的也拿不到 —— 每个容器
+    /// 单独 `grantAccess(容器/Library/Caches)`，成功就列一遍找 store，
+    /// 找不到就放掉 handle 试下一个。只读目录名，不读文件内容
+    private static func findStoreByGranting(_ dirs: [String]) -> (path: String?, granted: Int) {
+        var granted = 0
+        var best: (path: String, mtime: Date)?
+        let fm = FileManager.default
+        for c in dirs {
+            let caches = c + "/Library/Caches"
+            let o = grantAccess(path: caches)
+            var h: Int64 = 0
+            if case .granted(let x) = o { h = x; granted += 1 }
+            if case .tokenButDenied(let x) = o { h = x; granted += 1 }
+            defer { if h > 0 { _ = symbols?.release(h) } }
+            guard case .granted = o else { continue }
+            guard let names = try? fm.contentsOfDirectory(atPath: caches) else { continue }
+            for n in names where n.hasPrefix("com.apple.LaunchServices-") && n.hasSuffix(".csstore") {
+                let p = caches + "/" + n
+                guard let attrs = try? fm.attributesOfItem(atPath: p),
+                      let size = (attrs[.size] as? NSNumber)?.intValue,
+                      size >= 0x1000, size <= 64 * 1024 * 1024 else { continue }
+                guard let fh = FileHandle(forReadingAtPath: p),
+                      let head = try? fh.read(upToCount: 4),
+                      head.count == 4, head == Data("bdsl".utf8) else { continue }
+                try? fh.close()
+                let m = (attrs[.modificationDate] as? Date) ?? Date.distantPast
+                if best == nil || m > best!.mtime { best = (p, m) }
+            }
+        }
+        return (best?.path, granted)
     }
 
     /// **去磁盘上翻 InternalDaemon 的容器路径**（lsd bdsl 兜底用）。
@@ -2091,16 +2192,20 @@ enum NearWorseQuery {
     /// 不靠 `grantAccess(rootDaemon)` 的 token —— 被拒时这条路还能走：
     /// 直接在 `/private/var/mobile/Containers/Data/InternalDaemon` 读目录项，
     /// 或从已扫到的容器清单里筛 parent == rootDaemon 的。
-    /// 读不到就回空数组（调用方按「0 个 daemon」报）
+    /// **三处都找**：快照、上次 inode 扫的结果（scanPartial）、本次 inode 结果。
     private static func scanDaemonContainers() -> [String] {
         if let names = try? FileManager.default.contentsOfDirectory(atPath: rootDaemon) {
             let dirs = names.filter { !$0.hasPrefix(".") }
                 .map { norm(rootDaemon + "/" + $0) }
             if !dirs.isEmpty { return dirs }
         }
-        // 从已有快照里找
         if let snap = loadSnapshot() {
             let ds = snap.list.filter { $0.parent == rootDaemon }.map(\.path)
+            if !ds.isEmpty { return ds }
+        }
+        let partial = scanPartial
+        if !partial.isEmpty {
+            let ds = partial.filter { $0.parent == rootDaemon }.map(\.path)
             if !ds.isEmpty { return ds }
         }
         return []
@@ -2141,9 +2246,10 @@ enum NearWorseQuery {
         let rows: [[String: Any]] = list.map { c -> [String: Any] in
             var row: [String: Any] = ["path": c.path, "cls": c.cls]
             if !c.bundleID.isEmpty { row["bid"] = c.bundleID }
+            if !c.appName.isEmpty { row["name"] = c.appName }
             return row
         }
-        // **只存 views 需要的字段** —— 不存 name/parent（能算出来）
+        // **只存视图需要的字段** —— 不存 name/parent（能算出来）
         let payload: [String: Any] = [
             "at": Date().timeIntervalSince1970,
             "items": rows
@@ -2172,7 +2278,8 @@ enum NearWorseQuery {
             guard let p = row["path"] as? String, !p.isEmpty else { return nil }
             let cls = UInt64((row["cls"] as? NSNumber)?.uint64Value ?? 1)
             let bid = (row["bid"] as? String) ?? ""
-            return Container(path: p, cls: cls, bundleID: bid)
+            let nm = (row["name"] as? String) ?? ""
+            return Container(path: p, cls: cls, bundleID: bid, appName: nm)
         }
         return Snapshot(at: at, list: list)
     }
@@ -2181,12 +2288,35 @@ enum NearWorseQuery {
     /// 18:18 的旧快照，到 23:16 还在用，旧容器 4CC4E71A 在、当前容器 A35CA46C 不在
     private static let snapshotTTL: TimeInterval = 30 * 60
 
+    /// **这份清单是不是「扫全了」**（2026-12-18 主人报：resolve 清掉旧缓存后
+    /// refresh 只找回附近十几个容器，1700+ 回不来）。
+    ///
+    /// 卡在 `refresh` 那条路上：当时 `inodeFullReset: forceRefresh` 让 inode 从
+    /// **当前容器 inode 前 5 万**起扫 —— 只覆盖了附近那一带，老容器全靠跟旧
+    /// 快照合并。旧快照一清，就只剩那十几个。
+    ///
+    /// 现在分两种：
+    ///   · 快照还在（有旧底子）→ refresh = 快速刷新（锚点窗口 + 合并），快
+    ///   · 快照没了 / 没有旧底子 → **必须走全量**（从 1 扫到卷尾，分多次续扫）
+    private static let snapshotCompleteKey = "near.wq.snapshotComplete"
+
+    static var snapshotComplete: Bool {
+        let d = UserDefaults.standard
+        // 没记过 = 老版本写的快照，当作不完整
+        if d.object(forKey: snapshotCompleteKey) == nil { return false }
+        return d.bool(forKey: snapshotCompleteKey)
+    }
+
+    private static func setSnapshotComplete(_ v: Bool) {
+        UserDefaults.standard.set(v, forKey: snapshotCompleteKey)
+    }
+
     /// 取清单：**先读落盘那份，新鲜就不重扫；过期 / 没有才现扫**。
     ///
     /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
-    static func currentContainers(forceRefresh: Bool = false) -> Fallible<Snapshot> {
+    static func currentContainers(forceRefresh: Bool = false, full: Bool = false) -> Fallible<Snapshot> {
         // **上次没扫完（时间预算到点）：吃缓存别自动续扫。**
-        // 续扫一次要 25 秒，MCP 调用扛不住；让它直接回「已扫到的 + pending」，
+        // 续扫一次要十几秒，MCP 调用扛不住；让它直接回「已扫到的 + pending」，
         // 主人/模型想接着扫就 refresh=true
         if !forceRefresh, !inodePending, let snap = loadSnapshot(), !snap.list.isEmpty {
             let age = Date().timeIntervalSince(snap.at)
@@ -2197,23 +2327,32 @@ enum NearWorseQuery {
         // 连 18:18 那份 1735 个都没了。失败就回旧的那份，并在 why 里说清
         let previous = loadSnapshot()
 
+        // **有没有旧底子。** 没有底子时 refresh 必须全量（见 snapshotComplete 注释）
+        let haveBacking = (previous?.list.isEmpty == false) && snapshotComplete
+
         // **`allowInode: true`。** 2026-12-17 主人实测 iOS 27.2.1：
         //   container_list 回 `containermanager 0 App / 0 扩展 / 0 daemon；
         //   LaunchServices allInstalledApplications 回了个空数组`
         // —— 两条注册式路线都被系统掐了，只剩 fsgetpath 那一条能看见容器。
-        // 而这里之前调的是 `listContainers()`（`allowInode` 默认 **false**），
-        // 于是永远拿不到清单、还要报「列不出清单」。
         //
-        // **`inodeFullReset: forceRefresh`** —— refresh=true 要连高水位一起清掉，
-        // 否则 inode 那一路还是「接着上次」从 132.8M 开始，永远 0 个
-        let report = listContainersReport(allowInode: true, inodeFullReset: forceRefresh)
+        // **`full` / 没底子 → 全量扫（从 1 扫到卷尾，分次续扫）**
+        // **有底子 → 窗口快刷（清游标，从当前容器附近扫）**
+        let doFull = full || (forceRefresh && !haveBacking)
+        // 全量扫要跑很久（千万级 id）：扔到后台一路续扫，这次只回「已扫到的」
+        if doFull { kickBackgroundFullScan() }
+        let report = listContainersReport(allowInode: true,
+                                          inodeFullReset: forceRefresh && haveBacking,
+                                          inodeFullScan: doFull)
+        // **完整扫完一次就记上**（下次 refresh 才允许走窗口快刷）
+        if !inodePending, case .ok(let scanned) = report.list, !scanned.isEmpty, !doFull {
+            setSnapshotComplete(true)
+        }
         switch report.list {
         case .ok(let list):
             let enriched = enrichBundleIDs(list)
-            // **窗口扫 / 没扫完：跟旧清单并起来**，别把老的那批冲掉。
-            // 只有「完整扫完且不是窗口扫」才允许整份替换
+            // **窗口扫 / 没扫完 / 全量在跑：跟旧清单并起来**，别把老的那批冲掉。
             let stillPending = inodePending
-            let windowed = forceRefresh || stillPending
+            let windowed = forceRefresh || stillPending || doFull
             if !enriched.isEmpty || (previous?.list.isEmpty == false) {
                 var merged = previous?.list ?? []
                 if windowed {
@@ -2244,23 +2383,109 @@ enum NearWorseQuery {
         }
     }
 
-    /// 给容器补上 bundle id（从 lsd 的 bdsl store 解）。
+    /// **后台全量续扫**：一路扫到 inodePending == false。
     ///
-    /// 2026-12-17 主人报：清单只有 UUID，没有 App 名 / bundle id。
-    /// bdsl store 里本来就有「容器路径 → bundle id」的映射（`csStoreBundleMap`），
-    /// 这里直接拿来填 —— 只读元数据，不碰 App 内容
+    /// 2026-12-18 主人报：清掉旧缓存后 refresh 只剩附近十几个容器（1700+ 回不来）。
+    /// 全量扫从 1 扫到卷尾要几十分钟，MCP 工具调用等不了（20 秒超时）——
+    /// 所以扔后台跑，每 14 秒一轮（`inodeList` 自带时间预算 + 断点），
+    /// 每轮把新扫到的并进快照。container_list 每次都读快照，自然越长越多
+    private static let bgFullLock = NSLock()
+    private static var bgFullRunning = false
+
+    static var bgFullScanRunning: Bool {
+        bgFullLock.lock(); defer { bgFullLock.unlock() }
+        return bgFullRunning
+    }
+
+    /// 起一趟后台全量续扫（幂等：已经在跑就不重复起）
+    static func kickBackgroundFullScan() {
+        bgFullLock.lock()
+        if bgFullRunning { bgFullLock.unlock(); return }
+        bgFullRunning = true
+        bgFullLock.unlock()
+        Task.detached(priority: .utility) {
+            defer {
+                bgFullLock.lock(); bgFullRunning = false; bgFullLock.unlock()
+            }
+            var rounds = 0
+            while !Task.isCancelled, rounds < 400 {
+                rounds += 1
+                let d = inodeList(fullScan: true)
+                if !d.list.isEmpty {
+                    // 并进快照（不覆盖已有的）
+                    let prev = loadSnapshot()
+                    var merged = prev?.list ?? []
+                    var have = Set(merged.map(\.path))
+                    for c in d.list where have.insert(c.path).inserted { merged.append(c) }
+                    merged.sort { $0.path < $1.path }
+                    let enriched = enrichBundleIDs(merged)
+                    persistSnapshot(enriched)
+                }
+                if !inodePending { break }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            if !inodePending { setSnapshotComplete(true) }
+        }
+    }
+
+    /// 给容器补上 bundle id / App 名。
+    ///
+    /// 2026-12-18 主人报：清单没有 `bundle_id`、按名字搜 Safari 命中 0。
+    /// 三条来源依次填（**只读元数据，不碰 App 内容**）：
+    ///   ① lsd bdsl store 的「容器路径 → bundle id + name/displayName」
+    ///   ② 容器自己的 `.com.apple.mobile_container_manager.metadata.plist`
+    ///      （`MCMMetadataIdentifier`，主人实测能读出来；比 store 旧的时候靠它）
+    ///   ③ `getxattr("com.apple.containermanager.identifier")`（WQ 的 fast path）
+    /// 名字的来源：bdsl 的 name/displayName；读不到就留空（不编）
     private static func enrichBundleIDs(_ list: [Container]) -> [Container] {
         guard !list.isEmpty else { return list }
-        let map = csStoreBundleMap().map
+        // 把本次清单里的 daemon 容器当「找 store 的候选」留给 csStoreBundleMap ——
+        // 刚扫完时快照还没写，`scanDaemonContainers()` 只能看到旧的
+        let daemons = list.filter { $0.parent == rootDaemon }.map(\.path)
+        if !daemons.isEmpty {
+            storeHintLock.lock()
+            storeHintDaemons = daemons
+            storeHintLock.unlock()
+        }
+        let store = csStoreBundleMap()
+        let map = store.map
+        let names = store.names
+        // **metadata 兜底最多补 120 个** —— 每个都要 grantAccess（换 Caches + 还原），
+        // 上千个容器逐个试就是几十秒。bdsl 命中后剩下的零星几个才值得补
+        var fallbackBudget = 120
         var out: [Container] = []
         out.reserveCapacity(list.count)
         for c in list {
             var item = c
-            if item.bundleID.isEmpty, let bid = map[item.path] {
-                item.bundleID = bid
+            if item.bundleID.isEmpty, let bid = map[item.path] { item.bundleID = bid }
+            if item.appName.isEmpty, let nm = names[item.path] { item.appName = nm }
+            if item.bundleID.isEmpty, fallbackBudget > 0 {
+                fallbackBudget -= 1
+                let bid = metadataBundleID(item.path)
+                if !bid.isEmpty { item.bundleID = bid }
             }
             out.append(item)
         }
         return out
+    }
+
+    /// 读容器自己的 metadata plist 拿 bundle id（备用方案）。
+    ///
+    /// 文件是 `.com.apple.mobile_container_manager.metadata.plist`，bplist 或 xml，
+    /// 用 `PropertyListSerialization` 解，取 `MCMMetadataIdentifier`。
+    /// 读不到（沙盒 / 权限 / 格式）就回空串
+    private static func metadataBundleID(_ container: String) -> String {
+        let p = container + "/.com.apple.mobile_container_manager.metadata.plist"
+        var h: Int64 = 0
+        let o = grantAccess(path: p)
+        if case .granted(let x) = o { h = x }
+        if case .tokenButDenied(let x) = o { h = x }
+        defer { if h > 0 { _ = symbols?.release(h) } }
+        guard case .granted = o else { return "" }
+        guard let data = FileManager.default.contents(atPath: p),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dict = plist as? [String: Any],
+              let ident = dict["MCMMetadataIdentifier"] as? String else { return "" }
+        return ident
     }
 }

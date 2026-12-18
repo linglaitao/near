@@ -52,11 +52,14 @@ final class NearBrowser: NSObject, ObservableObject {
     @Published private(set) var url: String = ""
     /// 每成功打开一次页面就 +1。
     ///
-    /// **给聊天页一个很小的"页面有了"信号**，让 AI 调 `browser_open` 之后
-    /// 界面自己把浏览器摊开（主人原话：「内置浏览器要 ai 自己打开」）。
-    /// 单独一个 Int 是为了别让 ChatView 观察 `thumbnail` —— 那个 2 秒写一次，
-    /// 会把整张聊天页 body 拖下来重算
+    /// **给聊天页一个很小的"页面有了"信号**。
     @Published private(set) var pageOpenTick: Int = 0
+    /// 当前站点是不是请求了电脑版（桌面 UA）。给浏览器页菜单显示用
+    @Published private(set) var desktopMode: Bool = false
+    /// **AI 正在操作浏览器**（鱼袋的 presence）。浏览器画面上据此显示提示条
+    @Published private(set) var agentBusy: Bool = false
+    /// 正在做哪件事：open / read / click / type
+    @Published private(set) var agentAction: String? = nil
 
     private var web: WKWebView?
     private let lock = NSLock()
@@ -64,9 +67,137 @@ final class NearBrowser: NSObject, ObservableObject {
     @Published private(set) var thumbnail: UIImage?
     /// 正在拍快照（防连拍）
     private var shooting = false
+    /// 小窗在看着 → 开快照循环；不看了 → 停（照鱼袋 watchThumbnail）
+    private var thumbWatchers = 0
+    private var thumbTicker: Task<Void, Never>?
 
     private override init() {
         super.init()
+    }
+
+    // MARK: - 桌面版 / 移动版（照鱼袋的内容模式，按站点记住）
+
+    private static let contentModesKey = "near.browser.contentModes"
+
+    /// 站点名：`www.` / `m.` 之类的前缀去掉算同一家
+    static func siteKey(_ raw: String) -> String? {
+        guard let u = URL(string: raw), var host = u.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        for p in ["www.", "m.", "mobile.", "wap."] where host.hasPrefix(p) && host.split(separator: ".").count > 2 {
+            host = String(host.dropFirst(p.count))
+            break
+        }
+        return host
+    }
+
+    /// 这个站点要的版本：true = 电脑版，false = 移动版，nil = 没选过
+    static func asksForDesktop(_ url: URL) -> Bool? {
+        guard let site = siteKey(url.absoluteString) else { return nil }
+        let modes = UserDefaults.standard.dictionary(forKey: contentModesKey) as? [String: Bool] ?? [:]
+        if let d = modes[site] { return d }
+        var labels = site.split(separator: ".").dropFirst()
+        while labels.count >= 2 {
+            if let d = modes[labels.joined(separator: ".")] { return d }
+            labels.removeFirst()
+        }
+        return nil
+    }
+
+    static func setDesktop(_ desktop: Bool, for url: URL) {
+        guard let site = siteKey(url.absoluteString) else { return }
+        var modes = UserDefaults.standard.dictionary(forKey: contentModesKey) as? [String: Bool] ?? [:]
+        modes[site] = desktop
+        UserDefaults.standard.set(modes, forKey: contentModesKey)
+    }
+
+    /// Safari 在本机的版本号（`27.2`）—— UA 结尾要跟系统对得上
+    private static let safariVersion: String = {
+        let parts = UIDevice.current.systemVersion.split(separator: ".")
+        return "\(parts.first ?? "0").\(parts.count > 1 ? parts[1] : "0")"
+    }()
+
+    /// 电脑版 UA：跟 Safari 的「请求桌面网站」一致
+    static let safariDesktopUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        + "(KHTML, like Gecko) Version/\(safariVersion) Safari/605.1.15"
+
+    /// **电脑版在窄屏上的视口修正**（照鱼袋）：WebKit 的桌面版在手机上仍然按
+    /// `width=device-width` 排版，桌面布局会从右边溢出。改成 `width=1024` 让
+    /// 整页缩进屏幕，双指还能放大
+    private static let desktopViewportScript = """
+    (function () {
+      try {
+        if (!/Macintosh/.test(navigator.userAgent) || screen.width >= 1024) { return; }
+        var content = 'width=1024';
+        var fix = function () {
+          var metas = document.querySelectorAll('meta[name="viewport" i]');
+          if (metas.length === 0) {
+            var m = document.createElement('meta');
+            m.name = 'viewport'; m.content = content;
+            (document.head || document.documentElement).appendChild(m);
+          }
+          for (var i = 0; i < metas.length; i++) {
+            if (metas[i].content !== content) { metas[i].content = content; }
+          }
+        };
+        fix();
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', fix, { once: true });
+        }
+      } catch (e) {}
+    })();
+    """
+
+    // MARK: - 快照循环（照鱼袋 watchThumbnail）
+
+    /// 小窗出现 / 消失时调。避免 `.task` 跟着 body 重算反复重启（那就是闪的来源）
+    func watchThumbnail(_ on: Bool) {
+        onMain {
+            self.thumbWatchers = max(0, self.thumbWatchers + (on ? 1 : -1))
+            if self.thumbWatchers == 0 {
+                self.thumbTicker?.cancel()
+                self.thumbTicker = nil
+                return
+            }
+            guard self.thumbTicker == nil else { return }
+            self.thumbTicker = Task { [weak self] in
+                while !Task.isCancelled {
+                    await self?.takeThumbnail()
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+    }
+
+    // MARK: - AI 操作提示（鱼袋的 presence）
+
+    private var agentClearTask: Task<Void, Never>?
+
+    /// AI 开始一个浏览器动作
+    @MainActor
+    func beginAgent(_ action: String) {
+        agentBusy = true
+        agentAction = action
+        agentClearTask?.cancel()
+        agentClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.agentBusy = false
+            self?.agentAction = nil
+        }
+    }
+
+    /// AI 一次动作结束：留着提示一会儿（它多半还会接着读）
+    @MainActor
+    func endAgent() {
+        agentClearTask?.cancel()
+        agentClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.agentBusy = false
+            self?.agentAction = nil
+        }
     }
 
     /// 拍一张页面快照（给聊天页的小窗）。
@@ -278,6 +409,11 @@ final class NearBrowser: NSObject, ObservableObject {
         )
         let w = WKWebView(frame: .zero, configuration: cfg)
         w.navigationDelegate = self
+        // **桌面视口修正**（只在桌面 UA + 窄屏时生效，脚本自己判断）
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: Self.desktopViewportScript, injectionTime: .atDocumentStart,
+                         forMainFrameOnly: true)
+        )
         // **uiDelegate 也得挂上** —— `target=_blank` 的链接由它决定怎么办。
         // 不挂的话 WebKit 直接丢掉这次打开（返回 nil）→ 点了没反应、URL 不变
         // （主人 2026-12-17：点 DeepSeek 官网的「Harness」「API 文档」链接没反应）
@@ -297,6 +433,8 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 打开一个地址。回一句话（人话，给模型看）。**会等页面加载完**
     @MainActor
     func open(_ raw: String) async -> String {
+        beginAgent("open")
+        defer { endAgent() }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "地址是空的" }
         // 只认 http/https —— `file://` 能读本地文件，`javascript:` 能执任意脚本，
@@ -313,6 +451,11 @@ final class NearBrowser: NSObject, ObservableObject {
         // **加载前先挂进窗口**：不进窗口的 WebView 拿不到真实视口，
         // 页面里的 `innerWidth` 是 0，注入脚本会把所有元素跳过（模型看到空清单）
         attachIfDetached()
+        // **按站点的内容模式设 UA / preferredContentMode**（照鱼袋）：
+        // 主人选过电脑版就发桌面 UA，没选过按移动版
+        let wantsDesktop = Self.asksForDesktop(u) ?? false
+        w.customUserAgent = wantsDesktop ? Self.safariDesktopUserAgent : nil
+        desktopMode = wantsDesktop
         let nav = w.load(URLRequest(url: u))
         _ = nav
         // 等加载完（或超时）。**不用轮询 isFinished** ——
@@ -401,6 +544,8 @@ final class NearBrowser: NSObject, ObservableObject {
         } else {
             return []
         }
+        beginAgent("read")
+        defer { endAgent() }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearIndex ? window.__nearIndex() : null") { v, _ in
                 cont.resume(returning: v)
@@ -419,6 +564,8 @@ final class NearBrowser: NSObject, ObservableObject {
         guard let w = web else {
             return "还没打开任何页面。先用 browser_open 打开一个网址"
         }
+        beginAgent("click")
+        defer { endAgent() }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx)) : null") { v, _ in
                 cont.resume(returning: v)
@@ -449,6 +596,8 @@ final class NearBrowser: NSObject, ObservableObject {
         guard let w = web else {
             return "还没打开任何页面。先用 browser_open 打开一个网址"
         }
+        beginAgent("type")
+        defer { endAgent() }
         // 走 JSON 编码塞进去，别自己拼引号 —— 文本里有引号就会把脚本拼坏
         guard let data = try? JSONSerialization.data(withJSONObject: [text]),
               let arr = String(data: data, encoding: .utf8) else {
@@ -489,7 +638,57 @@ extension NearBrowser: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let t = webView.title ?? ""
         let now = webView.url?.absoluteString ?? ""
-        onMain { self.title = t; self.url = now }
+        var d = false
+        if let u = webView.url { d = Self.asksForDesktop(u) ?? false }
+        onMain { self.title = t; self.url = now; self.desktopMode = d }
+    }
+
+    /// **每个导航按站点的内容模式设 UA / preferredContentMode**（照鱼袋
+    /// `decidePolicyFor navigationAction: preferences:`）。
+    /// 只有主框架才动；子框架跟随页面
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction,
+                 preferences: WKWebpagePreferences,
+                 decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+        if navigationAction.targetFrame?.isMainFrame ?? true,
+           let u = navigationAction.request.url, u.scheme == "http" || u.scheme == "https" {
+            let desktop = Self.asksForDesktop(u) ?? false
+            preferences.preferredContentMode = desktop ? .desktop : .mobile
+            webView.customUserAgent = desktop ? Self.safariDesktopUserAgent : nil
+            onMain { if self.desktopMode != desktop { self.desktopMode = desktop } }
+        }
+        decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow, preferences)
+    }
+
+    /// **主人从菜单切换 电脑版 / 移动版**。记到站点上并重载当前页
+    @MainActor
+    func switchContentMode(desktop: Bool) async {
+        guard let w = web, let u = w.url else { return }
+        Self.setDesktop(desktop, for: u)
+        desktopMode = desktop
+        w.customUserAgent = desktop ? Self.safariDesktopUserAgent : nil
+        w.reload()
+        _ = await waitUntilLoaded(w, timeout: 15)
+    }
+
+    /// 刷新当前页（错的）
+    @MainActor
+    func reload() async {
+        guard let w = web, w.url != nil else { return }
+        beginAgent("reload")
+        defer { endAgent() }
+        w.reload()
+        _ = await waitUntilLoaded(w, timeout: 15)
+    }
+
+    /// 返回上一页
+    @MainActor
+    func goBack() async {
+        guard let w = web, w.canGoBack else { return }
+        beginAgent("back")
+        defer { endAgent() }
+        w.goBack()
+        _ = await waitUntilLoaded(w, timeout: 15)
     }
 
     /// **只许 http/https 的导航。** 页面上一个 `tel:` / `mailto:` /

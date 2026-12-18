@@ -75,9 +75,10 @@ if (now.length) {
 }
 
 // ② 注入：把 onMain 包裹换成裸赋值，必须抓到
+// 2026-12-18：didFinish 里多带了 desktopMode，替换目标跟着改
 const injected = BROWSER.replace(
-  "onMain { self.title = t; self.url = now }",
-  "self.title = t; self.url = now");
+  "onMain { self.title = t; self.url = now; self.desktopMode = d }",
+  "self.title = t; self.url = now; self.desktopMode = d");
 if (injected === BROWSER) {
   bad++;
   console.log("FAIL  ② 替换目标不在（判据失效）");

@@ -28,8 +28,8 @@ const rules = {
   snapshotTTL: (s) =>
     /snapshotTTL: TimeInterval/.test(s) &&
     /age < snapshotTTL/.test(s),
-  // forceRefresh 参数
-  forceRefresh: (s) => /currentContainers\(forceRefresh: Bool = false\)/.test(s),
+  // forceRefresh 参数（2026-12-18 起还带 full）
+  forceRefresh: (s) => /currentContainers\(forceRefresh: Bool = false, full: Bool = false\)/.test(s),
   // bundle id 进 Container
   containerBid: (s) => /var bundleID: String = ""/.test(s),
   // 落盘/读盘带 bid
@@ -70,7 +70,8 @@ const cases = [
     wq: wq.replace("age < snapshotTTL", "false"), sb, app, chat,
     want: { snapshotTTL: false } },
   { name: "⑦ currentContainers 不带 forceRefresh",
-    wq: wq.replace("currentContainers(forceRefresh: Bool = false)", "currentContainers()"),
+    wq: wq.replace("currentContainers(forceRefresh: Bool = false, full: Bool = false)",
+                   "currentContainers()"),
     sb, app, chat, want: { forceRefresh: false } },
   { name: "⑧ 去掉 bundleID 字段",
     wq: wq.replace("var bundleID: String = \"\"", "var bidGone: String = \"\""),

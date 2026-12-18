@@ -34,17 +34,21 @@ enum NearContainerStore {
         let bundleSize: UInt32
         let bundleID: UInt32
         let container: UInt32
+        /// App 名字（英文/本地化名）与显示名 的字符串引用。0 = 这个布局里没有
+        let name: UInt32
+        let displayName: UInt32
     }
 
     /// 已知布局。来自 WQManager 在真机上的实测表（iOS 26 / 27 / 27.2 几档）。
+    /// 2026-12-18：加上 name / displayName（WQLaunchServices 的 kWQLSLayouts 同表）
     private static let layouts: [Layout] = [
-        Layout(label: "27.0", bundleSize: 0x250, bundleID: 0x0c, container: 0x68),
-        Layout(label: "26", bundleSize: 0x23c, bundleID: 0x0c, container: 0x64),
-        Layout(label: "26.5", bundleSize: 0x23c, bundleID: 0x0c, container: 0x60),
-        Layout(label: "27.2", bundleSize: 0x25c, bundleID: 0x0c, container: 0x6c),
-        Layout(label: "27.2b", bundleSize: 0x25c, bundleID: 0x10, container: 0x6c),
-        Layout(label: "27.2c", bundleSize: 0x25c, bundleID: 0x0c, container: 0x6c),
-        Layout(label: "27.2d", bundleSize: 0x25c, bundleID: 0x10, container: 0x6c)
+        Layout(label: "27.0", bundleSize: 0x250, bundleID: 0x0c, container: 0x68, name: 0x6c, displayName: 0x74),
+        Layout(label: "26", bundleSize: 0x23c, bundleID: 0x0c, container: 0x64, name: 0x68, displayName: 0x70),
+        Layout(label: "26.5", bundleSize: 0x23c, bundleID: 0x0c, container: 0x60, name: 0x64, displayName: 0x6c),
+        Layout(label: "27.2", bundleSize: 0x25c, bundleID: 0x0c, container: 0x6c, name: 0x70, displayName: 0x78),
+        Layout(label: "27.2b", bundleSize: 0x25c, bundleID: 0x10, container: 0x6c, name: 0x70, displayName: 0x78),
+        Layout(label: "27.2c", bundleSize: 0x25c, bundleID: 0x0c, container: 0x6c, name: 0x70, displayName: 0x78),
+        Layout(label: "27.2d", bundleSize: 0x25c, bundleID: 0x10, container: 0x6c, name: 0x70, displayName: 0x78)
     ]
 
     /// 从一堆 daemon 容器里找 LaunchServices 的 store 文件
@@ -73,29 +77,37 @@ enum NearContainerStore {
         return best?.path
     }
 
-    /// 解析 store，返回 `[容器路径: bundle id]` 与一句话说明。
-    static func loadStore(_ path: String) -> (pairs: [String: String], note: String) {
+    /// 解析 store，返回 `[容器路径: bundle id]`、`[容器路径: App 名]` 与一句话说明。
+    static func loadStore(_ path: String) -> (pairs: [String: String], names: [String: String], note: String) {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               let size = (attrs[.size] as? NSNumber)?.intValue,
               size >= minBytes, size <= maxBytes else {
-            return ([:], "store 文件大小不合预期")
+            return ([:], [:], "store 文件大小不合预期")
         }
         guard let fh = FileHandle(forReadingAtPath: path),
               let data = try? fh.readToEnd(), data.count >= minBytes else {
-            return ([:], "读不到 store 文件")
+            return ([:], [:], "读不到 store 文件")
         }
         try? fh.close()
         return parse(data)
     }
 
     /// 解析一份 bdsl 数据。**纯函数**，好测
-    static func parse(_ data: Data) -> (pairs: [String: String], note: String) {
+    ///
+    /// 2026-12-18：不止 bundle id，还把记录里的 name / displayName（App 名）一起解出来
+    static func parse(_ data: Data) -> (pairs: [String: String], names: [String: String], note: String) {
         guard data.count >= minBytes, data.prefix(4) == Data("bdsl".utf8) else {
-            return ([:], "不是 bdsl store（magic 不对）")
+            return ([:], [:], "不是 bdsl store（magic 不对）")
         }
 
         // ---- 第一趟：按已知布局扫记录 ----
-        var records: [Int: [(bundleRef: UInt32, containerRef: UInt32)]] = [:]  // layout 下标 → 记录
+        struct Rec {
+            var bundleRef: UInt32
+            var containerRef: UInt32
+            var nameRef: UInt32
+            var displayRef: UInt32
+        }
+        var records: [Int: [Rec]] = [:]  // layout 下标 → 记录
         let n = data.count
         // 先做一张 size → 布局下标的表：16M 次循环里别每次去扫 7 个布局
         var sizeToLayouts: [UInt32: [Int]] = [:]
@@ -110,17 +122,21 @@ enum NearContainerStore {
                 guard body + Int(L.bundleSize) <= n else { continue }
                 let bid = readU32(data, body + Int(L.bundleID))
                 let cont = readU32(data, body + Int(L.container))
+                let nm = readU32(data, body + Int(L.name))
+                let dn = readU32(data, body + Int(L.displayName))
                 // 低位为 0 = 字符串引用（走表）；这里只认这种
                 guard bid != 0, bid & 3 == 0, cont != 0, cont & 3 == 0 else { continue }
                 var arr = records[idx] ?? []
                 guard arr.count < 100000 else { break }
-                arr.append((bid, cont))
+                arr.append(Rec(bundleRef: bid, containerRef: cont,
+                               nameRef: nm & 3 == 0 ? nm : 0,
+                               displayRef: dn & 3 == 0 ? dn : 0))
                 records[idx] = arr
             }
             i += 4
         }
         guard !records.isEmpty else {
-            return ([:], "store 里没扫到已知布局的 Bundle 记录（\(n) 字节）")
+            return ([:], [:], "store 里没扫到已知布局的 Bundle 记录（\(n) 字节）")
         }
 
         // ---- 第二趟：解字符串（只解记录引用到的那些 id）----
@@ -131,6 +147,8 @@ enum NearContainerStore {
             for r in arr {
                 needed.insert(r.bundleRef >> 2)
                 needed.insert(r.containerRef >> 2)
+                if r.nameRef != 0 { needed.insert(r.nameRef >> 2) }
+                if r.displayRef != 0 { needed.insert(r.displayRef >> 2) }
             }
         }
         var strings: [UInt32: String] = [:]
@@ -151,10 +169,11 @@ enum NearContainerStore {
         }
 
         // ---- 第三趟：每个布局算「映射到容器路径」的条数，选最多的那个 ----
-        var best: (layout: Layout, map: [String: String])?
+        var best: (layout: Layout, map: [String: String], names: [String: String])?
         for (idx, arr) in records {
             let L = layouts[idx]
             var map: [String: String] = [:]
+            var names: [String: String] = [:]
             for r in arr {
                 guard let bid = strings[r.bundleRef >> 2],
                       let rawPath = strings[r.containerRef >> 2] else { continue }
@@ -164,16 +183,32 @@ enum NearContainerStore {
                 if p.hasPrefix("/var/") { p = "/private" + p }
                 if let old = map[p], old != bid { map.removeValue(forKey: p); continue }
                 map[p] = bid
+                // **App 名**：displayName 优先，其次 name。取不到就空串
+                var nm = ""
+                if r.displayRef != 0, let s = strings[r.displayRef >> 2], looksLikeAppName(s) { nm = s }
+                if nm.isEmpty, r.nameRef != 0, let s = strings[r.nameRef >> 2], looksLikeAppName(s) { nm = s }
+                if !nm.isEmpty { names[p] = nm }
             }
             if map.isEmpty { continue }
             if best == nil || map.count > best!.map.count {
-                best = (L, map)
+                best = (L, map, names)
             }
         }
         guard let chosen = best else {
-            return ([:], "store 有记录但没映射出容器路径")
+            return ([:], [:], "store 有记录但没映射出容器路径")
         }
-        return (chosen.map, "bdsl store: 布局 \(chosen.layout.label) → \(chosen.map.count) 个容器带 bundle id")
+        let named = chosen.names.count
+        return (chosen.map, chosen.names,
+                "bdsl store: 布局 \(chosen.layout.label) → \(chosen.map.count) 个容器带 bundle id"
+                + (named > 0 ? "（\(named) 个带 App 名）" : ""))
+    }
+
+    /// 看起来像 App 名字的字符串（不含路径分隔、不是 bundle id 形态、长度合理）
+    private static func looksLikeAppName(_ s: String) -> Bool {
+        guard s.count >= 2, s.count <= 60 else { return false }
+        if s.contains("/") || s.contains(":") { return false }
+        if looksLikeBundleID(s) { return false }
+        return s.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
     }
 
     // MARK: 小工具

@@ -3,12 +3,13 @@ import SwiftUI
 // MARK: - 全屏内置浏览器（不是设置那一页）
 //
 // 主人原话：
-//   · 「内置浏览器要 ai 自己打开」→ AI 调 `browser_open` 之后界面自己切到这一页
-//   · 「在小窗点开别直接进设置」→ 小窗点开也是这一页，不经过设置风格那张卡片页
-//   · 「浏览器页面显示不全」→ 页面拿满剩下的整块空间，不再写死 420 高度
-//
-// **和 `BrowserPage` 的区别**：那一页是设置里给主人看「她看到什么元素」的
-// 诊断页（卡片堆叠）；这一页就是网页本身 —— 顶上一行地址栏，下面全是页面。
+//   · 「内置浏览器要 ai 自己打开」→ AI 调 `browser_open` 之后**只出右下角小窗**，
+//     不弹全屏（2026-12-18 改：之前一开就整页糊上来，主人不要）
+//   · 「在小窗点开别直接进设置」→ 小窗点开才是这一页
+//   · 「浏览器没有鱼袋的好用」→ 这一版补上鱼袋的几样：
+//       - 菜单里「请求电脑版 / 请求移动版」（按站点记住，重载生效）
+//       - 刷新 / 返回上一页
+//       - AI 正在操控时的顶部提示条（照鱼袋 presence）
 //
 // WebView 仍然是 `NearBrowser.shared.currentWebView` 那**同一个实例**：
 // 不是副本，登录态、滚动位置、AI 正在点的元素全在这一个里。
@@ -23,9 +24,10 @@ struct BrowserFullView: View {
     var body: some View {
         VStack(spacing: 0) {
             bar
+            if browser.agentBusy {
+                agentStrip
+            }
             Divider().overlay(Palette.hairline.opacity(0.2))
-            // **拿满剩下的整块。** 以前 `BrowserPage` 里写死 420，
-            // 一屏就只看见上半截 —— 这就是「显示不全」
             NearBrowserSurface()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -39,17 +41,36 @@ struct BrowserFullView: View {
         }
     }
 
+    /// AI 正在操作页面时的那条提示（鱼袋的「Agent 在操作」）
+    private var agentStrip: some View {
+        HStack(spacing: 6) {
+            ProgressView().scaleEffect(0.55).frame(width: 12, height: 12)
+            Text("AI 正在操作浏览器" + (browser.agentAction.map { " · \($0)" } ?? ""))
+                .font(.system(.caption2, weight: .medium))
+                .foregroundStyle(Palette.ink)
+            Spacer(minLength: 0)
+            Text(browser.title.isEmpty ? "…" : browser.title)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dim)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(Palette.okText.opacity(0.10))
+    }
+
     private var bar: some View {
         HStack(spacing: 8) {
             Button {
                 Haptics.tap()
                 close()
             } label: {
-                Text("完成")
-                    .font(.system(.subheadline, weight: .medium))
+                Image(systemName: "chevron.left")
+                    .font(.system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("收起浏览器")
 
             TextField("https://…", text: $address)
                 .font(.system(.footnote, design: .monospaced))
@@ -70,17 +91,44 @@ struct BrowserFullView: View {
 
             Button {
                 Haptics.tap()
-                Task { @MainActor in await openAddress() }
+                Task { @MainActor in await browser.reload() }
             } label: {
-                Image(systemName: "arrow.forward.circle.fill")
-                    .font(.system(.title3))
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(.subheadline, weight: .medium))
                     .foregroundStyle(Palette.ink)
             }
             .buttonStyle(.plain)
-            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
-            .accessibilityLabel("打开地址")
+            .disabled(browser.url.isEmpty)
+            .accessibilityLabel("刷新")
+
+            // **更多的菜单**：跟 Safari / 鱼袋一样，能切「电脑版 / 移动版」
+            Menu {
+                Button {
+                    Task { @MainActor in await browser.switchContentMode(desktop: !browser.desktopMode) }
+                } label: {
+                    Label(browser.desktopMode ? "请求移动版网站" : "请求电脑版网站",
+                          systemImage: browser.desktopMode ? "iphone" : "desktopcomputer")
+                }
+                Button {
+                    Haptics.tap()
+                    Task { @MainActor in await browser.goBack() }
+                } label: {
+                    Label("返回上一页", systemImage: "chevron.backward")
+                }
+                Button {
+                    Haptics.tap()
+                    Task { @MainActor in await browser.reload() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(.subheadline, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+            }
+            .accessibilityLabel("更多")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .padding(.top, Screen.top)
         .background(Palette.wash)

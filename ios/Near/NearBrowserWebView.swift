@@ -140,6 +140,9 @@ struct BrowserThumbView: View {
     @State private var drag: CGSize = .zero
     /// 滑到屏幕外、只露一点点
     @State private var hidden = false
+    /// **上一张快照**。新快照跟旧的长得一样就别重画 → 不闪。
+    /// 用 UIImage 的 data 比不了，用「拍这张时的页面 tick」当版本
+    @State private var shownTick: Int = -1
 
     /// **固定尺寸**（不再按快照图片比例算）。
     ///
@@ -158,6 +161,11 @@ struct BrowserThumbView: View {
             GeometryReader { geo in
                 thumb(in: geo.size)
             }
+            // **快照循环收在这里**：看的人来了才开，走了就停（照鱼袋 watchThumbnail）。
+            // 放 `.task` 里会跟着视图重算重启 —— 每重算一次停一下再开，
+            // 那一瞬画面空掉又填上，就是「闪」的另一半来源
+            .onAppear { browser.watchThumbnail(true) }
+            .onDisappear { browser.watchThumbnail(false) }
         }
     }
 
@@ -183,6 +191,7 @@ struct BrowserThumbView: View {
                 if let img = browser.thumbnail {
                     Image(uiImage: img)
                         .resizable()
+                        .interpolation(.medium)
                         .scaledToFill()
                         .frame(width: Self.box.width, height: Self.box.height)
                         .clipped()
@@ -198,6 +207,9 @@ struct BrowserThumbView: View {
             .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .contentShape(shape)
+            // **固定几何、不跟着快照变**：`.animation(nil)` 关掉隐式动画，
+            // 免得 2 秒一张的新图走默认的 0.35s 交叉淡入（那就是「一闪一闪」）
+            .animation(nil, value: browser.thumbnail)
             .onTapGesture {
                 Haptics.tap()
                 if hidden {
@@ -232,12 +244,6 @@ struct BrowserThumbView: View {
         }
         .frame(width: container.width, height: container.height, alignment: .topLeading)
         .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
-        .task {
-            while !Task.isCancelled {
-                await NearBrowser.shared.takeThumbnail()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
     }
 
     private func dragGesture(container: CGSize) -> some Gesture {

@@ -20,7 +20,9 @@ const rules = {
   // CSStore 发现层接进来了（查「调用它」，不是查定义/注释）
   csStore: (s) => {
     const code = s.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
-    return /=\s*csStoreList\(\)/.test(code) && /NearContainerStore\.findStore/.test(code);
+    // 2026-12-18：findStore 换成 findStoreByGranting（逐容器 grantAccess 兜底）
+    return /=\s*csStoreList\(\)/.test(code) &&
+      (/NearContainerStore\.findStore/.test(code) || /findStoreByGranting/.test(code));
   },
   // 二进制读：readBytes 存在
   readBytes: (s) => /static func readBytes\(_ path: String/.test(s),
@@ -53,8 +55,8 @@ const cases = [
             musicNoAssetGate: true, musicLocal: true, thumbFixedBox: true, thumbRest: true,
             newWindow: true, failDetail: true } },
   { name: "② 容器发现回到 allowInode=false（MCM/LS 空时永远拿不到）",
-    wq: wq.replace("listContainersReport(allowInode: true, inodeFullReset: forceRefresh)",
-                   "listContainersReport(allowInode: false, inodeFullReset: forceRefresh)"),
+    wq: wq.replace("listContainersReport(allowInode: true,",
+                   "listContainersReport(allowInode: false,"),
     sb, store, music, thumb, browser, want: { inodeOn: false } },
   { name: "③ 去掉 CSStore 发现层",
     wq: wq.replace("let csStore = csStoreList()", "let csStore = (list: [Container](), note: \"\")"),
