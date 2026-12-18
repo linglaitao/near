@@ -15,7 +15,7 @@ const rules = {
   // **查代码行，不查注释** —— 上面注释里也写了 `allowInode: true`
   inodeOn: (s) => {
     const code = s.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
-    return /listContainersReport\(allowInode: true\)/.test(code);
+    return /listContainersReport\(allowInode: true/.test(code);
   },
   // CSStore 发现层接进来了（查「调用它」，不是查定义/注释）
   csStore: (s) => {
@@ -53,8 +53,8 @@ const cases = [
             musicNoAssetGate: true, musicLocal: true, thumbFixedBox: true, thumbRest: true,
             newWindow: true, failDetail: true } },
   { name: "② 容器发现回到 allowInode=false（MCM/LS 空时永远拿不到）",
-    wq: wq.replace("let report = listContainersReport(allowInode: true)",
-                   "let report = listContainersReport(allowInode: false)"),
+    wq: wq.replace("listContainersReport(allowInode: true, inodeFullReset: forceRefresh)",
+                   "listContainersReport(allowInode: false, inodeFullReset: forceRefresh)"),
     sb, store, music, thumb, browser, want: { inodeOn: false } },
   { name: "③ 去掉 CSStore 发现层",
     wq: wq.replace("let csStore = csStoreList()", "let csStore = (list: [Container](), note: \"\")"),

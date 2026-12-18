@@ -98,6 +98,10 @@ enum NearSandboxAbilities {
                         // 写全名没有歧义
                         "scanned_at": NearSandboxAbilities.stamp(snap.at),
                         "age_seconds": Int(max(0, Date().timeIntervalSince(snap.at))),
+                        // 这次扫描从哪扫到哪 / 有没有重置游标 / 断点接着扫
+                        "scan_note": NearWorseQuery.lastScanNote,
+                        "inode_pending": NearWorseQuery.inodePending,
+                        "inode_cursor": NearWorseQuery.inodeCursor,
                         "items": rows
                     ]
                     done(NearSupport.jsonText(payload), false)

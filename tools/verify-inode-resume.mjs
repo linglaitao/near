@@ -12,27 +12,24 @@ const wq = readFileSync("ios/Near/NearWorseQuery.swift", "utf8");
 const scan = readFileSync("ios/Near/NearSandboxScan.swift", "utf8");
 
 const rules = {
-  // 起点从记录里来，不是写死 1
-  resume: (s) => /let resumeFrom = inodeHighWater\(fsid: fsid\) \?\? 1/.test(s),
+  // 起点从记录里来，不是写死 1（2026-12-17：增量接着高水位，或全量从锚点起）
+  resume: (s) => /let resetByWater = highWater > maxInode/.test(s) &&
+                 /highWater - Self\.inodeOverlook/.test(s),
   // 真的用了这个起点
   usesResume: (s) => /let first = scanFrom \+ mine \* chunk/.test(s),
   // total 按剩下的那段算（进度条才对）。
-  // **要夹到至少 1**：上次扫到 maxInode 时 `maxInode - scanFrom + 1` 是 0，
+  // **要夹到至少 1**：上次扫到 scanTo 时 `scanTo - scanFrom + 1` 是 0，
   // 进度 `d / total` 就是除以 0 → NaN，界面上是个永远填不满的进度条
-  totalSpan: (s) => /let total = max\(1, maxInode - scanFrom \+ 1\)/.test(s),
+  totalSpan: (s) => /let total = max\(1, scanTo - scanFrom \+ 1\)/.test(s),
   // 真没得扫就早退（不然区间是反的，白跑一块）
-  earlyOut: (s) => /if scanFrom > maxInode \{/.test(s),
-  // 扫完写回上界
-  saves: (s) => /saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
+  earlyOut: (s) => /if scanFrom > scanTo \{/.test(s),
+  // 扫完写回上界（新代码：scanTo 或断点 resume）
+  saves: (s) => /saveInodeHighWater\(scanTo, fsid: fsid\)/.test(s),
   // **只有这趟真扫完（没被取消、也还是当前趟）才写上界。**
-  // 取消时 `break worker` 退出、concurrentPerform 正常返回，函数照走下来 ——
-  // 不挡住的话把 `maxInode` 写上去，下一趟从 maxInode 起扫，
-  // 没扫到的那段（30% 就停剩 70%）被永久跳过，秒回 0 个容器。
-  // 判据查「guard 直接包住写回」，不是查「那行字在不在」。
-  // **认趟号**（WorkBuddy 审查 ①）：全局 bool 会被下一趟清回 false，
-  // 老趟的 concurrentPerform 还在跑着就照样写上界了
+  // 2026-12-17：时间预算没扫完时写的是断点（resume）而不是 scanTo
   cancelGuard: (s) =>
-    /if Self\.scanLive\(scanGen\) \{[^}]*saveInodeHighWater\(maxInode, fsid: fsid\)/.test(s),
+    /if unfinished, Self\.scanLive\(scanGen\) \{[\s\S]{0,200}?saveInodeHighWater\(resume, fsid: fsid\)/.test(s) &&
+    /else if Self\.scanLive\(scanGen\) \{\s*\n\s*saveInodeHighWater\(scanTo, fsid: fsid\)/.test(s),
   // 换卷不复用旧下界
   fsidBound: (s) =>
     /inodeHighWaterFsidKey/.test(s) && /saved == fsidString\(fsid\)/.test(s),
@@ -60,7 +57,7 @@ const cases = [
   },
   {
     name: "② 退回每次从头扫（下界写死 1）",
-    wq: wq.replace("let resumeFrom = inodeHighWater(fsid: fsid) ?? 1", "let resumeFrom: Int64 = 1"),
+    wq: wq.replace("let resetByWater = highWater > maxInode", "let resetByWater = true"),
     scan,
     want: { resume: false },
   },
@@ -72,13 +69,13 @@ const cases = [
   },
   {
     name: "④ 进度按全量算（百分比永远跑不满）",
-    wq: wq.replace("let total = max(1, maxInode - scanFrom + 1)", "let total = maxInode"),
+    wq: wq.replace("let total = max(1, scanTo - scanFrom + 1)", "let total = maxInode"),
     scan,
     want: { totalSpan: false },
   },
   {
     name: "⑤ 扫完不写回上界（每次都全扫）",
-    wq: wq.replace("saveInodeHighWater(maxInode, fsid: fsid)", "// 不写"),
+    wq: wq.replace("saveInodeHighWater(scanTo, fsid: fsid)", "// 不写"),
     scan,
     want: { saves: false },
   },
@@ -118,8 +115,8 @@ const cases = [
   {
     name: "⑪ 取消后照写上界（没扫完的段被永久跳过）",
     wq: wq.replace(
-      /if Self\.scanLive\(scanGen\) \{\s*\n\s*saveInodeHighWater\(maxInode, fsid: fsid\)\s*\n\s*\}/,
-      "saveInodeHighWater(maxInode, fsid: fsid)"),
+      "if unfinished, Self.scanLive(scanGen) {",
+      "if unfinished, true {"),
     scan,
     want: { cancelGuard: false },
   },

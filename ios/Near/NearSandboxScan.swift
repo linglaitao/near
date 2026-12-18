@@ -80,6 +80,13 @@ final class NearSandboxScan: ObservableObject {
     private var runId = 0
 
     func start(allowInode: Bool = false) {
+        // **上次没扫完就续扫，否则重整份** —— 按「全盘扫」不该每次都从锚点重来
+        start(allowInode: allowInode, fullReset: allowInode && !NearWorseQuery.inodePending)
+    }
+
+    /// `fullReset` = 清掉 inode 高水位、从当前容器 inode 锚点重扫（「重建索引」入口）。
+    /// 默认跟 `allowInode` 一起走：按「全盘扫」就是要一份新索引
+    func start(allowInode: Bool, fullReset: Bool) {
         guard job == nil else { return }
         runId &+= 1
         let myRun = runId
@@ -90,6 +97,9 @@ final class NearSandboxScan: ObservableObject {
         NearWorseQuery.scanPartial = []
 
         // 进度搬运：主线程轮询。后台 worker 写带锁静态值，这里搬进 @Published
+        //
+        // **时间预算（25s）到点后 inodeList 会返回半截** —— 这是要的：
+        // 工具调用 / 界面不能干等 20 分钟。剩下的靠「再按一次」接着扫
         //
         // **别 250ms 一次。** `inodeProgress` 是 `@Published`，而 `SettingsView`
         // 和 `SandboxPage` 都是整个订阅这个对象的 —— 每次写都会让整页 body
@@ -132,8 +142,9 @@ final class NearSandboxScan: ObservableObject {
         job = Task { [weak self] in
             // **只传纯值进后台**：这里没有视图，也不该捕获视图
             let allow = allowInode
+            let reset = fullReset
             let result = await Task.detached(priority: .userInitiated) {
-                NearWorseQuery.listContainersReport(allowInode: allow)
+                NearWorseQuery.listContainersReport(allowInode: allow, inodeFullReset: reset)
             }.value
             guard let self else { return }
             // **这一趟过气了就别写。** 取消后 `concurrentPerform` 还在后台跑，
@@ -164,8 +175,17 @@ final class NearSandboxScan: ObservableObject {
                 } else {
                     self.containers = list
                 }
-                self.scanError = self.containers.isEmpty
-                    ? "系统没回任何容器。下面是每一路分别回了什么：" : nil
+                // **时间预算到点没扫完：界面上说清还差多少、游标在哪**
+                let pending = NearWorseQuery.inodePending
+                let cur = NearWorseQuery.inodeCursor
+                let note = NearWorseQuery.lastScanNote
+                if pending, cur > 0 {
+                    self.scanError = "这趟没扫完（到点收手）—— 已扫到 inode \(cur)，"
+                        + "再按一次「全盘扫」会从这儿接着扫。" + (note.isEmpty ? "" : "\n" + note)
+                } else {
+                    self.scanError = self.containers.isEmpty
+                        ? "系统没回任何容器。下面是每一路分别回了什么：" : nil
+                }
                 self.scannedAt = Date()
             case .no(let why):
                 // **失败也别把上一次的结果抹掉。**

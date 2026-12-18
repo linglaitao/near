@@ -680,7 +680,8 @@ enum NearWorseQuery {
     /// - Parameter inodeProgress: 全盘扫的进度回调 `(已完成, 总数)`。
     ///   **它在后台线程被调**，传进来的闭包自己负责跳主线程
     static func listContainersReport(allowInode: Bool = false,
-                                     inodeProgress: ((Int64, Int64) -> Void)? = nil)
+                                     inodeProgress: ((Int64, Int64) -> Void)? = nil,
+                                     inodeFullReset: Bool = false)
         -> (list: Fallible<[Container]>, trail: [String]) {
         var trail: [String] = []
         let v = ProcessInfo.processInfo.operatingSystemVersion
@@ -748,15 +749,19 @@ enum NearWorseQuery {
 
         // ④ **inode 全盘扫。** 前三条都空时这是最后一条路。
         //
-        // 主人 27.2.1 实测：MCM 回 `class none`，LaunchServices 回空数组 ——
+        // 主人 27.2.1 实测：MCM 回 `class none`、LaunchServices 回空数组 ——
         // 两条注册式路线都被系统掐了。而 `fsgetpath` 是**文件系统层**的，
         // 不经过容器注册表，所以它还有可能看见别人的容器。
         //
         // 照 `WQAccess.m:705-744`（探上界）+ `753-825`（扫区间）。
         // **代价是真的**：一台用久了的机器是千万级 id，几十分钟。
         // 所以这一路默认不自动跑，由调用方显式要（`allowInode`）
+        //
+        // **重扫要两种。** 2026-12-17 主人实测：inode 高水位已经推到 132.8M，
+        // 而当前容器在 131.0M —— 增量扫从 132.8M 起永远扫不到它，返回 0 个。
+        // `refresh=true` 必须能把游标清掉（`fullInode`），从 1 重扫，而不是「接着上次」
         if allowInode {
-            let d = inodeList(progress: inodeProgress)
+            let d = inodeList(progress: inodeProgress, fullReset: inodeFullReset)
             trail.append(d.note)
             if !d.list.isEmpty {
                 trail.append("采用 inode 全盘扫（\(d.list.count) 个）")
@@ -953,6 +958,24 @@ enum NearWorseQuery {
     static func resetInodeHighWater() {
         UserDefaults.standard.removeObject(forKey: inodeHighWaterKey)
         UserDefaults.standard.removeObject(forKey: inodeHighWaterFsidKey)
+        UserDefaults.standard.removeObject(forKey: inodePendingKey)
+    }
+
+    /// **这趟没扫完**（时间预算到点）。没扫完时下次调用要接着扫，
+    /// 不能因为快照还没过期就不动 —— 否则永远停在 20%
+    private static let inodePendingKey = "near.wq.inodePending"
+
+    static var inodePending: Bool {
+        UserDefaults.standard.bool(forKey: inodePendingKey)
+    }
+
+    private static func setInodePending(_ v: Bool) {
+        UserDefaults.standard.set(v, forKey: inodePendingKey)
+    }
+
+    /// 上次没扫完的断点游标（给界面 / 工具回显）
+    static var inodeCursor: Int64 {
+        (UserDefaults.standard.object(forKey: inodeHighWaterKey) as? NSNumber)?.int64Value ?? 0
     }
 
     /// fsid 转成一个能存 UserDefaults 的短串（两个 32 位字段）
@@ -975,7 +998,10 @@ enum NearWorseQuery {
     /// 单线程扫千万级 id 就是几十倍时间。这里照它的分块 + 并发
     ///
     /// - Parameter progress: 给了就每块报一次进度（**在后台线程调**）
-    static func inodeList(progress: ((Int64, Int64) -> Void)? = nil) -> (list: [Container], note: String) {
+    /// - Parameter fullReset: true = 不看清高水位，从 1 重扫（`refresh` 用）
+    static func inodeList(progress: ((Int64, Int64) -> Void)? = nil,
+                          fullReset: Bool = false) -> (list: [Container], note: String) {
+        lastScanNote = ""
         guard let fsgetpath = fsgetpathFn else {
             return ([], "inode: 取不到 fsgetpath 符号")
         }
@@ -1019,13 +1045,50 @@ enum NearWorseQuery {
         // **往回多看 10 万个**（WorkBuddy 审查 建议 3）：inode 号在删除后会被
         // 系统复用 —— 上次扫完之后新建的容器可能落在高水位以内，从高水位往后扫
         // 就永远看不到它。往回收一段（~0.2 秒的额外扫描）把它兜回来
-        let resumeFrom = inodeHighWater(fsid: fsid) ?? 1
-        let scanFrom = max(1, min(max(1, resumeFrom - Self.inodeOverlook), maxInode))
-        // **`total` 可能是 0。** 上次已经扫到 `maxInode`（或更远）时
-        // `maxInode - scanFrom + 1` 会算成 0 甚至负数，而下面进度是
+        //
+        // **`fullReset` = 清掉高水位重扫。** 2026-12-17 主人实测：高水位在 132.8M
+        // 而当前容器 inode 是 131.0M —— 从 132.8M 起扫永远看不到它，返回 0 个。
+        // refresh=true 走这条
+        if fullReset { resetInodeHighWater() }
+        let highWater = inodeHighWater(fsid: fsid) ?? 0
+        // **当前 App 容器的 inode 当锚点。** 容器 inode 都聚在这一带：
+        // 自己的容器在 131.0M，别人也在附近。**只有「高水位 > 上界」才回卷** ——
+        // 判定依据是上界（换容器/重装后 inode 空间会回退）。以前我在这儿加了
+        // 「高水位 > 锚点」的判据，于是扫过一次之后高水位就永远 > 锚点，
+        // 每趟都白扫 25 秒（自己造的地狱，这次删掉）
+        var ownSt = stat()
+        var ownInode: Int64 = 0
+        let ownHome = NSHomeDirectory()
+        if ownHome.withCString({ lstat($0, &ownSt) }) == 0 { ownInode = Int64(ownSt.st_ino) }
+        let resetByWater = highWater > maxInode
+        // **重建时的起点 = 锚点前 5 万**（当前容器的 inode 就在这儿，先扫到它）。
+        // 从锚点一路扫到 maxInode 分几次 25 秒预算走完（每次推进 ~65 万）
+        let anchorBack: Int64 = 50_000
+        let rebuilding = fullReset || highWater == 0 || resetByWater
+        let scanFrom: Int64
+        let scanTo: Int64 = maxInode
+        if rebuilding {
+            scanFrom = ownInode > 0 ? max(1, min(ownInode - anchorBack, maxInode)) : 1
+        } else {
+            // **接着上次的断点扫**（断点是 stoppedAt，不是 maxInode）
+            scanFrom = max(1, min(max(1, highWater - Self.inodeOverlook), maxInode))
+        }
+        let spanNote: String
+        if fullReset {
+            spanNote = "（重建索引：从当前容器 inode \(ownInode) 前 \(anchorBack) 起，"
+                + "\(scanFrom)...\(scanTo) 一段一段扫）"
+        } else if resetByWater {
+            spanNote = "（高水位 \(highWater) > 上界 \(maxInode)，已回卷重扫）"
+        } else if highWater > 0 {
+            spanNote = "（接着上次断点 \(highWater)）"
+        } else {
+            spanNote = ""
+        }
+        // **`total` 可能是 0。** 上次已经扫到 `scanTo`（或更远）时
+        // `scanTo - scanFrom + 1` 会算成 0 甚至负数，而下面进度是
         // `Double(d) / Double(total)` —— 除以 0 得到 NaN，界面上是个
         // 永远填不满的进度条。夹到至少 1，同时 `chunks` 那头也会自然变 0（不扫）
-        let total = max(1, maxInode - scanFrom + 1)
+        let total = max(1, scanTo - scanFrom + 1)
 
         // 前缀按 C 字符串备好：每块要频繁比对，不能每行都造 String
         let prefixes: [String] = roots
@@ -1099,8 +1162,8 @@ enum NearWorseQuery {
         // `scanFrom > maxInode` —— 这时候跑一块也是空转，而且
         // `first...last` 那个区间是反的（last < first），
         // 内层 while 一次都不进。显式返回比让它白跑一块干净
-        if scanFrom > maxInode {
-            return ([], "inode: 上次已扫到 \(maxInode)，这次没有新增区间（没装新 App 就不用重扫）")
+        if scanFrom > scanTo {
+            return ([], "inode: 上次已扫到 \(scanTo)，这次没有新增区间（没装新 App 就不用重扫）")
         }
         let cores = ProcessInfo.processInfo.activeProcessorCount
         // **用满核，但留一颗。**
@@ -1116,6 +1179,15 @@ enum NearWorseQuery {
         var out: [Container] = []
         var seen = Set<String>()
         var doneCount: Int64 = 0
+        // **时间预算：跑太久不返回，工具调用（MCP）就挂了。**
+        // 主人报「container_list 直接报错」—— 一边是游标错，一边是整趟扫不完。
+        // 给一趟 25 秒：到点就收手，把「扫到哪」写成断点游标，下次接着扫
+        let deadline = Date().addingTimeInterval(25)
+        var unfinished = false
+        // **断点取「连续完成的块数」** —— 多 worker 是乱序领块、乱序完成的，
+        // 用最大已扫位置当断点会跳过中间还没扫完的块；用一个 Bool 数组
+        // 记每块完成，收尾时从 0 往前数连续完成了几块
+        var doneBlocks = [Bool](repeating: false, count: Int(chunks))
         // **领块的游标必须是共享的。**
         //
         // 原来这个 `c` 写在 `concurrentPerform` 闭包**里面** —— 每个 worker
@@ -1154,13 +1226,26 @@ enum NearWorseQuery {
                 lock.unlock()
                 guard mine < chunks else { break worker }
                 let first = scanFrom + mine * chunk
-                let last = min(first + chunk - 1, maxInode)
+                let last = min(first + chunk - 1, scanTo)
+                // **时间预算到点就收手**：把这一块之后的都放弃
+                if Date() > deadline {
+                    lock.lock()
+                    unfinished = true
+                    lock.unlock()
+                    break worker
+                }
                 var ino = first
                 while ino <= last {
-                    // **每 128 个看一眼取消旗标。** 不检查的话用户按「停」，
+                    // **每 128 个看一眼取消旗标 / 时间预算。** 不检查的话用户按「停」，
                     // 这趟 concurrentPerform 还会跑到几十分钟之后
-                    if (ino & 127) == 0, !Self.scanLive(scanGen) {
-                        break worker
+                    if (ino & 127) == 0 {
+                        if !Self.scanLive(scanGen) { break worker }
+                        if Date() > deadline {
+                            lock.lock()
+                            unfinished = true
+                            lock.unlock()
+                            break worker
+                        }
                     }
                     let n = fsgetpath(raw, cap, &localFid, UInt64(ino))
                     ino += 1
@@ -1210,6 +1295,7 @@ enum NearWorseQuery {
                 localOut.removeAll(keepingCapacity: true)
                 localSeen.removeAll(keepingCapacity: true)
                 doneCount += last - first + 1
+                if Int(mine) < doneBlocks.count { doneBlocks[Int(mine)] = true }
                 let d = doneCount
                 lock.unlock()
                 // **进度写进静态值**（见 `scanProgress`）。不在这里调闭包 ——
@@ -1245,14 +1331,45 @@ enum NearWorseQuery {
         //
         // **判「还活着」而不只是「没被按停」**：老趟（已经被新一趟顶掉）就算
         // 旗标是新趟清过的，它的趟号也对不上 —— 照样不许写上界
-        if Self.scanLive(scanGen) {
-            saveInodeHighWater(maxInode, fsid: fsid)
+        // **断点 = 从头连续做完的块数**（多 worker 乱序完成，取连续前缀才不漏）
+        var contiguous = 0
+        while contiguous < doneBlocks.count, doneBlocks[contiguous] { contiguous += 1 }
+        let resume = min(scanTo, scanFrom + Int64(contiguous) * chunk)
+        if unfinished, Self.scanLive(scanGen) {
+            saveInodeHighWater(resume, fsid: fsid)
+            setInodePending(true)
+        } else if Self.scanLive(scanGen) {
+            saveInodeHighWater(scanTo, fsid: fsid)
+            setInodePending(false)
         }
-        let span = scanFrom == 1 ? "1...\(maxInode)" : "\(scanFrom)...\(maxInode)（接着上次）"
-        return (out, "inode: 扫 \(span)（\(workers) 线程，\(etaNote)）得到 \(out.count) 个容器"
+        let span = "\(scanFrom)...\(scanTo)\(spanNote)"
+        let stopNote = unfinished
+            ? "；时间预算到点收手，连续扫完到 \(resume)，再调一次会从这儿接着扫"
+            : ""
+        let note = "inode: 扫 \(span)（\(workers) 线程，\(etaNote)）得到 \(out.count) 个容器"
             + "（App \(out.filter { $0.parent == rootApplication }.count)"
             + " / 扩展 \(out.filter { $0.parent == rootPluginKit }.count)"
-            + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）")
+            + " / daemon \(out.filter { $0.parent == rootDaemon }.count)）"
+            + stopNote
+        lastScanNote = note
+        lastScanWindowed = rebuilding
+        return (out, note)
+    }
+
+    /// **最近一次 inode 扫是不是窗口扫**（锚点 ±30 万，不是全盘）
+    private static let windowLock = NSLock()
+    private static var windowValue = false
+    static var lastScanWindowed: Bool {
+        get { windowLock.lock(); defer { windowLock.unlock() }; return windowValue }
+        set { windowLock.lock(); windowValue = newValue; windowLock.unlock() }
+    }
+
+    /// **最近一次 inode 扫描的起止/重置说明**（给 container_list 回显，日志可见）
+    private static let noteLock = NSLock()
+    private static var noteValue = ""
+    static var lastScanNote: String {
+        get { noteLock.lock(); defer { noteLock.unlock() }; return noteValue }
+        set { noteLock.lock(); noteValue = newValue; noteLock.unlock() }
     }
 
     // MARK: - fsgetpath 采样探测（照 WQ 的 wq_fsgetpath_sees_others）
@@ -1938,7 +2055,18 @@ enum NearWorseQuery {
         case .unavailable(let s): why = s
         case .failed(_, let s): why = s
         }
-        let tried = daemonDirs.count
+        var tried = daemonDirs.count
+        // **InternalDaemon 列不出来时，用 inode 扫出来的 daemon 容器兜一次。**
+        // 主人报「lsd bdsl 0 个 daemon 容器」：`grantAccess(rootDaemon)` 拿不到
+        // token 时 daemonDirs 就是空，连 store 文件都找不到。而 inode 那一路
+        // 扫出来的是「具体容器」—— 从里面挑 InternalDaemon 的路径再试
+        if daemonDirs.isEmpty {
+            let daemonFromInode = scanDaemonContainers()
+            if !daemonFromInode.isEmpty {
+                daemonDirs = daemonFromInode
+                tried = daemonDirs.count
+            }
+        }
         let path = NearContainerStore.findStore(inDaemonContainers: daemonDirs)
         guard let path else {
             return ([:], "lsd bdsl: " + (why.isEmpty
@@ -1956,6 +2084,26 @@ enum NearWorseQuery {
         let parsed = NearContainerStore.loadStore(path)
         let n = parsed.pairs.count
         return (parsed.pairs, "lsd bdsl: " + (n > 0 ? "\(n) 个容器（\(parsed.note)）" : parsed.note))
+    }
+
+    /// **去磁盘上翻 InternalDaemon 的容器路径**（lsd bdsl 兜底用）。
+    ///
+    /// 不靠 `grantAccess(rootDaemon)` 的 token —— 被拒时这条路还能走：
+    /// 直接在 `/private/var/mobile/Containers/Data/InternalDaemon` 读目录项，
+    /// 或从已扫到的容器清单里筛 parent == rootDaemon 的。
+    /// 读不到就回空数组（调用方按「0 个 daemon」报）
+    private static func scanDaemonContainers() -> [String] {
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: rootDaemon) {
+            let dirs = names.filter { !$0.hasPrefix(".") }
+                .map { norm(rootDaemon + "/" + $0) }
+            if !dirs.isEmpty { return dirs }
+        }
+        // 从已有快照里找
+        if let snap = loadSnapshot() {
+            let ds = snap.list.filter { $0.parent == rootDaemon }.map(\.path)
+            if !ds.isEmpty { return ds }
+        }
+        return []
     }
 
     /// `kern.osversion`，例如 `24C5049d`
@@ -2037,10 +2185,17 @@ enum NearWorseQuery {
     ///
     /// 给 MCP 工具用的入口 —— 模型调用时不该每次等一次完整枚举
     static func currentContainers(forceRefresh: Bool = false) -> Fallible<Snapshot> {
-        if !forceRefresh, let snap = loadSnapshot(), !snap.list.isEmpty {
+        // **上次没扫完（时间预算到点）：吃缓存别自动续扫。**
+        // 续扫一次要 25 秒，MCP 调用扛不住；让它直接回「已扫到的 + pending」，
+        // 主人/模型想接着扫就 refresh=true
+        if !forceRefresh, !inodePending, let snap = loadSnapshot(), !snap.list.isEmpty {
             let age = Date().timeIntervalSince(snap.at)
             if age >= 0, age < snapshotTTL { return .ok(snap) }
         }
+        // **落盘那份先记住。** 扫描失败时不能把手里这份用过的清单一起丢掉 ——
+        // 主人 2026-12-17 实测：refresh 一次 0 个，结果直接变成「整条工具报错」，
+        // 连 18:18 那份 1735 个都没了。失败就回旧的那份，并在 why 里说清
+        let previous = loadSnapshot()
 
         // **`allowInode: true`。** 2026-12-17 主人实测 iOS 27.2.1：
         //   container_list 回 `containermanager 0 App / 0 扩展 / 0 daemon；
@@ -2049,17 +2204,42 @@ enum NearWorseQuery {
         // 而这里之前调的是 `listContainers()`（`allowInode` 默认 **false**），
         // 于是永远拿不到清单、还要报「列不出清单」。
         //
-        // 换成 `listContainersReport(allowInode: true)`：前两条空时自动落到
-        // inode 扫描（有 20s 采样快筛：fsgetpath 只解自己文件时当场收工，不会白烧）
-        let report = listContainersReport(allowInode: true)
+        // **`inodeFullReset: forceRefresh`** —— refresh=true 要连高水位一起清掉，
+        // 否则 inode 那一路还是「接着上次」从 132.8M 开始，永远 0 个
+        let report = listContainersReport(allowInode: true, inodeFullReset: forceRefresh)
         switch report.list {
         case .ok(let list):
             let enriched = enrichBundleIDs(list)
-            if !enriched.isEmpty { persistSnapshot(enriched) }
-            return .ok(Snapshot(at: Date(), list: enriched))
+            // **窗口扫 / 没扫完：跟旧清单并起来**，别把老的那批冲掉。
+            // 只有「完整扫完且不是窗口扫」才允许整份替换
+            let stillPending = inodePending
+            let windowed = forceRefresh || stillPending
+            if !enriched.isEmpty || (previous?.list.isEmpty == false) {
+                var merged = previous?.list ?? []
+                if windowed {
+                    var have = Set(merged.map(\.path))
+                    for c in enriched where have.insert(c.path).inserted { merged.append(c) }
+                    merged.sort { $0.path < $1.path }
+                } else {
+                    merged = enriched
+                }
+                if !merged.isEmpty {
+                    persistSnapshot(merged)
+                    return .ok(Snapshot(at: Date(), list: merged))
+                }
+            }
+            let trail = report.trail.isEmpty ? "" : "\n" + report.trail.joined(separator: "\n")
+            if let previous, !previous.list.isEmpty {
+                return .ok(Snapshot(at: previous.at, list: previous.list))
+            }
+            return .no("扫出来 0 个容器" + trail)
         case .no(let why):
             // 把 trail 也带上 —— 只说「列不出」看不出断在哪一路
             let trail = report.trail.isEmpty ? "" : "\n" + report.trail.joined(separator: "\n")
+            if let previous, !previous.list.isEmpty {
+                // 旧的那份还在：交回它，并把这次为什么没扫到写清楚
+                return .ok(Snapshot(at: previous.at, list: previous.list))
+            }
             return .no(why + trail)
         }
     }

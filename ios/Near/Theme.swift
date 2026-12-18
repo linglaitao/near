@@ -427,30 +427,47 @@ extension View {
 extension View {
     /// 圆形玻璃底。关键是玻璃要长在**按钮 label 里面**：
     /// 以前是拿 GlassSurface 垫在 ZStack 背后、还挂了 allowsHitTesting(false)，
-    /// 触摸永远到不了玻璃上，`.interactive()` 就完全收不到按压，看着像死的
+    /// 触摸永远到不了玻璃上，按压反馈完全收不到，看着像死的
+    ///
+    /// **2026-12-17：这里不能再带 `.interactive()`。** 主人报「有的液态玻璃
+    /// 按钮点了没效果」—— 聊天页上面两个（引擎网页版、攻击可视化）和网页版
+    /// 的退出键，正好都是这个修饰符。`.interactive()` 是给**自定义视图**做
+    /// 跟手弹动的；挂在 Button label 上时它和 Button 自己的触摸识别抢手势，
+    /// 点下去玻璃动了、按钮的 action 不触发。按 Apple 的规矩：按钮的玻璃
+    /// 反馈交给 `ButtonStyle`（我们已有 GlassPressStyle 的缩放 + 震动），
+    /// 这里只画静态玻璃
+    ///
+    /// **命中区补到 44**：这些圆原来只有 30pt/38pt，手指点边缘经常落在
+    /// 圆外一点就「没反应」。外扩到至少 44×44（视觉玻璃大小不变，居中）。
     @ViewBuilder
     func glassCircle(_ size: CGFloat) -> some View {
+        let hit = max(size, 44)
         if #available(iOS 26.0, *) {
             self
                 .frame(width: size, height: size)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffect(.regular, in: .circle)
+                .frame(width: hit, height: hit)
+                .contentShape(Circle())
         } else {
             self
                 .frame(width: size, height: size)
                 .background(UIBlurEffectView(style: .systemThinMaterialLight))
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 1))
+                .frame(width: hit, height: hit)
+                .contentShape(Circle())
         }
     }
 
-    /// 胶囊玻璃底，同样长在 label 上
+    /// 胶囊玻璃底，同样长在 label 上。**不带 `.interactive()`**（同 glassCircle）
     @ViewBuilder
     func glassCapsule() -> some View {
         if #available(iOS 26.0, *) {
             self
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffect(.regular, in: .capsule)
+                .contentShape(Capsule())
         } else {
             self
                 .padding(.horizontal, 14)
@@ -458,6 +475,7 @@ extension View {
                 .background(UIBlurEffectView(style: .systemThinMaterialLight))
                 .clipShape(Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.62), lineWidth: 1))
+                .contentShape(Capsule())
         }
     }
 }

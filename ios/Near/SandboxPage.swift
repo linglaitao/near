@@ -383,17 +383,15 @@ struct SandboxPage: View {
             .buttonStyle(RowPressStyle())
             .disabled(scanning)
 
-            // **第三条路：全盘扫。** 前两条注册式路线都空时才值得按。
+            // **第三条路：重建索引（全盘扫）。** 前两条注册式路线都空时才值得按。
             //
-            // 主人 27.2.1 实测：MCM 回 `class none`，LaunchServices 回空数组 ——
-            // 两条「问系统要清单」的路都被系统掐了。而 inode 扫是反着来的：
-            // 给 inode 号问路径，走文件系统层，不经过容器注册表。
-            //
-            // **代价写在按钮上，不藏起来**：千万级 id，几十分钟，手机会热
+            // 2026-12-17：主人报「refresh 不重置游标、游标卡在 132.8M 扫 0 个」。
+            // 这个按钮现在就是「重建索引」：清掉 inode 高水位、从当前容器 inode 锚点
+            // 重扫（不再从旧游标往后）
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             Button {
                 Haptics.select()
-                scanState.start(allowInode: true)
+                scanState.start(allowInode: true, fullReset: true)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 10) {
@@ -401,8 +399,8 @@ struct SandboxPage: View {
                             .font(.system(.footnote, weight: .semibold))
                             .foregroundStyle(Palette.inkSoft)
                         Text(scanning && inodeProgress != nil
-                             ? "全盘扫：\(Int(((inodeProgress ?? 0) * 100).rounded()))%"
-                             : "全盘扫一遍（两条注册路线都空时才用）")
+                             ? "重建索引：\(Int(((inodeProgress ?? 0) * 100).rounded()))%"
+                             : "重建索引（清掉旧游标，从当前容器附近重扫）")
                             .font(.system(.callout))
                             .foregroundStyle(Palette.inkSoft)
                         Spacer()

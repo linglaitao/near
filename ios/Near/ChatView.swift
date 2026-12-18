@@ -2548,6 +2548,7 @@ struct ChatView: View {
                             .glassCircle(30)
                     }
                     .buttonStyle(GlassPressStyle())
+                    .contentShape(Circle())
                     .offset(y: 3)
                     .accessibilityLabel("打开引擎界面")
                 }
@@ -2562,6 +2563,7 @@ struct ChatView: View {
                         .glassCircle(30)
                 }
                 .buttonStyle(GlassPressStyle())
+                .contentShape(Circle())
                 .offset(y: 3)
                 // **地图那个按钮以前没有 label。** VoiceOver 会把
                 // `globe.asia.australia.fill` 念成一串英文词

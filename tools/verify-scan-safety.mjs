@@ -15,12 +15,14 @@ const rules = {
   sample: (w) => /private static func sampleFsgetpath/.test(w) &&
     /sample\.seesOthers/.test(w) && /没有一条解到自己容器外面/.test(w),
   // 趟号：每趟 +1 且清旗标；worker 认自己那个号
+  // 2026-12-17：取消检查挪进 `if (ino & 127) == 0 {` 块里（顺带查时间预算）
   genFlag: (w) => /static func beginScan\(\) -> Int64/.test(w) &&
     /genValue &\+= 1/.test(w) &&
     /let scanGen = beginScan\(\)/.test(w) &&
-    /if \(ino & 127\) == 0, !Self\.scanLive\(scanGen\)/.test(w),
+    /if !Self\.scanLive\(scanGen\) \{ break worker \}/.test(w),
   // 收尾也认趟号（不只是「旗标没被置」）
-  genGuard: (w) => /if Self\.scanLive\(scanGen\) \{\s*\n\s*saveInodeHighWater\(maxInode, fsid: fsid\)/.test(w),
+  genGuard: (w) => /if unfinished, Self\.scanLive\(scanGen\) \{[\s\S]{0,200}?saveInodeHighWater\(resume, fsid: fsid\)/.test(w) &&
+    /else if Self\.scanLive\(scanGen\) \{\s*\n\s*saveInodeHighWater\(scanTo, fsid: fsid\)/.test(w),
   // 进度写入也认趟号
   genProgress: (w) => /if pct != lastPct, Self\.scanLive\(scanGen\)/.test(w),
   // 不再有会被新一趟清回 false 的全局 bool 读写
@@ -49,7 +51,7 @@ const cases = [
   },
   {
     name: "③ 去掉取消检查（按了停还跑几十分钟）",
-    wq: wq.replace("if (ino & 127) == 0, !Self.scanLive(scanGen) {", "if false {"),
+    wq: wq.replace("if !Self.scanLive(scanGen) { break worker }", "if false { break worker }"),
     scan,
     want: { genFlag: false },
   },
@@ -72,10 +74,7 @@ const cases = [
   },
   {
     name: "⑦ 收尾改回「只看旗标」（老趟被新趟清了旗标就写上界 → 永久漏扫）",
-    wq: wq.replace(
-      /if Self\.scanLive\(scanGen\) \{\s*\n(\s*)saveInodeHighWater\(maxInode, fsid: fsid\)\s*\n\s*\}/,
-      "if true {\n$1saveInodeHighWater(maxInode, fsid: fsid)\n        }"
-    ),
+    wq: wq.replace("else if Self.scanLive(scanGen) {", "else if true {"),
     scan,
     want: { genGuard: false },
   },
