@@ -92,6 +92,10 @@ enum NearSandboxAbilities {
                         var r: [String: Any] = ["path": c.path, "class": c.cls]
                         if !c.bundleID.isEmpty { r["bundle_id"] = c.bundleID }
                         if !c.appName.isEmpty { r["app_name"] = c.appName }
+                        // **当前这个 App 自己的容器标出来**（排在第一条）——
+                        // 重装过的机器上会有几十个 com.near.app 旧容器，
+                        // AI 取第一条时得认得出哪个是现在活的
+                        if NearWorseQuery.isCurrentContainer(c.path) { r["current"] = true }
                         return r
                     }
                     let next = start + rows.count

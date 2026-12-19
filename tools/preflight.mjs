@@ -67,7 +67,9 @@ const CHECKS = [
   ['反向验证 · 相邻构造器之间不缺逗号', 'tools/verify-missing-comma.mjs', null],
   ['反向验证 · 字符串不拼结构体', 'tools/verify-string-plus-struct.mjs', null],
   ['反向验证 · UI 不冻', 'tools/verify-ui-freeze.mjs', null],
-  ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null]
+  ['反向验证 · 不存在的属性赋值', 'tools/verify-undefined-assign.mjs', null],
+  ['反向验证 · 路线图前三段（压缩/后台任务/定时任务/一键到底/日志/切后台/视口/当前容器）',
+   'tools/verify-roadmap-123.mjs', null]
 ];
 
 let bad = 0;

@@ -407,13 +407,16 @@ final class NearBrowser: NSObject, ObservableObject {
         cfg.userContentController.addUserScript(
             WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
-        let w = WKWebView(frame: .zero, configuration: cfg)
-        w.navigationDelegate = self
-        // **桌面视口修正**（只在桌面 UA + 窄屏时生效，脚本自己判断）
+        // **桌面视口修正**（只在桌面 UA + 窄屏时生效，脚本自己判断）。
+        // 2026-12-19：这条原来写在 `WKWebView(...)` 之后 —— WKWebView 创建时
+        // 就把 configuration 抄了一份，之后再 addUserScript 不会生效。
+        // 必须挪到创建之前
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.desktopViewportScript, injectionTime: .atDocumentStart,
                          forMainFrameOnly: true)
         )
+        let w = WKWebView(frame: .zero, configuration: cfg)
+        w.navigationDelegate = self
         // **uiDelegate 也得挂上** —— `target=_blank` 的链接由它决定怎么办。
         // 不挂的话 WebKit 直接丢掉这次打开（返回 nil）→ 点了没反应、URL 不变
         // （主人 2026-12-17：点 DeepSeek 官网的「Harness」「API 文档」链接没反应）

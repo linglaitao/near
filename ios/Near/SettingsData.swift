@@ -101,6 +101,8 @@ enum SettingsData {
                 SettingRow(label: "联网搜索", kind: .sub(go: "search"), value: ""),
                 SettingRow(label: "系统权限", kind: .sub(go: "system"), value: ""),
                 SettingRow(label: "AI 能用什么", kind: .sub(go: "tools"), value: ""),
+                // **定时任务**（引擎 dsh-schedule）：列清单 / 新建 / 暂停 / 删
+                SettingRow(label: "定时任务", kind: .sub(go: "schedule"), value: ""),
                 // **沙盒读写：要单独一页，先把风险写清楚再让开**
                 SettingRow(label: "读写别的 App 容器", kind: .sub(go: "sandbox"), value: ""),
                 // **操控手机现在能用了**（配对页真的能换钥匙）——
@@ -725,6 +727,8 @@ enum SettingsData {
         // 但 pages 里必须有一条占位 —— 不然 `page("sandbox")` 退回首页，
         // 点进去什么都没发生（自检会报「悬空」）
         "sandbox": SettingPage(title: "读写别的 App 容器", groups: []),
+        // 定时任务页正文由 SchedulePage 自绘（清单 + 新建表单装不进静态行）
+        "schedule": SettingPage(title: "定时任务", groups: []),
         "character": characterPage,
         "tapAction": tapActionPage,
         "moodMap": moodMapPage,

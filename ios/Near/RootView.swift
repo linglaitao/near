@@ -41,11 +41,14 @@ struct RootView: View {
         // 前后台要记着：只有真在后台才发通知，人在看着屏幕就别吵
         .onChange(of: phase) { p in
             AppVisibility.isForeground = (p == .active)
+            NearLog.log("scene", "phase -> \(Self.phaseName(p)) wasBackground=\(wasBackground)")
             switch p {
             case .background:
                 wasBackground = true
                 // 争取几十秒把会话写完，别让写入卡在被挂起的半路
                 BackgroundKeeper.shared.enterBackground()
+                // 切后台那一刻记一笔链路状态：回来卡死时对照用
+                NearLog.log("scene", "background: ws=\(EngineChatService.shared.linkReport) engine=\(NearEngine.shared.phase.rawValue)")
             default:
                 BackgroundKeeper.shared.enterForeground()
                 // **只有「真从后台回来」才做那趟对齐。**
@@ -83,9 +86,14 @@ struct RootView: View {
                 foregroundTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 300_000_000)
                     guard !Task.isCancelled else { return }
+                    NearLog.log("scene", "foreground: connect (ws=\(EngineChatService.shared.linkReport))")
                     EngineChatService.shared.connect()
                     if !store.sessionId.isEmpty {
+                        NearLog.log("scene", "foreground: restoreRunningState begin")
                         await store.restoreRunningState(store.sessionId)
+                        NearLog.log("scene", "foreground: restoreRunningState done cancelled=\(Task.isCancelled)")
+                    } else {
+                        NearLog.log("scene", "foreground: no sessionId")
                     }
                 }
             }
@@ -104,6 +112,16 @@ struct RootView: View {
             drainBus()
         }
         // 这里不能再 ignoresSafeArea：要让 TabView 自己算安全区，底栏位置才对
+    }
+
+    /// 日志里用的 phase 名字（`ScenePhase` 不打印）
+    private static func phaseName(_ p: ScenePhase) -> String {
+        switch p {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown"
+        }
     }
 
     /// near://new              开新会话

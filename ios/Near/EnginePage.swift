@@ -212,6 +212,14 @@ struct EnginePage: View {
                 exportDiagnostics()
             }
             Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
+            // **落盘日志导出**（2026-12-19 补）。主人报「切后台再回来卡死」，
+            // 而 iOS 的系统日志这边拿不到 —— 所以 App 自己记一份可导出的
+            // 状态变化日志（前后台 / 连接 / HTTP / 引擎阶段，不记正文和 key）。
+            // 点这一行 → 写一份带环境头的 txt → 系统分享面板
+            row("运行日志", cta: "导出", enabled: true) {
+                exportRunLog()
+            }
+            Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
             // 引擎一起来就有自己的界面了 —— 这个按钮是当下唯一能真的用上它的入口
             row("打开引擎界面", cta: "打开",
                 enabled: engine.phase == .running && engine.baseUrl != nil) {
@@ -319,6 +327,29 @@ struct EnginePage: View {
                 }
             }
         }
+    }
+
+    /// 导出落盘日志：环境头 + `NearLog` 最近 800 行。
+    ///
+    /// 环境头必须有 —— 主人报 bug 时先看构建 commit / iOS 版本 / 机型；
+    /// 日志本体只记状态和失败，没有聊天正文和密钥
+    private func exportRunLog() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let header = [
+            "Near 运行日志",
+            "构建 commit: " + ((info["NearBuildCommit"] as? String) ?? "?"),
+            "版本: " + ((info["CFBundleShortVersionString"] as? String) ?? "?")
+                + " (" + ((info["CFBundleVersion"] as? String) ?? "?") + ")",
+            "iOS: \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
+            "机型: " + Self.deviceModel(),
+            "导出时间: " + ISO8601DateFormatter().string(from: Date())
+        ].joined(separator: "\n")
+        guard let url = NearLog.exportSnapshot(header: header) else {
+            toast("写日志文件失败")
+            return
+        }
+        shareFile = ShareFile(url: url)
     }
 
     /// 诊断包里用的短时间（`06:44:12`）。

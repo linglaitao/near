@@ -158,7 +158,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private func setConnection(_ s: ConnectionState) {
         onMain { [weak self] in
             guard let self else { return }
-            if self.connection != s { self.connection = s }
+            if self.connection != s {
+                self.connection = s
+                NearLog.log("conn", "state -> \(s.label)")
+            }
         }
     }
 
@@ -644,6 +647,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private var eventsStreamId: String?
     /// `$events` 那一代的 clientId。回审批时引擎靠它认人
     private var eventsClientId: String?
+    /// **后台任务名单流**（`job/list`，2026-12-19 补）。整份替换的 `rows` 帧。
+    /// 跟 `observeStreamId` 一样挂在 socket 上，随 socket 死、随会话换
+    private var jobsStreamId: String?
+    private var jobsStreamGen = -1
     private var approvalTimer: Task<Void, Never>?
     /// 断线重连出来的那条读循环（空闲期只吃 `$events` 帧）
     private var idlePump: Task<Void, Never>?
@@ -821,10 +828,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //   · `session/prompt` 带同一个 `rpcId`，引擎按它认同一次请求
         let (data, resp) = try await postWithRetry(req, endpoint: endpoint)
         guard let http = resp as? HTTPURLResponse else { throw EngineChatError.badResponse }
-        if http.statusCode == 401 { throw EngineChatError.unauthorized }
-        if http.statusCode == 403 { throw EngineChatError.forbidden }
+        if http.statusCode == 401 {
+            NearLog.log("http", "\(endpoint) -> 401")
+            throw EngineChatError.unauthorized
+        }
+        if http.statusCode == 403 { 
+            NearLog.log("http", "\(endpoint) -> 403")
+            throw EngineChatError.forbidden 
+        }
         if http.statusCode == 404 { throw EngineChatError.noEndpoint(endpoint) }
-        guard http.statusCode == 200 else { throw EngineChatError.http(http.statusCode) }
+        guard http.statusCode == 200 else {
+            NearLog.log("http", "\(endpoint) -> HTTP \(http.statusCode)")
+            throw EngineChatError.http(http.statusCode)
+        }
 
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             // 回包压根不是 JSON。把前面一段原样留下来 ——
@@ -1275,8 +1291,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         observeStreamId = nil
                         eventsStreamId = nil
                         eventsClientId = nil
+                        jobsStreamId = nil
                         try await observe(t, sessionId: sid)
                         observeGen = socketGen
+                    }
+                    // 后台任务名单也跟著 socket 走（socket 一换就得重开）
+                    if jobsStreamId == nil || jobsStreamGen != socketGen {
+                        jobsStreamId = nil
+                        do {
+                            try await openJobsStream(t, sessionId: sid)
+                        } catch {
+                            recordUnknown("job/list/open", raw: ["error": "\(error)"],
+                                          note: "后台任务名单流没开起来")
+                        }
                     }
                     // 审批走这条。它开不起来不该把整轮对话带走 ——
                     // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
@@ -1468,6 +1495,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             self.observeStreamId = nil
             self.eventsStreamId = nil
             self.eventsClientId = nil
+            self.jobsStreamId = nil
+            self.jobsStreamGen = -1
             self.authCookie = ""
             self.boundAuth = nil
             throw error
@@ -1484,6 +1513,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        jobsStreamId = nil
+        jobsStreamGen = -1
         observeGen = -1
         // **cookie 跟着 socket 一起作废。**
         // 引擎侧那个 peer 是绑在 socket 上的（`admitConnection` 的 release
@@ -1540,6 +1571,125 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         try await sendFrame(frame)
         eventsStreamId = streamId
         eventsClientId = nil
+    }
+
+    // MARK: - 后台任务名单（job/list）
+
+    /// 订阅某个会话能看见的后台任务名单。
+    ///
+    /// `job/list` 是条**流**：开一次，引擎在每次生命周期变化（注册 / 进度 /
+    /// 停止中 / 结算 / 移除）后推一帧 `{type:"rows", jobs:[…]}`，整份替换。
+    /// 跟 `$events` 一样挂在 `remote.mux` 上：socket 一断就得重开。
+    private func openJobsStream(_ t: (base: String, token: String), sessionId: String) async throws {
+        if let old = jobsStreamId {
+            jobsStreamId = nil
+            try? await sendFrame(["type": "cancel", "streamId": old])
+        }
+        let streamId = "jobs-\(UUID().uuidString.prefix(8))"
+        let frame: [String: Any] = [
+            "type": "open",
+            "streamId": streamId,
+            "endpoint": "job/list",
+            "payload": ["args": ["request": ["sessionId": sessionId]]]
+        ]
+        try await sendFrame(frame)
+        jobsStreamId = streamId
+        jobsStreamGen = socketGen
+    }
+
+    private func cancelJobsStream() {
+        guard let sid = jobsStreamId else { return }
+        jobsStreamId = nil
+        jobsStreamGen = -1
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.sendFrame(["type": "cancel", "streamId": sid])
+        }
+    }
+
+    /// 一条 `job/list` 的帧。`rows` 是整份替换；`end` 是流被服务端结束
+    private func handleJobsFrame(_ obj: [String: Any]) {
+        let kind = obj["type"] as? String ?? ""
+        if kind == "end" {
+            if let sid = obj["streamId"] as? String, sid == jobsStreamId { jobsStreamId = nil }
+            return
+        }
+        if kind == "error" {
+            jobsStreamId = nil
+            Task { @MainActor in NearJobs.shared.note("job/list 出错") }
+            return
+        }
+        guard kind == "item", let value = obj["value"] as? [String: Any] else { return }
+        guard (value["type"] as? String) == "rows",
+              let rows = value["jobs"] as? [[String: Any]] else { return }
+        Task { @MainActor in NearJobs.shared.apply(rows) }
+    }
+
+    // MARK: - 指令（commands/execute）
+    //
+    // 2026-12-19 · 路线图第②段「上下文压缩」那格：引擎自带 `/compact`
+    // （`dsh-command-compact`，dsh-base 里挂着）。这里只负责把 slash
+    // 指令原样送给引擎、把结果说人话 —— 不自己压、不自己数 token。
+    //
+    // 参数名字照 `dsh-commands` 的 typert 声明：`agent` 的 wire 名是 `agentId`，
+    // 另两个是 `line` / `submittedAttachments`（空数组 = 没附件）
+    func runCommand(_ line: String) async -> (ok: Bool, text: String) {
+        guard let t = target else { return (false, "引擎没起来") }
+        guard let sid = sessionId, !sid.isEmpty else { return (false, "还没有会话") }
+        do {
+            let value = try await rpc("commands/execute", args: [
+                "agentId": sid,
+                "line": line,
+                "submittedAttachments": [Any]()
+            ], base: t.base)
+            // undefined（不认识 / 语法不对）→ 网关回 null
+            guard let obj = value as? [String: Any] else {
+                return (false, "引擎不认这条指令：\(line)")
+            }
+            let result = obj["result"] as? [String: Any] ?? [:]
+            let kind = (result["kind"] as? String) ?? ""
+            let text = (result["text"] as? String) ?? ""
+            if kind == "success" {
+                return (true, text.isEmpty ? "好了" : text)
+            }
+            return (false, text.isEmpty ? "引擎没执行成功" : text)
+        } catch {
+            return (false, (error as? EngineChatError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// 让引擎停掉一条后台任务（「以人的名义」）。
+    /// 返回 nil = 引擎收下了（requested / already-finished）；字符串 = 为什么没送出去
+    func killJob(sessionId: String, jobId: String) async -> String? {
+        guard let t = target else { return "引擎没起来" }
+        guard !sessionId.isEmpty, !jobId.isEmpty else { return "缺 sessionId / jobId" }
+        do {
+            _ = try await rpc("job/kill", args: [
+                "request": ["sessionId": sessionId, "jobId": jobId]
+            ], base: t.base)
+            return nil
+        } catch {
+            return (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// 当前 `job/list` 流有没有开着（给 `syncObserveStream` 那类补订阅用）
+    private func syncJobsStream() {
+        guard socket != nil, socket?.state == .running else {
+            if jobsStreamId != nil { jobsStreamId = nil }
+            return
+        }
+        guard let t = target, let sid = sessionId, !sid.isEmpty else { return }
+        if let cur = jobsStreamId, jobsStreamGen == socketGen, cur.isEmpty == false { return }
+        jobsStreamId = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.openJobsStream(t, sessionId: sid)
+            } catch {
+                self.recordUnknown("job/list/open", raw: ["error": "\(error)"], note: "后台任务名单流没开起来")
+            }
+        }
     }
 
     /// 一条 `$events` 流上的帧。结构（Host 那侧 `parseRemoteEventFrame` 校验得很死）：
@@ -1701,6 +1851,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // `followTask` / `cursor` 都是实例属性，切会话就是换实例、顺手 cancel。
         if sessionId != engineSessionId {
             cancelObserveStream()
+            cancelJobsStream()
+            Task { @MainActor in NearJobs.shared.clear() }
             clearLiveAttempt()
             followCursor = -1
             // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
@@ -1774,6 +1926,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 同 `bindEngineSession`：换会话/新会话都要把订阅状态作废，
         // 而且要让服务端真停那条流（只丢本地 id 它还在跑）
         cancelObserveStream()
+        cancelJobsStream()
+        Task { @MainActor in NearJobs.shared.clear() }
         clearLiveAttempt()
         followCursor = -1
         // UserDefaults 里那条映射也得清 —— 只清内存的话 `ensureSession` 会捡回来，
@@ -2410,6 +2564,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 把两条订阅接上，不然界面就一直停在「闲着」
     func ensureFollowing() {
         syncObserveStream()
+        syncJobsStream()
         if eventsStreamId == nil {
             Task { [weak self] in
                 guard let self, self.socket != nil else { return }
@@ -2487,6 +2642,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             self?.approvalNotice = nil
             self?.userQuestion = nil
         }
+        Task { @MainActor in NearJobs.shared.clear() }
         setConnection(.offline)
         Task { await closeSocket() }
     }
@@ -2508,12 +2664,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 用完就置 `offline`，不再循环狂连 —— 狂连只会把日志刷满、把 CPU 烧掉
     private func scheduleReconnect() {
         guard reconnectTask == nil else { return }
+        NearLog.log("conn", "scheduleReconnect start")
         reconnectTask = Task { [weak self] in
             for attempt in 1...Self.reconnectLimit {
                 guard let self else { return }
                 if Task.isCancelled { return }
                 if attempt > 1 { self.setConnection(.reconnecting(attempt: attempt)) }
                 if await self.reconnectOnce() {
+                    NearLog.log("conn", "reconnect ok attempt=\(attempt)")
                     self.onMain { self.reconnectTask = nil }
                     self.startIdlePump()
                     return
@@ -2523,6 +2681,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: wait)
             }
             guard let self else { return }
+            NearLog.log("conn", "reconnect gave up after \(Self.reconnectLimit) attempts")
             self.setConnection(.offline)
             self.onMain { self.reconnectTask = nil }
         }
@@ -2563,6 +2722,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 } catch {
                     recordUnknown("observe/reopen", raw: ["error": "\(error)"],
                                   note: "重连时正文订阅没开起来")
+                }
+                // 后台任务名单也得补（socket 断了 Host 把它也停了）
+                do {
+                    try await openJobsStream(t, sessionId: sid)
+                    opened += 1
+                } catch {
+                    recordUnknown("job/list/reopen", raw: ["error": "\(error)"],
+                                  note: "重连时后台任务名单流没开起来")
                 }
             }
             if opened == 0 {
@@ -2608,6 +2775,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     if let sid, !sid.isEmpty, sid == self.eventsStreamId {
                         self.handleEventFrame(obj)
                     }
+                    // 后台任务名单帧（空闲期也要吃，不然任务跑完界面不知道）
+                    if let sid, !sid.isEmpty, sid == self.jobsStreamId {
+                        self.handleJobsFrame(obj)
+                    }
                 } catch {
                     if Task.isCancelled { return }
                     self.setConnection(.reconnecting(attempt: 1))
@@ -2637,6 +2808,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         observeStreamId = nil
         eventsStreamId = nil
         eventsClientId = nil
+        jobsStreamId = nil
+        jobsStreamGen = -1
         observeGen = -1
         // 同 `closeSocket`：peer 跟着 socket 走，cookie 一起作废
         authCookie = ""
@@ -3018,6 +3191,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 引擎就一直等一句永远送不回去的话，看着像死机
             if let streamId, !streamId.isEmpty, streamId == eventsStreamId {
                 handleEventFrame(obj)
+                continue
+            }
+            // 后台任务名单流：整份替换的 rows 帧。不拦走的话它会落进下面
+            // observe 的 default 分支，被记成 unknownTypes 噪声
+            if let streamId, !streamId.isEmpty, streamId == jobsStreamId {
+                handleJobsFrame(obj)
                 continue
             }
             if let streamId, !streamId.isEmpty, let mine = observeStreamId, streamId != mine {

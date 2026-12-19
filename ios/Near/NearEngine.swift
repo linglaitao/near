@@ -525,6 +525,7 @@ final class NearEngine: ObservableObject {
     private func setPhase(_ p: Phase) {
         onMain {
             self.phase = p
+            NearLog.log("engine", "phase -> \(p.rawValue) base=\(self.baseUrl ?? "-") err=\(self.lastError ?? "-")")
             self.onChange?()
         }
     }

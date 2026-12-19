@@ -257,6 +257,12 @@ struct SettingsView: View {
                     SandboxPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "schedule" {
+                // **定时任务。** 清单 / 新建 / 暂停 / 删都走引擎 dsh-schedule
+                ScrollView(.vertical, showsIndicators: false) {
+                    SchedulePage(store: store, toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     pageBody(SettingsData.page(current))
@@ -668,6 +674,12 @@ struct SettingsView: View {
             let b = NearBrowser.shared
             if b.url.isEmpty { return "还没打开" }
             return b.title.isEmpty ? b.url : b.title
+        // **定时任务那一行照实说有几个**（来自引擎 schedule/list，不是本地记的）
+        case "定时任务":
+            let s = NearSchedule.shared
+            if let e = s.lastError, !e.isEmpty { return "读不到" }
+            if s.tasks.isEmpty { return "没有" }
+            return "\(s.total) 个"
         // **用量那几行。** 全部来自 `EnginePermission.shared.usage`
         // （`session/projections` 一次回的三个投影），本地一个字都不算
         case "输入": return NearTokenUsage.num(EnginePermission.shared.usage.uncachedInputTokens)

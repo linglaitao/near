@@ -119,11 +119,19 @@ final class EngineState: ObservableObject {
         //
         // 现在改成**串行排队**：`await inflight` 之后**重新检查**，
         // 直到轮到自己时前面确实没人了才发。`while` 而不是 `if`，就是补那个缝
+        // **排队也要能被取消。** 2026-12-19 主人报「切后台再回来还是卡死」：
+        // 回前台会调 `restoreRunningState` → `refreshSessions(force: true)`，
+        // 而每次 scenePhase 抖动都会来一发 force。以前这里是无条件
+        // `await running.value` —— Task 被 cancel 了也照样排着，一次 15 秒超时
+        // 叠一次，排成一长串，界面就是「只有加载圈在转」。
+        // 现在每等一次都看 Task.isCancelled，取消的请求立刻走人。
         while let running = inflight {
-            guard force else { return }
+            guard force, !Task.isCancelled else { return }
             _ = await running.value
+            if Task.isCancelled { return }
             // 醒来后回到循环顶重新看 —— 别人可能又接了一次
         }
+        if Task.isCancelled { return }
 
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else {

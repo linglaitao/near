@@ -654,6 +654,21 @@ enum NearWorseQuery {
         var parent: String { (path as NSString).deletingLastPathComponent }
     }
 
+    /// 当前这个 App 自己的容器路径。重装 / 覆盖安装换容器 UUID 之后，
+    /// 旧清单里还躺着以前那一堆（主人 12-19 实测：搜 com.near.app 回 28 个）。
+    /// 标出来、排最前 —— 取第一条时就不会先拿到旧目录
+    static var currentContainerPath: String { norm(NSHomeDirectory()) }
+
+    /// 自己的 bundle id / 显示名：current 那个容器缺 app_name 时用它补上
+    /// （bdsl 只收录系统装的 App，自己这个经常查不到名字）
+    static var currentBundleID: String { Bundle.main.bundleIdentifier ?? "" }
+    static var currentAppName: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        if let n = info["CFBundleDisplayName"] as? String, !n.isEmpty { return n }
+        if let n = info["CFBundleName"] as? String, !n.isEmpty { return n }
+        return ""
+    }
+
     /// 路径归一。**必须跟 `roots` 用同一个函数**，否则两边写法一不一致就全军覆没。
     ///
     /// 等价 `wq_norm`（`WQAccess.m:321-326`）：`standardizingPath` + `/var` → `/private/var`。
@@ -2363,8 +2378,9 @@ enum NearWorseQuery {
                     merged = enriched
                 }
                 if !merged.isEmpty {
-                    persistSnapshot(merged)
-                    return .ok(Snapshot(at: Date(), list: merged))
+                    let ordered = preferCurrent(merged)
+                    persistSnapshot(ordered)
+                    return .ok(Snapshot(at: Date(), list: ordered))
                 }
             }
             let trail = report.trail.isEmpty ? "" : "\n" + report.trail.joined(separator: "\n")
@@ -2381,6 +2397,31 @@ enum NearWorseQuery {
             }
             return .no(why + trail)
         }
+    }
+
+    /// **自己那个容器排最前、名字补上。**（2026-12-19 主人反馈）
+    ///
+    /// 重装 / 覆盖安装换容器 UUID 之后，清单里会同时躺着一串旧的
+    /// `com.near.app` 容器（实测 28 个）—— AI 取第一条时可能拿到旧的。
+    /// 现在：当前容器（`NSHomeDirectory()`）排最前面，缺 `app_name` 的用
+    /// App 的 `CFBundleDisplayName` 补（bdsl 只收系统装的 App，自己查不到）。
+    private static func preferCurrent(_ list: [Container]) -> [Container] {
+        let cur = currentContainerPath
+        let bid = currentBundleID
+        let app = currentAppName
+        var out = list
+        if let i = out.firstIndex(where: { $0.path == cur }) {
+            if out[i].bundleID.isEmpty { out[i].bundleID = bid }
+            if out[i].appName.isEmpty { out[i].appName = app }
+            let c = out.remove(at: i)
+            out.insert(c, at: 0)
+        }
+        return out
+    }
+
+    /// 某个容器是不是「当前这个 App 自己的当前容器」（给工具输出标出来）
+    static func isCurrentContainer(_ path: String) -> Bool {
+        path == currentContainerPath
     }
 
     /// **后台全量续扫**：一路扫到 inodePending == false。

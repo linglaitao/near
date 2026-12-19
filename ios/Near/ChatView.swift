@@ -57,6 +57,8 @@ struct ChatView: View {
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
+    /// 后台任务名单（`job/list` 流推来的整份）。状态行那颗胶囊和任务页都读它
+    @ObservedObject private var jobs = NearJobs.shared
     /// 点小窗 → 展开内置浏览器那一页。
     ///
     /// **不再在这里观察 `NearBrowser`**：小窗每 2 秒拍一张页面快照、写一次
@@ -73,6 +75,8 @@ struct ChatView: View {
     @State private var showPlus = false
     /// 上下文用量明细那张 sheet（顶栏胶囊点开）
     @State private var showUsageSheet = false
+    /// 后台任务名单那一页（点状态行胶囊打开）
+    @State private var showJobsSheet = false
     @State private var showModePanel = false
     @State private var showWorkspacePicker = false
     /// 加号面板里「模型」「访问模式」就地展开，不跳设置页
@@ -109,6 +113,12 @@ struct ChatView: View {
         var followBottom = true
     }
     @State private var scrollYRef = ScrollYRef()
+    /// 「一键滑到最底部」那颗浮动按钮显不显示。
+    ///
+    /// 只在**翻过一段之后**才出现（`y < -160`），而且是「变了才写 @State」——
+    /// 每帧写一次就回到 ui-freeze 那条教训了。回到贴底自动收掉，
+    /// 点它 = 把 `followBottom` 放回 true 并滚到底
+    @State private var showJumpBottom = false
 
     @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
@@ -335,6 +345,13 @@ struct ChatView: View {
         .sheet(isPresented: $showUsageSheet) {
             usageSheet(store.usageDetail)
                 .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        // **后台任务名单**（状态行那颗「N 个后台任务运行中」点开）。
+        // 整份来自引擎 `job/list` 的 rows 帧 —— 状态只报引擎给的，不自己推
+        .sheet(isPresented: $showJobsSheet) {
+            jobsSheet
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .onChange(of: showModePanel) { _ in
@@ -903,6 +920,14 @@ struct ChatView: View {
         // 回到顶部附近（`y > -40`）重新算「在跟着」
         if y < -80 { scrollYRef.followBottom = false }
         else if y > -40 { scrollYRef.followBottom = true }
+        // 翻上去一段才给「一键到底」那颗浮动按钮；回到贴底自己收掉。
+        // **只在值真的变了才写 @State** —— 每帧写一次就等于每帧重排整页
+        let wantJump = y < -160
+        if wantJump != showJumpBottom {
+            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
+                showJumpBottom = wantJump
+            }
+        }
         guard !store.isEmptySession else { return }
         // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
         //
@@ -1175,6 +1200,7 @@ struct ChatView: View {
 
     private var messageLayer: some View {
         ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     GeometryReader { geo in
@@ -1311,6 +1337,32 @@ struct ChatView: View {
             .onTapGesture {
                 inputFocused = false
             }
+            // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // **一键滑到最底部。** 浮在消息区右下角，翻上去看历史才冒出来；
+            // 点它 = 恢复「跟着流式走」并滚到底
+            if showJumpBottom {
+                Button {
+                    Haptics.tap()
+                    scrollYRef.followBottom = true
+                    withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                } label: {
+                    Image(systemName: "arrow.down.to.line")
+                        .font(.system(.footnote, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .glassCircle(40)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GlassPressStyle())
+                .padding(.trailing, 16)
+                .padding(.bottom, 12)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                .accessibilityLabel("滑到最底部")
+            }
+            }   // ZStack
         }
         .frame(maxHeight: .infinity)
         .allowsHitTesting(!showPlus)
@@ -1602,6 +1654,106 @@ struct ChatView: View {
 
     // MARK: - 上下文用量明细（顶栏胶囊点开）
 
+    // MARK: - 后台任务名单（状态行胶囊点开）
+
+    /// **全部来自引擎 `job/list` 的 rows 帧。** 状态、进度、原因都是引擎给的；
+    /// 这里只摆出来，外加一个「停掉」（转手 `job/kill`）。没读到名单就照实说
+    private var jobsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if jobs.jobs.isEmpty {
+                        Text(jobs.streamNote.isEmpty
+                             ? "当前会话没有后台任务"
+                             : "后台任务名单还没读到：\(jobs.streamNote)")
+                            .font(.system(.footnote))
+                            .foregroundStyle(Palette.dimFaint)
+                            .padding(.top, 24)
+                    } else {
+                        ForEach(jobs.jobs) { j in
+                            jobRow(j)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(Palette.wash)
+            .navigationTitle("后台任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showJobsSheet = false }
+                }
+            }
+        }
+    }
+
+    private func jobRow(_ j: NearJob) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(j.isLive ? Palette.warn
+                          : (j.status == "failed" ? Palette.failDeep : Palette.dotGray))
+                    .frame(width: 7, height: 7)
+                Text(j.label)
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                if j.isLive {
+                    ProgressView().scaleEffect(0.5).frame(width: 14, height: 14)
+                } else {
+                    Text(j.statusLine)
+                        .font(.system(.caption2, weight: .medium))
+                        .foregroundStyle(j.status == "failed" ? Palette.failDeep : Palette.dim)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(j.kind.isEmpty ? "任务" : j.kind)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.dimFaint)
+                if !j.detail.isEmpty {
+                    Text("· " + EngineChatService.oneLine(j.detail, limit: 60))
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if j.isLive {
+                    Button {
+                        Haptics.warn()
+                        Task { @MainActor in
+                            if let why = await jobs.kill(j.id, sessionId: store.sessionId) {
+                                toastText = "没停掉：\(why)"
+                            } else {
+                                toastText = "已经让引擎停它了"
+                            }
+                        }
+                    } label: {
+                        Text("停掉")
+                            .font(.system(.caption, weight: .medium))
+                            .foregroundStyle(Palette.failDeep)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Palette.failWash))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停掉 \(j.label)")
+                }
+            }
+            if !j.progress.isEmpty {
+                Text(j.progress)
+                    .font(.system(.caption2))
+                    .foregroundStyle(Palette.dimSoft)
+                    .lineLimit(1)
+            }
+        }
+        .padding(14)
+        .contentCard(radius: 18)
+    }
+
     /// **明细页 —— 全部照引擎的 `tokenUsage` / `contextBreakdown` / `contextPressure`。**
     ///
     /// 规矩跟别处一样：**没读到写「—」，不写 0。** 引擎没给 `contextWindow`
@@ -1676,6 +1828,39 @@ struct ChatView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 4)
                     }
+
+                    // **手动压缩**（引擎自带的 `/compact`，走 commands/execute）。
+                    // 以前只有事件推过来才知道压了 —— 现在主人想压就能压
+                    Button {
+                        Haptics.select()
+                        showUsageSheet = false
+                        Task { @MainActor in
+                            let r = await EngineChatService.shared.runCommand("/compact")
+                            toastText = r.ok ? "压缩好了：\(r.text)" : "没压成：\(r.text)"
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(.caption2, weight: .semibold))
+                            Text("压缩一下上下文（/compact）")
+                                .font(.system(.footnote, weight: .medium))
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Capsule().fill(Palette.cardSoft))
+                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.busy)
+                    .opacity(store.busy ? 0.45 : 1)
+
+                    Text("压缩是引擎做的（它说这轮在跑、或者没有可压的历史时会回一句原因）。"
+                         + "压完会照引擎给的数字告诉你删了多少、哪一段")
+                        .font(.system(.caption2))
+                        .foregroundStyle(Palette.dimFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                 }
                 .padding(16)
             }
@@ -2632,7 +2817,10 @@ struct ChatView: View {
         // 底部这条现在只剩一件事：**等你回答**。正在跑、用时那些都搬到
         // 圆脸下面那行（`faceStatus`）了 —— 这儿再写一遍就是双份，还会每帧跳
         let line: String? = (store.busy && store.stateKey == "waiting") ? "等你回一句" : nil
-        let tasks = store.backgroundTasks
+        // 后台任务：真数来自引擎 `job/list` 那份名单（`NearJobs`）。
+        // 以前这里是 `store.backgroundTasks` —— 从没被赋过值，恒 0：
+        // 所以「N 个后台任务运行中」那枚胶囊一直没出现过
+        let tasks = max(store.backgroundTasks, jobs.runningCount)
 
         if line != nil || tasks > 0 || (retryNote != nil && store.busy) {
             HStack(spacing: 8) {
@@ -2665,19 +2853,31 @@ struct ChatView: View {
                 Spacer(minLength: 0)
 
                 if tasks > 0 {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(Palette.warn)
-                            .frame(width: 5, height: 5)
-                        Text("\(tasks) 个后台任务运行中")
-                            .font(.system(.caption2, weight: .medium))
-                            .foregroundStyle(Palette.dimSoft)
-                            .lineLimit(1)
+                    Button {
+                        Haptics.tap()
+                        showJobsSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Palette.warn)
+                                .frame(width: 5, height: 5)
+                            Text("\(tasks) 个后台任务运行中")
+                                .font(.system(.caption2, weight: .medium))
+                                .foregroundStyle(Palette.dimSoft)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(Palette.faint)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .frame(minHeight: 28)
+                        .background(Capsule().fill(Palette.cardSoft))
+                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                        .contentShape(Capsule())
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Palette.cardSoft))
-                    .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看 \(tasks) 个后台任务")
                 }
             }
             .padding(.horizontal, 21)

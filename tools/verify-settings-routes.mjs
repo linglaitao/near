@@ -40,7 +40,7 @@ function branchKeys(text) {
 
 /** 自绘页面文件（这几个不走静态行） */
 const SELF_DRAWN = new Set(["character", "engine", "model", "engineconfig", "system",
-                            "tools", "plugins", "phone", "browser", "voice", "sandbox"]);
+                            "tools", "plugins", "phone", "browser", "voice", "sandbox", "schedule"]);
 
 let bad = 0;
 

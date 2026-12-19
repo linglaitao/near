@@ -351,6 +351,9 @@ final class AppStore: ObservableObject {
         let state = EngineState.shared
         await state.refreshSessions(force: true)
         guard sessionId == engineSessionId else { return }   // 中途被切走了
+        // **被取消的（比如回前台那趟被下次抖动顶掉）就别往下走了** ——
+        // 取消后还去写 runState 等于把「回来对齐」这件事做了半截
+        if Task.isCancelled { return }
 
         // 3. **只走 `applyRunState` 这一个写入口。**
         //
@@ -2004,6 +2007,25 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - 斜杠指令
+
+    /// 输入以 `/` 开头就当引擎指令（`/compact` …）交给 `commands/execute`。
+    ///
+    /// 返回 true = 这条已经被当成指令吃掉了（输入框清空），false = 不是指令 / 不认识
+    /// —— 不认识的就让它当普通消息发出去，引擎真要拒也轮不到我们猜
+    private func runSlashCommand(_ text: String) -> Bool {
+        guard text.hasPrefix("/"), text.count > 1 else { return false }
+        self.input = ""
+        debugNotice = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let r = await EngineChatService.shared.runCommand(text)
+            // 走提示通道（`approvalNotice` 由 ChatView 的 onChange 接成 toast）
+            self.approvalNotice = r.ok ? "指令好了：\(r.text)" : "指令没成：\(r.text)"
+        }
+        return true
+    }
+
     // MARK: - 发送
 
     /// **插话：一轮正跑着的时候，把这句话塞进当前这一轮。**
@@ -2026,6 +2048,8 @@ final class AppStore: ObservableObject {
         // **调试指令不进插话。** 动作 / 表情 / 状态 / 情绪只喂给角色，
         // 一轮在跑的时候说「表情 happy」也不该塞给模型，让它回一句"好的我笑了"
         if handleDebugCommand(text) { return }
+        // 斜杠指令（`/compact` 等）不插话，走引擎指令通道
+        if runSlashCommand(text) { return }
 
         guard !text.isEmpty || !pendingImages.isEmpty else { return }
         input = ""
@@ -2097,6 +2121,8 @@ final class AppStore: ObservableObject {
         // 不进对话。以前它在 `busy` 分叉之后就晚了 —— 一轮在跑的时候说「表情 happy」
         // 会被当成插话发给模型，它还得回一句"好的我笑了"
         if handleDebugCommand(text) { return }
+        // **斜杠指令**（`/compact` 等）走引擎 commands/execute，不当成聊天发出去
+        if runSlashCommand(text) { return }
 
         // 只发图、没打字也要能发出去。
         //
