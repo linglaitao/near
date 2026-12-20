@@ -1,0 +1,26 @@
+import Foundation
+import ActivityKit
+
+/// 灵动岛 / 锁屏实时活动的数据契约 —— **App 和 Widget 扩展共用这一份**。
+///
+/// 放在 `ios/Shared/`，`project.yml` 里主 target 和 `NearWidget` 都挂了这份
+/// source —— 两边必须同一个类型名，不然 `ActivityConfiguration(for:)`
+/// 认不出 App 发的那条活动。
+///
+/// 部署目标是 16.0，而 ActivityKit 是 16.1 起才有 —— 整个类型挂 availability，
+/// 用到它的地方都先 `#available(iOS 16.2, *)`（`ActivityContent` 那套 API 是 16.2）
+@available(iOS 16.1, *)
+struct NearActivityAttributes: ActivityAttributes {
+    /// 这一条实时活动跟的是哪个会话（显示用，不参与逻辑）
+    var sessionId: String
+
+    /// 随时间变的那部分 —— `key` 跟 `AppStore.stateKey` 同一口径：
+    /// running / waiting / fail（idle 时活动会被收掉）
+    struct ContentState: Codable, Hashable {
+        var key: String
+        /// 状态短句：「引擎在跑…」「等你确认」
+        var text: String
+        /// 她现在在做哪一段（thinking / tool / writing）—— 引擎说是哪段就哪段
+        var phase: String
+    }
+}

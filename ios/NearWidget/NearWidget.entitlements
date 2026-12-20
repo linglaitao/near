@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 跟主 App 的 Near.entitlements 用同一个 App Group：
+	     小组件读的就是 App 写进这个 suite 的那三个 near.widget.* 键 -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.near.app.WQ</string>
+	</array>
+</dict>
+</plist>

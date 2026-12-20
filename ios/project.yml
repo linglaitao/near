@@ -21,6 +21,9 @@ targets:
     platform: iOS
     sources:
       - path: Near
+      # 灵动岛 / 小组件共用的数据契约（NearActivityAttributes）——
+      # 主 target 和 NearWidget 都编这一份，不然 ActivityKit 认不出同一条活动
+      - path: Shared
       - path: Resources/web
         type: folder
         buildPhase: resources
@@ -51,6 +54,8 @@ targets:
       - framework: Frameworks/DshRequireBuiltin.framework
         embed: true
         codeSign: false
+      # 桌面小组件 + 灵动岛/锁屏实时活动（WidgetKit 扩展）
+      - target: NearWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app
@@ -63,6 +68,25 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: NO
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
+  # 桌面小组件 + 灵动岛/锁屏实时活动（WidgetKit 扩展）
+  NearWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NearWidget
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.near.app.NearWidget
+        INFOPLIST_FILE: NearWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: NearWidget/NearWidget.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        # ActivityKit 那套（ActivityContent）16.2 起才有；主 App 仍是 16.0
+        IPHONEOS_DEPLOYMENT_TARGET: "16.2"
 
 schemes:
   Near:

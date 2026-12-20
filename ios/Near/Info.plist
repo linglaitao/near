@@ -83,6 +83,8 @@
 	<string>__DS_KEY__</string>
 	<key>NearBuildCommit</key>
 	<string>__BUILD_COMMIT__</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>DSBase</key>
 	<string>https://api.deepseek.com</string>
 	<key>DSModel</key>

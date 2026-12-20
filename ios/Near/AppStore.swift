@@ -97,6 +97,9 @@ final class AppStore: ObservableObject {
     /// 上一刻引擎是不是在跑。用来判「这一轮刚结束」——
     /// 收工才报「办好了」，冷启动不报
     private var wasRunning = false
+    /// 上次同步给灵动岛 / 桌面小组件的四元组（key|text|phase|session）——
+    /// 没变就不再起 `Task { @MainActor in … }`（见 applyRunState）
+    private var liveActivityLast = ""
     /// 这一轮她处在哪一段：想 → 跑工具 → 写回答。
     /// **由引擎事件推**，不是猜的：`assistant/attempt` 带 reasoning 就是"在想"，
     /// `tool/call` 就是"在跑命令"，只有正文 chunk 就是"在写"
@@ -1725,6 +1728,19 @@ final class AppStore: ObservableObject {
         let keyChanged = stateKey != key
         if keyChanged { stateKey = key }
         if stateText != text { stateText = text }
+
+        // **灵动岛 / 桌面小组件跟着这一套走。** key / text / phase 都是上面算好的，
+        // 那边只搬运不编状态（见 NearLiveActivity.swift）。
+        // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
+        // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
+        let liveActivityKey = key + "|" + text + "|" + characterPhase + "|" + sessionName
+        if liveActivityLast != liveActivityKey {
+            liveActivityLast = liveActivityKey
+            let ak = key, at = text, ap = characterPhase, asn = sessionName
+            Task { @MainActor in
+                NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, session: asn)
+            }
+        }
 
         // **用时一律照引擎给的时间来，不做本地秒表。**
         //
