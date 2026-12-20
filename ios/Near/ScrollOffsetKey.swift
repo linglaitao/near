@@ -25,8 +25,11 @@ struct MessageBottomYKey: PreferenceKey {
 //     都是系统真值（含 contentInsets），滚动时由系统驱动，不依赖视图探针
 //   · iOS 16/17 → 没有滚动几何 API，退回 `MessageBottomYKey` 那根探针
 // 两条路都把「离底还剩多少 pt」传进来（0 = 贴底）
+//
+// 第二个参数 `legacyFallback`：低版本没有「滚动阶段」API，没法问「这次距离变大
+// 是不是主人自己在拖」——只能沿用旧口径，把距离变大当作他翻上去了
 struct BottomDistanceObserver: ViewModifier {
-    let handle: (CGFloat) -> Void
+    let handle: (CGFloat, Bool) -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -35,12 +38,46 @@ struct BottomDistanceObserver: ViewModifier {
                 max(0, g.contentSize.height + g.contentInsets.bottom
                        - g.contentOffset.y - g.containerSize.height)
             } action: { _, distance in
-                handle(distance)
+                handle(distance, false)
             }
         } else {
             content.onPreferenceChange(MessageBottomYKey.self) { d in
-                if let d { handle(d) }
+                if let d { handle(d, true) }
             }
+        }
+    }
+}
+
+/// **这次滚动是不是主人的手在拖**（iOS 18 的 `ScrollPhase`；低版本没有这层，不挂）。
+///
+/// 为什么要它：离底距离变大有两种来路 ——
+///   ① 主人往上翻（该停掉自动跟随）
+///   ② 内容变长（流式涨字、代码块展开、图片加载）把底边推远（**不该**停）
+/// 只按距离阈值判就把 ② 也当成 ① 了（GPT 复审点出来的）。
+/// 这里把系统的滚动阶段翻成三个给 ChatView 用的档：
+///   · `.user`  — tracking / interacting / decelerating：手在拖或在滑
+///   · `.animating` — 程序 `scrollTo` 的动画（「一键到底」正在飞）
+///   · `.idle` — 停下来了
+enum ScrollDriverPhase {
+    case user, animating, idle, other
+}
+
+struct ScrollDriverWatcher: ViewModifier {
+    let onChange: (ScrollDriverPhase) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                switch phase {
+                case .tracking, .interacting, .decelerating: onChange(.user)
+                case .animating: onChange(.animating)
+                case .idle: onChange(.idle)
+                default: onChange(.other)
+                }
+            }
+        } else {
+            content
         }
     }
 }
@@ -50,4 +87,3 @@ struct BottomDistanceObserver: ViewModifier {
 // 现在的做法改成直接读 `keyboardWillChangeFrame` 的屏幕高 - 键盘顶
 // （见 `ChatView` 那条 onReceive），两者是同一件事的两条路，
 // 留着一个零引用的 PreferenceKey 只会让下一个人以为还有一条活的路径
-

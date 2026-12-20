@@ -124,7 +124,8 @@ struct NearBrowserWebView: UIViewRepresentable {
 /// 以前是 SwiftUI 的 `Image(uiImage:)` —— 每 2 秒换一张图，SwiftUI 走自己那套
 /// 图片重建流程，画面明明没变也跟着重画，观感就是小窗「闪」。
 /// 交给 UIKit 后换图只是改一个属性（外面再套 `performWithoutAnimation`），
-/// 同一张图同一个实例就不动；视图身份从头到尾是这一个，不会被拆了重建
+/// 同一张图同一个实例就不动。**小窗保持显示、视图身份不变期间会一直复用它**；
+/// 外层条件 `browser.hasPage && browser.previewShown` 变了它还是会被拆建
 private struct ThumbnailCanvas: UIViewRepresentable {
     let image: UIImage?
 

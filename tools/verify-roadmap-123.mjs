@@ -73,6 +73,15 @@ const rules = {
     && s.includes('if wantJump != showJumpBottom')
     && s.includes('struct BottomDistanceObserver')
     && s.includes('onScrollGeometryChange(for: CGFloat.self)')
+    && s.includes('g.contentInsets.bottom') && s.includes('g.contentOffset.y')
+    && s.includes('g.containerSize.height')
+    // 光定义不算：observer 必须真挂在 ScrollView 上、低版本探针必须还在
+    && s.includes('.modifier(BottomDistanceObserver')
+    && s.includes('handleBottomDistance(d, legacyFallback: legacy)')
+    && s.includes('key: MessageBottomYKey.self')
+    // 区分「手在拖」和「内容变长」的那层也得在
+    && s.includes('struct ScrollDriverWatcher')
+    && s.includes('scrollYRef.jumpingToBottom = true')
     && s.includes('struct MessageBottomYKey')
     && !s.includes('let wantJump = y < -160'),
 
@@ -211,6 +220,20 @@ const cases = [
   {
     name: '⑭ 退回「顶部偏移当离底距离」的旧公式（y < -160）',
     src: { chatService, appStore, chatView: chatView.replace('let wantJump = distance > 160', 'let wantJump = y < -160'),
+           nearJobs, nearSchedule, nearLog, rootView, engineState, settingsData, settingsView,
+           enginePage, nearBrowser, worse, sandboxAbility },
+    want: { jumpBottom: false },
+  },
+  {
+    name: '⑮ 删掉 ScrollView 上的 observer 挂载（定义还在，但根本没人听）',
+    src: { chatService, appStore, chatView: chatView.replace('.modifier(BottomDistanceObserver', '.modifier(EmptyWatcher'),
+           nearJobs, nearSchedule, nearLog, rootView, engineState, settingsData, settingsView,
+           enginePage, nearBrowser, worse, sandboxAbility },
+    want: { jumpBottom: false },
+  },
+  {
+    name: '⑯ 删掉低版本的底部探针（iOS 16/17 上永远测不到距离）',
+    src: { chatService, appStore, chatView: chatView.replace('key: MessageBottomYKey.self', 'key: ScrollOffsetKey.self'),
            nearJobs, nearSchedule, nearLog, rootView, engineState, settingsData, settingsView,
            enginePage, nearBrowser, worse, sandboxAbility },
     want: { jumpBottom: false },

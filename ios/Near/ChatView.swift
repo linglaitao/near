@@ -111,6 +111,10 @@ struct ChatView: View {
     private final class ScrollYRef {
         var value: CGFloat = 0
         var followBottom = true
+        /// 主人自己的手在拖滚动（iOS 18 的滚动阶段判出来的；低版本恒 false）
+        var userDriving = false
+        /// 点了「一键到底」、程序正在滚：中途那一串距离不许把 followBottom 反写掉
+        var jumpingToBottom = false
     }
     @State private var scrollYRef = ScrollYRef()
     /// 「一键滑到最底部」那颗浮动按钮显不显示。
@@ -939,11 +943,33 @@ struct ChatView: View {
     ///
     /// 传进来的是**内容底边到视口底边的距离**（0 = 贴底，越大说明翻得越上面）。
     /// 显隐 `showJumpBottom` 只在跨越阈值时才写 `@State`，滚动期间不惊动整页
-    private func handleBottomDistance(_ distance: CGFloat) {
-        // 流式跟不跟：翻上去超过 80pt 就别再抢位置，回到 40pt 以内恢复
-        if distance > 80 { scrollYRef.followBottom = false }
-        else if distance < 40 { scrollYRef.followBottom = true }
-        // 翻上去一段才给「一键到底」；回到贴底自己收掉
+    ///
+    /// `legacyFallback`：低版本没有滚动阶段 API，只能把「距离变大」当主人翻上去；
+    /// iOS 18+ 则由 `ScrollDriverWatcher` 判「是不是手在拖」（GPT 复审：内容变长
+    /// 把距离推大时不能把跟随关掉；首次布局也不能把自己关掉）
+    private func handleBottomDistance(_ distance: CGFloat, legacyFallback: Bool = false) {
+        // 点「一键到底」之后程序正在滚：中途距离还是很大，但那是动画在飞 ——
+        // 不许把刚设好的 followBottom 又反写回 false。真到底了才解除
+        if scrollYRef.jumpingToBottom {
+            if distance < 40 {
+                scrollYRef.jumpingToBottom = false
+                scrollYRef.followBottom = true
+            }
+            updateJumpButton(distance)
+            return
+        }
+        if distance < 40 {
+            scrollYRef.followBottom = true
+            scrollYRef.userDriving = false
+        } else if distance > 80, legacyFallback || scrollYRef.userDriving {
+            // 只有「手在拖」才算主人自己翻上去了
+            scrollYRef.followBottom = false
+        }
+        updateJumpButton(distance)
+    }
+
+    /// 浮动按钮显隐：翻上去超过 160pt 才给，回到贴底自己收掉
+    private func updateJumpButton(_ distance: CGFloat) {
         let wantJump = distance > 160 && !store.isEmptySession
         if wantJump != showJumpBottom {
             withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
@@ -1313,7 +1339,20 @@ struct ChatView: View {
                 handleScroll(y)
             }
             // 离底距离：iOS 18+ 走系统的滚动几何（准），低版本走上面那根探针
-            .modifier(BottomDistanceObserver { d in handleBottomDistance(d) })
+            .modifier(BottomDistanceObserver { d, legacy in
+                handleBottomDistance(d, legacyFallback: legacy)
+            })
+            // 滚动阶段（iOS 18+）：分清「主人的手在拖」和「程序在滚 / 内容变长」。
+            // 只有手在拖才算他要翻历史（见 handleBottomDistance 的注释）
+            .modifier(ScrollDriverWatcher { phase in
+                switch phase {
+                case .user: scrollYRef.userDriving = true
+                case .idle:
+                    scrollYRef.userDriving = false
+                    scrollYRef.jumpingToBottom = false
+                default: break
+                }
+            })
             // 这里原来挂了一条纵向 `LinearGradient` 遮罩，两头淡出。
             // 那是「消息呈现不全」的另一半原因：
             //   · 顶部 location 0 → 0.10 意味着最上面那一条**永远是半透明**的，
@@ -1376,6 +1415,7 @@ struct ChatView: View {
                     Button {
                         Haptics.tap()
                         scrollYRef.followBottom = true
+                        scrollYRef.jumpingToBottom = true
                         withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }

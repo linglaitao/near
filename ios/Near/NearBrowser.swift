@@ -215,6 +215,9 @@ final class NearBrowser: NSObject, ObservableObject {
         // **先保证在窗口里**：不在窗口的 WKWebView 拍出来是空图（见 attachIfDetached 注释）
         attachIfDetached()
         guard !shooting, let w = web, w.window != nil, w.url != nil else { return }
+        // 记下拍照时这一页的地址：回调回来要核对 —— 中间要是已经导航去别的页面，
+        // 这张旧页的快照就不能糊到新页的小窗上（同一个 web，任务本身没被取消）
+        let capturedURL = w.url
         shooting = true
         defer { shooting = false }
         let cfg = WKSnapshotConfiguration()
@@ -222,9 +225,9 @@ final class NearBrowser: NSObject, ObservableObject {
         let img: UIImage? = await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
             w.takeSnapshot(with: cfg) { image, _ in c.resume(returning: image) }
         }
-        // **任务被取消（小窗关了/切走）、预览关了、或拿到的图没尺寸** → 一律不写回。
+        // **任务被取消（小窗关了/切走）、预览关了、页面换了、或拿到的图没尺寸** → 一律不写回。
         // 之前取消了的任务回来还能把旧帧糊上去，就是「闪」的一条来路
-        guard !Task.isCancelled, previewShown, let img,
+        guard !Task.isCancelled, previewShown, web === w, w.url == capturedURL, let img,
               img.size.width > 0, img.size.height > 0 else { return }
         // **画面没变就不发。** 每 2 秒无条件给 `thumbnail` 赋一次值，SwiftUI 就跟着
         // 重画整块小窗 —— 静止网页上也像一闪一闪。用 32×32 灰度指纹比一下，
