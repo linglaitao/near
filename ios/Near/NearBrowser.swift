@@ -65,6 +65,12 @@ final class NearBrowser: NSObject, ObservableObject {
     private let lock = NSLock()
     /// 聊天页右下角那个小窗用的页面快照（照鱼袋 `BrowserThumbnail`）
     @Published private(set) var thumbnail: UIImage?
+    /// 上一张快照的灰度指纹 —— 画面没变就不赋值（详见 `takeThumbnail`）
+    private var lastThumbFingerprint: [UInt8]?
+    /// **小窗现在显不显示。** 存 UserDefaults，重启 App 也记得他关过；
+    /// `@Published` 是为了点 ✕ / 在浏览器页重新打开时，观察它的视图立刻跟着变
+    /// （以前是只读计算属性 —— 改 UserDefaults 不会发通知，界面得靠别的赋值顺带刷新）
+    @Published private(set) var previewShown: Bool = !UserDefaults.standard.bool(forKey: NearBrowser.previewOffKey)
     /// 正在拍快照（防连拍）
     private var shooting = false
     /// 小窗在看着 → 开快照循环；不看了 → 停（照鱼袋 watchThumbnail）
@@ -216,7 +222,35 @@ final class NearBrowser: NSObject, ObservableObject {
         let img: UIImage? = await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
             w.takeSnapshot(with: cfg) { image, _ in c.resume(returning: image) }
         }
-        if let img { thumbnail = img }
+        // **任务被取消（小窗关了/切走）、预览关了、或拿到的图没尺寸** → 一律不写回。
+        // 之前取消了的任务回来还能把旧帧糊上去，就是「闪」的一条来路
+        guard !Task.isCancelled, previewShown, let img,
+              img.size.width > 0, img.size.height > 0 else { return }
+        // **画面没变就不发。** 每 2 秒无条件给 `thumbnail` 赋一次值，SwiftUI 就跟着
+        // 重画整块小窗 —— 静止网页上也像一闪一闪。用 32×32 灰度指纹比一下，
+        // 一样就跳过（2 秒一次的小开销，换掉满帧重绘）
+        let fp = Self.thumbnailFingerprint(img)
+        if fp != nil, fp == lastThumbFingerprint { return }
+        lastThumbFingerprint = fp
+        thumbnail = img
+    }
+
+    /// 32×32 灰度指纹：只用来判「新快照跟上一张看着一样不一样」。
+    /// 拿不到 CGImage 就返回 nil（这时照旧赋值，不去猜）
+    private static func thumbnailFingerprint(_ img: UIImage) -> [UInt8]? {
+        guard let cg = img.cgImage else { return nil }
+        let side = 32
+        var buf = [UInt8](repeating: 0, count: side * side)
+        let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: side, height: side,
+                                      bitsPerComponent: 8, bytesPerRow: side,
+                                      space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return ok ? buf : nil
     }
 
     /// 有没有开着的页面（小窗据此决定显不显示）
@@ -253,19 +287,20 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 存 UserDefaults —— 重启 App 也记得他关过
     private static let previewOffKey = "near.browser.previewOff"
 
-    var previewShown: Bool {
-        !UserDefaults.standard.bool(forKey: Self.previewOffKey)
-    }
-
     /// 主人点了小窗的 ✕
     func dismissPreview() {
         UserDefaults.standard.set(true, forKey: Self.previewOffKey)
-        onMain { self.thumbnail = nil }
+        onMain {
+            self.previewShown = false
+            self.thumbnail = nil
+            self.lastThumbFingerprint = nil
+        }
     }
 
     /// 在浏览器页里重新打开小窗（主人又要看了）
     func showPreview() {
         UserDefaults.standard.removeObject(forKey: Self.previewOffKey)
+        onMain { self.previewShown = true }
     }
 
     /// 主线程就跳过去，否则 async 过去

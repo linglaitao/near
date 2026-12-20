@@ -119,6 +119,35 @@ struct NearBrowserWebView: UIViewRepresentable {
     }
 }
 
+/// **小窗的画面层：一个常驻的 `UIImageView`。**
+///
+/// 以前是 SwiftUI 的 `Image(uiImage:)` —— 每 2 秒换一张图，SwiftUI 走自己那套
+/// 图片重建流程，画面明明没变也跟着重画，观感就是小窗「闪」。
+/// 交给 UIKit 后换图只是改一个属性（外面再套 `performWithoutAnimation`），
+/// 同一张图同一个实例就不动；视图身份从头到尾是这一个，不会被拆了重建
+private struct ThumbnailCanvas: UIViewRepresentable {
+    let image: UIImage?
+
+    func makeUIView(context: Context) -> UIImageView {
+        let v = UIImageView()
+        v.contentMode = .scaleAspectFill
+        v.clipsToBounds = true
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        v.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        v.setContentHuggingPriority(.defaultLow, for: .vertical)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return v
+    }
+
+    func updateUIView(_ v: UIImageView, context: Context) {
+        if v.image !== image {
+            UIView.performWithoutAnimation { v.image = image }
+        }
+    }
+}
+
 // MARK: - 聊天页右下角的小窗
 //
 // 照鱼袋 `BrowserThumbnail`：112×140 的盒子、页面快照、点一下摊开浏览器页、
@@ -140,9 +169,6 @@ struct BrowserThumbView: View {
     @State private var drag: CGSize = .zero
     /// 滑到屏幕外、只露一点点
     @State private var hidden = false
-    /// **上一张快照**。新快照跟旧的长得一样就别重画 → 不闪。
-    /// 用 UIImage 的 data 比不了，用「拍这张时的页面 tick」当版本
-    @State private var shownTick: Int = -1
 
     /// **固定尺寸**（不再按快照图片比例算）。
     ///
@@ -188,15 +214,11 @@ struct BrowserThumbView: View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         ZStack(alignment: .topLeading) {
             ZStack {
-                if let img = browser.thumbnail {
-                    Image(uiImage: img)
-                        .resizable()
-                        .interpolation(.medium)
-                        .scaledToFill()
-                        .frame(width: Self.box.width, height: Self.box.height)
-                        .clipped()
-                } else {
-                    Palette.cardSoft
+                Palette.cardSoft
+                // 常驻 UIKit 画面层（见 ThumbnailCanvas）：同一身份、同一张图不重画
+                ThumbnailCanvas(image: browser.thumbnail)
+                    .frame(width: Self.box.width, height: Self.box.height)
+                if browser.thumbnail == nil {
                     Image(systemName: "globe")
                         .font(.system(.title3, weight: .light))
                         .foregroundStyle(Palette.dimFaint)

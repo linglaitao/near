@@ -28,6 +28,9 @@ const enginePage = readFileSync('ios/Near/EnginePage.swift', 'utf8');
 const nearBrowser = readFileSync('ios/Near/NearBrowser.swift', 'utf8');
 const worse = readFileSync('ios/Near/NearWorseQuery.swift', 'utf8');
 const sandboxAbility = readFileSync('ios/Near/NearSandboxAbility.swift', 'utf8');
+// 离底距离的两个小件（BottomDistanceObserver / MessageBottomYKey）住在这里 ——
+// 每条 case 都固定带上它（不受各 case 只替换某个文件的影响）
+const scrollOffsetKey = readFileSync('ios/Near/ScrollOffsetKey.swift', 'utf8');
 
 const rules = {
   // A. /compact
@@ -59,9 +62,19 @@ const rules = {
     && s.includes('SettingRow(label: "定时任务", kind: .sub(go: "schedule")'),
 
   // D. 一键滑到底
+  //   判据按「真·离底距离」写（GPT-6.3 审出的 bug）：旧判据 `y < -160` 是
+  //   **离顶**偏移，滚到最底下它最小 → 按钮永远挂着 / 反着判。现在必须：
+  //   距离由 BottomDistanceObserver 算（iOS18 滚动几何 + 低版本探针兜底），
+  //   阈值写 `distance > 160`，并且**不许再出现旧公式**
   jumpBottom: (s) => s.includes('private var showJumpBottom = false')
     && s.includes('if showJumpBottom {') && s.includes('proxy.scrollTo("bottom", anchor: .bottom)')
-    && s.includes('let wantJump = y < -160') && s.includes('if wantJump != showJumpBottom'),
+    && s.includes('private func handleBottomDistance(')
+    && s.includes('let wantJump = distance > 160')
+    && s.includes('if wantJump != showJumpBottom')
+    && s.includes('struct BottomDistanceObserver')
+    && s.includes('onScrollGeometryChange(for: CGFloat.self)')
+    && s.includes('struct MessageBottomYKey')
+    && !s.includes('let wantJump = y < -160'),
 
   // E. 日志
   nearLog: (s) => s.includes('enum NearLog') && s.includes('static func log(')
@@ -188,6 +201,20 @@ const cases = [
            nearLog, rootView, engineState, settingsData, settingsView, enginePage, nearBrowser, worse, sandboxAbility },
     want: { scheduleGuard: false },
   },
+  {
+    name: '⑬ 离底距离判反（distance < 160 → 贴底才冒出按钮）',
+    src: { chatService, appStore, chatView: chatView.replace('let wantJump = distance > 160', 'let wantJump = distance < 160'),
+           nearJobs, nearSchedule, nearLog, rootView, engineState, settingsData, settingsView,
+           enginePage, nearBrowser, worse, sandboxAbility },
+    want: { jumpBottom: false },
+  },
+  {
+    name: '⑭ 退回「顶部偏移当离底距离」的旧公式（y < -160）',
+    src: { chatService, appStore, chatView: chatView.replace('let wantJump = distance > 160', 'let wantJump = y < -160'),
+           nearJobs, nearSchedule, nearLog, rootView, engineState, settingsData, settingsView,
+           enginePage, nearBrowser, worse, sandboxAbility },
+    want: { jumpBottom: false },
+  },
 ];
 let bad = 0;
 for (const c of cases) {
@@ -195,7 +222,7 @@ for (const c of cases) {
   const hits = {};
   for (const [k, fn] of Object.entries(rules)) {
     // 一个规则只看它关心的那几个源文件：把全部拼起来查（key 名互不重复）
-    const all = Object.values(c.src).join('\n@@SPLIT@@\n');
+    const all = Object.values(c.src).join('\n@@SPLIT@@\n') + '\n@@SPLIT@@\n' + scrollOffsetKey;
     hits[k] = fn(all) || false;
   }
   for (const [k, want] of Object.entries(c.want)) {

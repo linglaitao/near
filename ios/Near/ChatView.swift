@@ -115,9 +115,9 @@ struct ChatView: View {
     @State private var scrollYRef = ScrollYRef()
     /// 「一键滑到最底部」那颗浮动按钮显不显示。
     ///
-    /// 只在**翻过一段之后**才出现（`y < -160`），而且是「变了才写 @State」——
-    /// 每帧写一次就回到 ui-freeze 那条教训了。回到贴底自动收掉，
-    /// 点它 = 把 `followBottom` 放回 true 并滚到底
+    /// 只在**翻上去一段之后**才出现（离底距离 `> 160`，见 `handleBottomDistance`），
+    /// 而且是「变了才写 @State」—— 每帧写一次就回到 ui-freeze 那条教训了。
+    /// 回到贴底自动收掉；点它 = 把 `followBottom` 放回 true 并滚到底
     @State private var showJumpBottom = false
 
     @State private var speaker = AVSpeechSynthesizer()
@@ -913,21 +913,11 @@ struct ChatView: View {
         // 原来这里每帧写一次 `lastScrollY`，整页跟着每帧重算
         let delta = y - scrollYRef.value
         scrollYRef.value = y
-        // **「还在不在底部」也在这儿更新**（同样是引用类型的字段，不惊动 SwiftUI）。
+        // 「还在不在底部」「一键到底显不显示」**不在这儿判**。
         //
-        // y 是滚动偏移：往上翻越远负得越多。`-80` 大约是翻过一屏的判据 ——
-        // 超过它就算主人主动在看历史，流式不再抢位置。
-        // 回到顶部附近（`y > -40`）重新算「在跟着」
-        if y < -80 { scrollYRef.followBottom = false }
-        else if y > -40 { scrollYRef.followBottom = true }
-        // 翻上去一段才给「一键到底」那颗浮动按钮；回到贴底自己收掉。
-        // **只在值真的变了才写 @State** —— 每帧写一次就等于每帧重排整页
-        let wantJump = y < -160
-        if wantJump != showJumpBottom {
-            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
-                showJumpBottom = wantJump
-            }
-        }
+        // 上面这个 y 是「离顶多远」：滚到最下面它最小，拿它当离底距离正好是反的
+        // （滚到底按钮一直挂着、短内容又永远够不着）。现在搬去
+        // `handleBottomDistance(_:)`（按真·离底距离判），这里只管增量与顶栏折叠
         guard !store.isEmptySession else { return }
         // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
         //
@@ -940,6 +930,24 @@ struct ChatView: View {
         } else if delta > 6, store.chromeHidden {
             withAnimation(Motion.spring(response: 0.45, dampingFraction: 0.72)) {
                 store.chromeHidden = false
+            }
+        }
+    }
+
+    /// **离底距离联动。** `BottomDistanceObserver` 在 iOS 18+ 走
+    /// `onScrollGeometryChange`，低版本走 `MessageBottomYKey` —— 两条路都进这里。
+    ///
+    /// 传进来的是**内容底边到视口底边的距离**（0 = 贴底，越大说明翻得越上面）。
+    /// 显隐 `showJumpBottom` 只在跨越阈值时才写 `@State`，滚动期间不惊动整页
+    private func handleBottomDistance(_ distance: CGFloat) {
+        // 流式跟不跟：翻上去超过 80pt 就别再抢位置，回到 40pt 以内恢复
+        if distance > 80 { scrollYRef.followBottom = false }
+        else if distance < 40 { scrollYRef.followBottom = true }
+        // 翻上去一段才给「一键到底」；回到贴底自己收掉
+        let wantJump = distance > 160 && !store.isEmptySession
+        if wantJump != showJumpBottom {
+            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
+                showJumpBottom = wantJump
             }
         }
     }
@@ -1200,6 +1208,8 @@ struct ChatView: View {
 
     private var messageLayer: some View {
         ScrollViewReader { proxy in
+            // 视口高度从这层拿 —— 算「离底还剩多少」要用（`viewport.size.height`）
+            GeometryReader { viewport in
             ZStack(alignment: .bottomTrailing) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
@@ -1283,12 +1293,27 @@ struct ChatView: View {
                     // 滚动区自动缩到它上面（键盘弹起时一并算）。这里再叠一层
                     // `composerGap` 就是双份留白 —— 滚到底会空出一大块
                     .padding(.bottom, 8)
+
+                    // **离底距离探针（低版本兜底）。**
+                    //
+                    // 挂在 LazyVStack **外面**：它不能是懒加载子项 —— 最后一行离屏时
+                    // `.id("bottom")` 那个可能没实例，恰好在最该显示按钮的时候测不到。
+                    // 这里量「整段内容的底边 - 视口高度」，0 = 贴底
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: MessageBottomYKey.self,
+                            value: max(0, geo.frame(in: .named("msgScroll")).maxY - viewport.size.height)
+                        )
+                    }
+                    .frame(height: 0)
                 }
             }
             .coordinateSpace(name: "msgScroll")
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
+            // 离底距离：iOS 18+ 走系统的滚动几何（准），低版本走上面那根探针
+            .modifier(BottomDistanceObserver { d in handleBottomDistance(d) })
             // 这里原来挂了一条纵向 `LinearGradient` 遮罩，两头淡出。
             // 那是「消息呈现不全」的另一半原因：
             //   · 顶部 location 0 → 0.10 意味着最上面那一条**永远是半透明**的，
@@ -1339,30 +1364,38 @@ struct ChatView: View {
             }
             // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // **一键滑到最底部。** 浮在消息区右下角，翻上去看历史才冒出来；
-            // 点它 = 恢复「跟着流式走」并滚到底
+            // **一键滑到最底部。** 翻上去看历史才冒出来（`distance > 160`）；
+            // 点它 = 恢复「跟着流式走」并滚到底。
+            //
+            // **摆底部居中，不放右下角**：右下角被浏览器小窗（`browserThumb`，
+            // zIndex 6，比整块消息层 2 高）占着 —— 同屏时按钮会被它整个盖住。
+            // 包一层 ZStack 只为撑宽居中：ZStack 自己不带 contentShape，
+            // 透明的地方不抢滚动；直接把 frame 撑在 Button 上会多出大片可点区
             if showJumpBottom {
-                Button {
-                    Haptics.tap()
-                    scrollYRef.followBottom = true
-                    withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                ZStack {
+                    Button {
+                        Haptics.tap()
+                        scrollYRef.followBottom = true
+                        withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(.footnote, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                            .glassCircle(40)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
-                } label: {
-                    Image(systemName: "arrow.down.to.line")
-                        .font(.system(.footnote, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                        .glassCircle(40)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
+                    .buttonStyle(GlassPressStyle())
+                    .accessibilityLabel("滑到最底部")
                 }
-                .buttonStyle(GlassPressStyle())
-                .padding(.trailing, 16)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.bottom, 12)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
-                .accessibilityLabel("滑到最底部")
             }
             }   // ZStack
+            }   // GeometryReader
         }
         .frame(maxHeight: .infinity)
         .allowsHitTesting(!showPlus)
