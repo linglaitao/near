@@ -1517,6 +1517,9 @@
     tilt: function (x, y) {
       gazeTX = Math.max(-1, Math.min(1, +x || 0));
       gazeTY = Math.max(-1, Math.min(1, +y || 0));
+      // 陀螺仪要「实时」：tickPose 里 0.07 的平滑有 0.25 秒上下的滞后，这里拽近一半
+      gazeX += (gazeTX - gazeX) * 0.55;
+      gazeY += (gazeTY - gazeY) * 0.55;
       lastMove = performance.now();
       return true;
     },
