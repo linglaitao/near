@@ -143,22 +143,14 @@ final class NearSandboxScan: ObservableObject {
             // **只传纯值进后台**：这里没有视图，也不该捕获视图
             let allow = allowInode
             let reset = fullReset
-            // **不许 `await Task.detached { … }.value`。**
-            //
-            // 本类是 @MainActor —— `Task { }` 也继承主 actor，而 `await task.value`
-            // 是**占着当前线程干等**的（崩溃日志里主线程就卡在
-            // `swift_task_future_waitImpl`）。全盘扫动辄十几秒 → 主线程一直不回去
-            // → 10 秒后系统以 0x8BADF00D「scene-update watchdog transgression」
-            // 把 App 打死（12-16 那份 Near-…-125501.ips 就是它，线程 1 还在 fsgetpath）。
-            //
-            // 改用 continuation：真挂起（让出主线程），扫完再回主线程接着写状态
-            let result: (list: Fallible<[NearWorseQuery.Container]>, trail: [String]) =
-                await withCheckedContinuation { (cont: CheckedContinuation<(list: Fallible<[NearWorseQuery.Container]>, trail: [String]), Never>) in
-                    Task.detached(priority: .userInitiated) {
-                        cont.resume(returning: NearWorseQuery.listContainersReport(allowInode: allow, inodeFullReset: reset))
-                    }
-                }
             guard let self else { return }
+            // **不许 `await Task.detached { … }.value`。**
+            // 本类是 @MainActor —— `Task { }` 也继承主 actor，而 `await task.value`
+            // 是**占着当前线程干等**的（崩溃日志里主线程就卡在 swift_task_future_waitImpl）。
+            // 全盘扫动辄十几秒 → 主线程一直不回去 → 10 秒后 0x8BADF00D watchdog 打死
+            // （12-16 那份 Near-…-125501.ips 就是它，线程 1 还在 fsgetpath）。
+            // 走 scanReport 里的 continuation —— 真挂起、让出主线程
+            let result = await self.scanReport(allow: allow, reset: reset)
             // **这一趟过气了就别写。** 取消后 `concurrentPerform` 还在后台跑，
             // 跑完回来要是照写，就会把「新一趟」的进度/结果盖掉
             guard myRun == self.runId else { return }
@@ -229,6 +221,17 @@ final class NearSandboxScan: ObservableObject {
             // 工具表变了：把 patch 对齐到当前端口，并如实说「要重启引擎才生效」
             // （见 `reannounceTools` —— 它不再假装能推动引擎热重拉）
             _ = await NearMCPRegister.reannounceTools()
+        }
+    }
+
+    /// **整趟扫描扔给后台、主线程真挂起等**（别用 `Task.detached { }.value` —— 那是占着主线程干等）。
+    private func scanReport(allow: Bool, reset: Bool) async
+        -> (list: Fallible<[NearWorseQuery.Container]>, trail: [String]) {
+        return await withCheckedContinuation { (cont: CheckedContinuation<(list: Fallible<[NearWorseQuery.Container]>, trail: [String]), Never>) in
+            Task.detached(priority: .userInitiated) {
+                cont.resume(returning: NearWorseQuery.listContainersReport(allowInode: allow,
+                                                                           inodeFullReset: reset))
+            }
         }
     }
 
