@@ -175,8 +175,7 @@ struct SettingsView: View {
         .frame(minHeight: 52)
         .background {
             if VisualTheme.isStudio {
-                LinearGradient(colors: [StudioPalette.lilac, StudioPalette.pink],
-                               startPoint: .leading, endPoint: .trailing)
+                StudioPalette.title
                     .overlay(alignment: .bottom) { StudioPalette.ink.frame(height: 1) }
             }
         }

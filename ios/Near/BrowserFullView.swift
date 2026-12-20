@@ -131,7 +131,7 @@ struct BrowserFullView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .padding(.top, Screen.top)
-        .background(VisualTheme.isStudio ? StudioPalette.lilac : Palette.wash)
+        .background(VisualTheme.isStudio ? StudioPalette.raised : Palette.wash)
     }
 
     private func openAddress() async {

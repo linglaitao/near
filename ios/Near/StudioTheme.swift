@@ -22,53 +22,72 @@ extension Font {
 }
 
 enum StudioPalette {
-    static let ink = Color(hex: 0x403354)
-    static let muted = Color(hex: 0x70617F)
-    static let paper = Color(hex: 0xFFF9F0)
-    static let pink = Color(hex: 0xF5C7DC)
-    static let lilac = Color(hex: 0xDCD1F4)
-    static let mint = Color(hex: 0xBFEAE4)
-    static let accent = Color(hex: 0x76529B)
-    static let white = Color(hex: 0xFFFCF9)
+    static let desktop = Color(hex: 0x0B0619)
+    static let paper = Color(hex: 0x211239)
+    static let inset = Color(hex: 0x130C26)
+    static let raised = Color(hex: 0x39205B)
+    static let ink = Color(hex: 0xFFF5FF)
+    static let muted = Color(hex: 0xD1B7EE)
+    static let pink = Color(hex: 0xFF6FCB)
+    static let cyan = Color(hex: 0x52F5FF)
+    static let gold = Color(hex: 0xFFF36B)
+    static let edge = Color(hex: 0xAF80FF)
+    static let accent = Color(hex: 0xA20A69)
+    static let ocean = Color(hex: 0x084462)
+    static let title = LinearGradient(colors: [Color(hex: 0x451697), accent, Color(hex: 0x76126D)],
+                                      startPoint: .leading, endPoint: .trailing)
 }
 
-/// Two-pixel desktop bevels stay sharp at every device scale.
 struct StudioPanel: View {
     var fill: Color = StudioPalette.paper
+    var edge: Color = StudioPalette.edge
     var body: some View {
         Rectangle().fill(fill)
-            .overlay(Rectangle().strokeBorder(StudioPalette.ink, lineWidth: 1))
-            .overlay {
-                Rectangle().inset(by: 2).strokeBorder(StudioPalette.white.opacity(0.9), lineWidth: 1)
+            .overlay(Rectangle().strokeBorder(edge, lineWidth: 1))
+            .overlay(alignment: .bottom) { Color.black.opacity(0.65).frame(height: 2) }
+            .overlay(alignment: .trailing) { Color.black.opacity(0.65).frame(width: 2) }
+            .shadow(color: .black.opacity(0.85), radius: 0, x: 3, y: 3)
+            .allowsHitTesting(false)
+    }
+}
+
+struct StudioPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? 0.14 : 0)
+            .offset(x: configuration.isPressed ? 2 : 0, y: configuration.isPressed ? 2 : 0)
+    }
+}
+
+struct StudioScanlines: View {
+    var body: some View {
+        Canvas { context, size in
+            var lines = Path()
+            for y in stride(from: CGFloat.zero, to: size.height, by: 3) {
+                lines.addRect(CGRect(x: 0, y: y, width: size.width, height: 1))
             }
-            .shadow(color: StudioPalette.ink.opacity(0.17), radius: 0, x: 3, y: 3)
+            context.fill(lines, with: .color(.black.opacity(0.18)))
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
 struct StudioWallpaper: View {
     var body: some View {
-        LinearGradient(colors: [StudioPalette.lilac, StudioPalette.pink.opacity(0.68), StudioPalette.paper],
+        LinearGradient(colors: [StudioPalette.desktop, Color(hex: 0x311056), StudioPalette.desktop],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
             .overlay {
                 Canvas { context, size in
-                    var tiles = Path()
-                    var stars = Path()
-                    for row in stride(from: CGFloat(0), through: size.height, by: 24) {
-                        for col in stride(from: CGFloat(0), through: size.width, by: 24) {
-                            if Int((row + col) / 24).isMultiple(of: 2) {
-                                tiles.addRect(CGRect(x: col, y: row, width: 24, height: 24))
-                            }
-                            if Int((row + col * 3) / 24).isMultiple(of: 11) {
-                                stars.addRect(CGRect(x: col - 1, y: row - 5, width: 2, height: 10))
-                                stars.addRect(CGRect(x: col - 4, y: row - 1, width: 8, height: 2))
-                            }
-                        }
+                    var grid = Path()
+                    for n in stride(from: -size.height, through: size.width, by: 18) {
+                        grid.move(to: CGPoint(x: n, y: 0))
+                        grid.addLine(to: CGPoint(x: n + size.height, y: size.height))
+                        grid.move(to: CGPoint(x: n, y: size.height))
+                        grid.addLine(to: CGPoint(x: n + size.height, y: 0))
                     }
-                    context.fill(tiles, with: .color(.white.opacity(0.19)))
-                    context.fill(stars, with: .color(.white.opacity(0.88)))
+                    context.stroke(grid, with: .color(StudioPalette.edge.opacity(0.24)), lineWidth: 0.6)
                 }
-                .allowsHitTesting(false)
-            }
+                StudioScanlines()
+            }.allowsHitTesting(false)
     }
 }
 
@@ -76,20 +95,23 @@ struct StudioTitleBar: View {
     var title: String
     var symbol: String = "sparkle"
     var trailing: String = "NEAR"
-
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .bold))
-            Text(title).font(.studio(15, relativeTo: .caption)).lineLimit(1)
-            Rectangle().fill(StudioPalette.ink.opacity(0.13)).frame(height: 1)
-            Text(trailing).font(.studio(12, relativeTo: .caption2))
+        HStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .bold)).foregroundStyle(StudioPalette.cyan)
+            Text(title).font(.studio(15, relativeTo: .caption)).lineLimit(1).layoutPriority(1)
+            VStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Rectangle().fill(StudioPalette.ink.opacity(0.38)).frame(height: 1)
+                }
+            }
+            Text(trailing).font(.studio(12, relativeTo: .caption2)).lineLimit(1)
+                .foregroundStyle(StudioPalette.gold).padding(.horizontal, 4).padding(.vertical, 2)
+                .background(StudioPalette.inset)
         }
         .foregroundStyle(StudioPalette.ink)
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(LinearGradient(colors: [StudioPalette.lilac, StudioPalette.pink],
-                                   startPoint: .leading, endPoint: .trailing))
-        .overlay(alignment: .bottom) { StudioPalette.ink.frame(height: 1) }
+        .padding(.horizontal, 7).frame(minHeight: 25)
+        .background(StudioPalette.title)
+        .overlay(alignment: .bottom) { StudioPalette.pink.frame(height: 1) }
     }
 }
 
@@ -102,74 +124,64 @@ struct StudioControl: View {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(StudioPalette.ink)
-                .frame(width: 44, height: 44)
-                .background(StudioPanel(fill: StudioPalette.white))
+                .frame(width: 36, height: 32)
+                .background(StudioPanel(fill: StudioPalette.inset))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StudioPress())
         .accessibilityLabel(label)
     }
 }
 
-/// Original room illustration. The character and the browser remain live views above it.
+/// A pixel skyline drawn behind the live model. No per-frame redraw timer.
 struct StudioRoomBackdrop: View {
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            ZStack(alignment: .topLeading) {
-                Color(hex: 0xF4E5ED)
-                // Wall panels and a curtain, composed at the available stage size.
-                HStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { index in
-                        Rectangle().fill(index.isMultiple(of: 2)
-                                         ? StudioPalette.pink.opacity(0.42)
-                                         : StudioPalette.white.opacity(0.25))
+        LinearGradient(colors: [StudioPalette.desktop, Color(hex: 0x401178), Color(hex: 0xC31489)],
+                       startPoint: .top, endPoint: .bottom)
+            .overlay {
+                Canvas { context, size in
+                    let w = size.width, h = size.height
+                    guard w > 0, h > 0 else { return }
+                    let horizon = h * 0.79
+                    let r = min(w * 0.18, h * 0.32)
+                    let center = CGPoint(x: w * 0.77, y: h * 0.4)
+                    for i in 0..<54 {
+                        let x = CGFloat((i * 137) % 317) / 317 * w
+                        let y = CGFloat((i * 41) % 103) / 103 * h * 0.61
+                        let star = CGRect(x: x.rounded(), y: y.rounded(), width: i % 6 == 0 ? 3 : 1, height: 1)
+                        context.fill(Path(star), with: .color(i % 2 == 0 ? StudioPalette.cyan : StudioPalette.ink))
                     }
-                }
-                .frame(width: w * 0.19)
-                Rectangle().fill(StudioPalette.lilac.opacity(0.55))
-                    .frame(width: w, height: h * 0.18).offset(y: h * 0.82)
-                Rectangle().fill(StudioPalette.ink.opacity(0.18))
-                    .frame(height: 1).offset(y: h * 0.82)
-                VStack(spacing: 5) {
-                    Image(systemName: "moon.stars").font(.system(size: 27, weight: .ultraLight))
-                    Text("stay near").font(.system(size: 8, design: .monospaced))
-                }
-                .foregroundStyle(StudioPalette.accent)
-                .frame(width: w * 0.19, height: h * 0.32)
-                .background(StudioPalette.white)
-                .overlay(Rectangle().strokeBorder(StudioPalette.pink, lineWidth: 4))
-                .rotationEffect(.degrees(-5))
-                .offset(x: w * 0.22, y: h * 0.09)
-                VStack(spacing: 0) {
-                    HStack(alignment: .bottom, spacing: 7) {
-                        Image(systemName: "heart.fill").foregroundStyle(StudioPalette.pink)
-                        Image(systemName: "sparkles").foregroundStyle(StudioPalette.accent)
-                        Image(systemName: "leaf.fill").foregroundStyle(StudioPalette.mint)
+                    context.drawLayer { layer in
+                        layer.clip(to: Path(ellipseIn: CGRect(x: center.x-r, y: center.y-r, width: 2*r, height: 2*r)))
+                        for i in 0..<20 {
+                            let band = CGRect(x: center.x-r, y: center.y-r + CGFloat(i)*r/10,
+                                              width: 2*r, height: r/10 * (i < 9 ? 1.05 : 0.68))
+                            layer.fill(Path(band), with: .color(i < 6 ? StudioPalette.cyan : (i < 11 ? StudioPalette.edge : StudioPalette.pink)))
+                        }
                     }
-                    .font(.system(size: 18))
-                    Rectangle().fill(StudioPalette.white).frame(height: 6)
-                        .overlay(alignment: .bottom) { StudioPalette.ink.opacity(0.25).frame(height: 1) }
-                }
-                .frame(width: w * 0.28).offset(x: w * 0.65, y: h * 0.15)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(StudioPalette.mint.opacity(0.6))
-                    .frame(width: w * 0.25, height: h * 0.26)
-                    .overlay(Rectangle().inset(by: 5).stroke(StudioPalette.white, lineWidth: 3))
-                    .offset(x: w * 0.68, y: h * 0.49)
-                // A quiet desktop grid gives the scene depth without covering the model.
-                Path { path in
-                    for x in stride(from: CGFloat(0), through: w, by: 28) {
-                        path.move(to: CGPoint(x: w * 0.5 + (x - w * 0.5) * 0.5, y: h * 0.82))
-                        path.addLine(to: CGPoint(x: x, y: h))
+                    for i in 0...Int(w / 13) {
+                        let x = CGFloat(i * 13)
+                        let height = CGFloat(2 + (i * 17) % 9) * h * 0.027
+                        let top = horizon - height
+                        context.fill(Path(CGRect(x: x, y: top, width: 14, height: height+1)), with: .color(StudioPalette.desktop))
+                        for j in 0..<Int(height / 6) where (i + j) % 3 != 0 {
+                            let light = CGRect(x: x + 2, y: top + 3 + CGFloat(j * 6), width: 5, height: 2)
+                            context.fill(Path(light), with: .color(i % 2 == 0 ? StudioPalette.pink : StudioPalette.cyan))
+                        }
                     }
+                    context.fill(Path(CGRect(x: 0, y: horizon, width: w, height: h-horizon)), with: .color(StudioPalette.inset))
+                    var grid = Path()
+                    for i in -10...10 {
+                        grid.move(to: CGPoint(x: w/2 + CGFloat(i)*w/24, y: horizon))
+                        grid.addLine(to: CGPoint(x: w/2 + CGFloat(i)*w/8, y: h))
+                    }
+                    for fraction in [CGFloat(0), 0.025, 0.07, 0.14] {
+                        grid.move(to: CGPoint(x: 0, y: horizon + fraction*h))
+                        grid.addLine(to: CGPoint(x: w, y: horizon + fraction*h))
+                    }
+                    context.stroke(grid, with: .color(StudioPalette.pink.opacity(0.75)), lineWidth: 1)
                 }
-                .stroke(StudioPalette.white.opacity(0.55), lineWidth: 1)
-            }
-            .clipped()
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+                StudioScanlines()
+            }.clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -183,11 +195,12 @@ struct StudioStage: View {
 
     @ObservedObject private var browser = NearBrowser.shared
     @AppStorage("near.studio.browserLayout") private var layout = "docked"
+    @State private var minimized = false
     @State private var floatingOrigin = CGPoint(x: 0.34, y: 0.25)
     @GestureState private var translation = CGSize.zero
     @AppStorage("near.studio.activity") private var activity = true
 
-    private var visible: Bool { browser.hasPage && browser.previewShown }
+    private var visible: Bool { browser.hasPage && browser.previewShown && !minimized }
     private var floating: Bool { layout == "floating" }
 
     var body: some View {
@@ -196,10 +209,17 @@ struct StudioStage: View {
                 Image(systemName: "heart.fill").font(.system(size: 10))
                 Button(action: rename) {
                     Text(store.sessionName).font(.studio(15, relativeTo: .caption)).lineLimit(1)
-                }.buttonStyle(.plain).accessibilityHint("修改会话名")
+                }.buttonStyle(StudioPress()).accessibilityHint("修改会话名")
                 Spacer(minLength: 0)
-                Text(store.busy ? "ON AIR" : "STAND BY")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                if minimized && browser.hasPage && browser.previewShown {
+                    Button { minimized = false } label: {
+                        Label("恢复", systemImage: "macwindow").font(.studio(13))
+                            .foregroundStyle(StudioPalette.cyan).padding(4).background(StudioPalette.inset)
+                    }.buttonStyle(StudioPress())
+                }
+                Text(store.busy ? "ON AIR" : "IDLE")
+                    .font(.studio(13, relativeTo: .caption2))
+                    .foregroundStyle(StudioPalette.gold)
                 StudioMenu {
                     Button { activity.toggle() } label: {
                         Label(activity ? "隐藏工作弹幕" : "显示工作弹幕", systemImage: "text.bubble")
@@ -210,7 +230,7 @@ struct StudioStage: View {
                     Button { layout = "docked" } label: { Label("右侧投屏", systemImage: "sidebar.right") }
                     Button { layout = "floating" } label: { Label("可拖动浮窗", systemImage: "macwindow") }
                     if browser.hasPage {
-                        Button { browser.showPreview() } label: { Label("显示浏览器", systemImage: "globe") }
+                        Button { minimized = false; browser.showPreview() } label: { Label("显示浏览器", systemImage: "globe") }
                     }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 30)
@@ -220,12 +240,12 @@ struct StudioStage: View {
             .font(.system(.caption, design: .monospaced, weight: .semibold))
             .foregroundStyle(StudioPalette.ink)
             .padding(.leading, 10)
-            .frame(height: 32)
-            .background(StudioPalette.lilac)
+            .frame(height: 30)
+            .background(StudioPalette.title)
 
             GeometryReader { geo in
                 let size = geo.size
-                let paneW = min(max(0, size.width - 8), 260, max(132, size.width * (floating ? 0.57 : 0.44)))
+                let paneW = min(max(0, size.width - 8), 260, max(146, size.width * (floating ? 0.57 : 0.44)))
                 let paneH = max(0, min(size.height - 8, max(120, size.height * 0.78)))
                 let origin = clampedOrigin(in: size, pane: CGSize(width: paneW, height: paneH))
                 ZStack(alignment: .topLeading) {
@@ -246,7 +266,7 @@ struct StudioStage: View {
                 }
             }
             HStack(spacing: 6) {
-                Rectangle().fill(store.busy ? StudioPalette.accent : StudioPalette.muted)
+                Rectangle().fill(store.busy ? StudioPalette.pink : StudioPalette.cyan)
                     .frame(width: 5, height: 5)
                 Text(status).font(.studio(13, relativeTo: .caption)).lineLimit(1)
                 Spacer(minLength: 0)
@@ -255,11 +275,12 @@ struct StudioStage: View {
             .font(.system(.caption2, design: .monospaced))
             .foregroundStyle(StudioPalette.ink)
             .padding(.horizontal, 10)
-            .frame(height: 27)
-            .background(StudioPalette.white)
+            .frame(height: 21)
+            .background(StudioPalette.inset)
         }
         .background(StudioPalette.paper)
-        .overlay(Rectangle().strokeBorder(StudioPalette.ink, lineWidth: 1).allowsHitTesting(false))
+        .overlay(Rectangle().strokeBorder(StudioPalette.cyan, lineWidth: 1).allowsHitTesting(false))
+        .onChange(of: browser.previewShown) { _ in minimized = false }
         .onChange(of: layout) { _ in browser.applyPointerTheme() }
     }
 
@@ -300,8 +321,8 @@ struct StudioStage: View {
             }
             if !compact && !visible {
                 VStack(spacing: 4) {
-                    StudioShortcut(icon: "globe", title: "浏览器", fill: StudioPalette.mint, action: openBrowser)
-                    StudioShortcut(icon: "folder.fill", title: "会话", fill: StudioPalette.pink) {
+                    StudioShortcut(icon: "globe", title: "浏览器", fill: StudioPalette.ocean, action: openBrowser)
+                    StudioShortcut(icon: "folder.fill", title: "会话", fill: StudioPalette.accent) {
                         store.showSessions = true
                     }
                 }
@@ -322,7 +343,7 @@ struct StudioStage: View {
             HStack(spacing: 0) {
                 HStack(spacing: 5) {
                     Image(systemName: "globe")
-                    if pane.width >= 152 {
+                    if pane.width >= 186 {
                         Text("BROWSER").font(.system(size: 9, weight: .bold, design: .monospaced))
                     }
                     Spacer(minLength: 0)
@@ -341,20 +362,29 @@ struct StudioStage: View {
                             x: min(max(4, x + value.translation.width), max(4, stageSize.width - pane.width - 4)) / max(1, stageSize.width),
                             y: min(max(4, y + value.translation.height), max(4, stageSize.height - pane.height - 4)) / max(1, stageSize.height))
                     })
+                Button { minimized = true } label: {
+                    Image(systemName: "minus").frame(width: 23, height: 21)
+                        .background(StudioPanel(fill: StudioPalette.raised))
+                        .frame(width: 29, height: 32)
+                }.accessibilityLabel("最小化投屏")
                 Button { layout = floating ? "docked" : "floating" } label: {
                     Image(systemName: floating ? "sidebar.right" : "macwindow")
-                        .frame(width: 32, height: 36)
+                        .frame(width: 23, height: 21)
+                        .background(StudioPanel(fill: StudioPalette.raised))
+                        .frame(width: 29, height: 32)
                 }
                 .accessibilityLabel(floating ? "切换到右侧投屏" : "切换到可拖动浮窗")
                 Button { browser.dismissPreview() } label: {
-                    Image(systemName: "xmark").frame(width: 32, height: 36)
+                    Image(systemName: "xmark").frame(width: 23, height: 21)
+                        .background(StudioPanel(fill: StudioPalette.accent, edge: StudioPalette.pink))
+                        .frame(width: 29, height: 32)
                 }
                 .accessibilityLabel("隐藏浏览器，保留页面")
             }
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(StudioPalette.ink)
             .padding(.leading, 7)
-            .background(StudioPalette.mint)
+            .background(StudioPalette.ocean)
             NearBrowserSurface()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -375,9 +405,9 @@ struct StudioStage: View {
                 .accessibilityLabel("展开完整浏览器")
             }
         }
-        .buttonStyle(.plain)
-        .background(StudioPanel(fill: StudioPalette.white))
-        .overlay(Rectangle().strokeBorder(StudioPalette.ink, lineWidth: 1).allowsHitTesting(false))
+        .buttonStyle(StudioPress())
+        .background(StudioPanel(fill: StudioPalette.inset))
+        .overlay(Rectangle().strokeBorder(StudioPalette.cyan, lineWidth: 1).allowsHitTesting(false))
     }
 
     private func clampedOrigin(in size: CGSize, pane: CGSize) -> CGPoint {
@@ -410,7 +440,7 @@ struct ThemeSettingsPage: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(theme.title).font(.system(.body, weight: .semibold))
-                                    Text(theme == .studio ? "复古窗口 · 奶油粉彩 · 实时投屏" : "轻盈留白 · 原生玻璃")
+                                    Text(theme == .studio ? "霓虹夜景 · 像素窗口 · 实时投屏" : "轻盈留白 · 原生玻璃")
                                         .font(.system(.caption)).foregroundStyle(Palette.dim)
                                 }
                                 Spacer()
@@ -420,11 +450,11 @@ struct ThemeSettingsPage: View {
                         }
                         .foregroundStyle(Palette.ink)
                         .padding(14)
-                        .background(StudioPalette.white)
+                        .background(Palette.card)
                         .overlay(Rectangle().strokeBorder(selection == theme.rawValue ? Palette.blue : Palette.line,
                                                           lineWidth: selection == theme.rawValue ? 2 : 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(StudioPress())
                     .accessibilityAddTraits(selection == theme.rawValue ? .isSelected : [])
                 }
                 VStack(spacing: 12) {
@@ -455,11 +485,11 @@ struct ThemeMiniature: View {
                 } else {
                     Circle().fill(Color(hex: 0xE0E2E9)).frame(width: 55, height: 55)
                 }
-                HStack { Rectangle().fill(studio ? StudioPalette.lilac : Color(hex: 0xE4E6EB))
+                HStack { Rectangle().fill(studio ? StudioPalette.raised : Color(hex: 0xE4E6EB))
                     .frame(width: 112, height: 8); Spacer() }
                 HStack { Spacer(); Rectangle().fill(studio ? StudioPalette.pink : Color(hex: 0x34363B))
                     .frame(width: 85, height: 15) }
-                HStack { Rectangle().fill(studio ? StudioPalette.mint : Color.white).frame(height: 17) }
+                HStack { Rectangle().fill(studio ? StudioPalette.cyan : Color.white).frame(height: 17) }
             }
             .padding(12)
         }

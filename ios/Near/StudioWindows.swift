@@ -45,7 +45,7 @@ struct StudioActivityBanner: View {
                 }
                 .foregroundStyle(StudioPalette.ink)
                 .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(StudioPanel(fill: phase == "fail" ? StudioPalette.pink : StudioPalette.mint))
+                .background(StudioPanel(fill: phase == "fail" ? StudioPalette.accent : StudioPalette.ocean))
                 .id(caption)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -68,11 +68,11 @@ struct StudioBoot: View {
                 StudioTitleBar(title: "NEAR.EXE", symbol: "desktopcomputer", trailing: "LIVE")
                 VStack(spacing: 12) {
                     Image(systemName: "heart.text.square.fill")
-                        .font(.system(size: 44)).foregroundStyle(StudioPalette.accent)
+                        .font(.system(size: 44)).foregroundStyle(StudioPalette.pink)
                     Text("心动直播间").font(.studio(26, relativeTo: .title))
                     HStack(spacing: 3) {
                         ForEach(0..<12, id: \.self) { index in
-                            Rectangle().fill(index < 6 ? StudioPalette.pink : StudioPalette.lilac)
+                            Rectangle().fill(index < 6 ? StudioPalette.pink : StudioPalette.raised)
                                 .frame(width: 11, height: 8)
                         }
                     }.accessibilityHidden(true)
@@ -100,7 +100,7 @@ struct StudioEditWindow: ViewModifier {
                 .overlay {
                     if presented {
                         ZStack {
-                            StudioPalette.ink.opacity(0.36).ignoresSafeArea()
+                            Color.black.opacity(0.65).ignoresSafeArea()
                                 .onTapGesture { presented = false }
                             VStack(spacing: 0) {
                                 StudioTitleBar(title: title, symbol: "pencil", trailing: "EDIT")
@@ -112,17 +112,17 @@ struct StudioEditWindow: ViewModifier {
                                     }
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
-                                    .padding(12).background(StudioPalette.white)
+                                    .padding(12).background(StudioPalette.inset)
                                     .overlay(Rectangle().strokeBorder(StudioPalette.ink))
                                     .onSubmit { commit() }
                                     HStack(spacing: 12) {
                                         Button { presented = false } label: {
                                             Text("取消").frame(maxWidth: .infinity, minHeight: 44)
-                                                .background(StudioPanel(fill: StudioPalette.white))
+                                                .background(StudioPanel(fill: StudioPalette.inset))
                                         }
                                         Button(action: commit) {
                                             Text("保存").frame(maxWidth: .infinity, minHeight: 44)
-                                                .background(StudioPanel(fill: StudioPalette.mint))
+                                                .background(StudioPanel(fill: StudioPalette.ocean))
                                         }
                                     }.buttonStyle(.plain)
                                 }.padding(16)
@@ -200,7 +200,7 @@ struct StudioMenuButtonStyle: PrimitiveButtonStyle {
                 .font(.studio(16)).foregroundStyle(configuration.role == .destructive ? Palette.fail : StudioPalette.ink)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 14)
-                .background(StudioPanel(fill: StudioPalette.white))
+                .background(StudioPanel(fill: StudioPalette.inset))
         }.buttonStyle(.plain)
     }
 }
@@ -220,7 +220,7 @@ struct StudioMenuSheet<Items: View>: View {
                     Button { presented = false } label: {
                         Text("关闭").font(.studio()).foregroundStyle(StudioPalette.ink)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(StudioPanel(fill: StudioPalette.mint))
+                            .background(StudioPanel(fill: StudioPalette.ocean))
                     }.buttonStyle(.plain)
                 }.padding(20)
             }

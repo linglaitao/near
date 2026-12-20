@@ -43,7 +43,7 @@ struct RootView: View {
             }
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(visualTheme == VisualTheme.studio.rawValue ? .dark : .light)
         // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
         .onChange(of: tab) { newValue in
             guard newValue == .her else { return }
@@ -214,17 +214,17 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 studioTab("会话", symbol: "bubble.left", target: .chat)
                 studioTab("角色", symbol: "person.crop.square", target: .look)
                 studioTab("设置", symbol: "gearshape", target: .more)
             }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(StudioPalette.paper)
-            .overlay(alignment: .top) { StudioPalette.ink.frame(height: 1) }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(StudioPalette.desktop)
+            .overlay(alignment: .top) { StudioPalette.pink.frame(height: 2) }
         }
         .background(StudioWallpaper().ignoresSafeArea())
-        .tint(StudioPalette.accent)
+        .tint(StudioPalette.cyan)
         .font(.studio())
     }
 
@@ -240,9 +240,9 @@ struct RootView: View {
             .font(.system(.caption, design: .monospaced, weight: .semibold))
             .foregroundStyle(StudioPalette.ink)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(StudioPanel(fill: tab == target ? StudioPalette.lilac : StudioPalette.white))
+            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.paper, edge: tab == target ? StudioPalette.pink : StudioPalette.edge))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StudioPress())
         .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 

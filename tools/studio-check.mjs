@@ -54,3 +54,21 @@ assert.equal(cursor.style.clipPath, 'none')
 timers.get(1600)()
 assert.equal(cursor.style.opacity, '0')
 console.log('Studio resources, timeline and cursor checks passed')
+
+const palette = Object.fromEntries([...theme.matchAll(/static let (\w+) = Color\(hex: 0x([A-F0-9]{6})\)/g)]
+  .map(([, key, hex]) => [key, hex]))
+function luminance(name) {
+  const rgb = palette[name].match(/../g).map(v => parseInt(v, 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
+}
+assert.ok(luminance('desktop') < 0.02)
+for (const bg of ['paper', 'inset', 'raised', 'accent', 'ocean']) {
+  for (const fg of ['accent', 'ocean'].includes(bg) ? ['ink', 'gold'] : ['ink', 'muted', 'cyan', 'pink', 'gold']) {
+    const ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05)
+    assert.ok(ratio >= 4.5, fg + '/' + bg + ' contrast ' + ratio)
+  }
+}
+assert.match(theme, /Button \{ minimized = true \}/)
+assert.match(theme, /Button \{ minimized = false \}/)
+console.log('Studio contrast and window controls passed')

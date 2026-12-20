@@ -41,14 +41,14 @@ const rules = {
     return seg.includes(".readonly(") && !seg.includes(".segment(");
   },
   // 明暗确实还是写死浅色（这是「不撒谎」的事实依据，不能反过来悄悄改了）
-  lightHardcoded: (s) => s.includes(".preferredColorScheme(.light)"),
+  themeScheme: (s) => s.includes(".preferredColorScheme(visualTheme == VisualTheme.studio.rawValue ? .dark : .light)"),
 };
 
 const cases = [
   { name: "① 现状", theme, store, data, root, want: {
       glassGate: true, glassInBody: true, flatVariant: true,
       animGate: true, animInSpring: true, storeSyncs: true,
-      darkHonest: true, darkReadonly: true, lightHardcoded: true } },
+      darkHonest: true, darkReadonly: true, themeScheme: true } },
   { name: "② 玻璃开关没接（关了照样采样）",
     theme: theme.replace("if !Self.glassEnabled {", "if false {"),
     store, data, root, want: { glassInBody: false } },
@@ -85,7 +85,7 @@ for (const c of cases) {
     storeSyncs: rules.storeSyncs(c.store),
     darkHonest: rules.darkHonest(c.data),
     darkReadonly: rules.darkReadonly(c.data),
-    lightHardcoded: rules.lightHardcoded(c.root),
+    themeScheme: rules.themeScheme(c.root),
   };
   for (const k of Object.keys(c.want)) {
     const ok = got[k] === c.want[k];
