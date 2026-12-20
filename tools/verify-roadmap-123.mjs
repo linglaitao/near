@@ -53,6 +53,7 @@ const rules = {
   schedulePage: (s) => s.includes('struct SchedulePage: View') && s.includes('final class NearSchedule')
     && s.includes('"schedule/list"') && s.includes('"schedule/create"') && s.includes('"schedule/edit"')
     && s.includes('"schedule/run"'),
+  scheduleGuard: (s) => s.includes('everyMinutes.isFinite') && s.includes('重复任务的间隔最少 1 分钟'),
   scheduleRouted: (s) => s.includes('current == "schedule"') && s.includes('SchedulePage(store: store, toast: showToast)'),
   schedulePages: (s) => s.includes('"schedule": SettingPage(title: "定时任务"')
     && s.includes('SettingRow(label: "定时任务", kind: .sub(go: "schedule")'),
@@ -98,7 +99,7 @@ const cases = [
     want: {
       commandRpc: true, slashRoute: true,
       jobsStream: true, jobsStore: true, jobsKillRpc: true, jobsWiredUI: true, jobsNotPhantom: true,
-      schedulePage: true, scheduleRouted: true, schedulePages: true,
+      schedulePage: true, scheduleRouted: true, schedulePages: true, scheduleGuard: true,
       jumpBottom: true,
       nearLog: true, logExport: true,
       sceneLog: true, cancelableRefresh: true,
@@ -180,10 +181,15 @@ const cases = [
            sandboxAbility: sandboxAbility.replace('if NearWorseQuery.isCurrentContainer(c.path) { r["current"] = true }', '') },
     want: { currentFlag: false },
   },
+  {
+    name: '⑫ 间隔不判 isFinite（无穷大或 0.5 分钟能送进 RPC）',
+    src: { chatService, appStore, chatView, nearJobs,
+           nearSchedule: nearSchedule.replace('everyMinutes.isFinite, ', ''),
+           nearLog, rootView, engineState, settingsData, settingsView, enginePage, nearBrowser, worse, sandboxAbility },
+    want: { scheduleGuard: false },
+  },
 ];
-
 let bad = 0;
-
 for (const c of cases) {
   // 每条 case 拼成一份「文件 → 内容」的扫描器
   const hits = {};

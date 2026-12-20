@@ -156,7 +156,9 @@ final class NearSchedule: ObservableObject {
         let body = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return "起个名字" }
         guard !body.isEmpty else { return "要交代的事别空着" }
-        guard everyMinutes > 0 else { return "间隔要大于 0" }
+        guard everyMinutes.isFinite, everyMinutes > 0 else { return "间隔要大于 0（得是个正常的数）" }
+        guard everyMinutes <= 60 * 24 * 365 else { return "间隔太大了，最多一年" }
+        if repeating && everyMinutes < 1 { return "重复任务的间隔最少 1 分钟" }
         guard !sessionId.isEmpty else { return "还没有会话——先聊一句再定定时任务" }
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else { return "引擎没跑" }
