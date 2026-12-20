@@ -9,6 +9,8 @@ struct RootView: View {
 
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
+    @State private var showStudioBoot = VisualTheme.isStudio
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(VisualTheme.storageKey) private var visualTheme = VisualTheme.near.rawValue
     @Environment(\.scenePhase) private var phase
     /// 上一次真正在后台过（`inactive` 不算）。下拉通知中心、来电、切 App 过程中
@@ -20,6 +22,17 @@ struct RootView: View {
     var body: some View {
         ZStack {
             tabs
+            if showStudioBoot && visualTheme == VisualTheme.studio.rawValue {
+                StudioBoot().zIndex(4)
+                    .onTapGesture { showStudioBoot = false }
+                    .task {
+                        try? await Task.sleep(nanoseconds: 560_000_000)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(reduceMotion ? nil : Motion.spring(response: 0.26, dampingFraction: 0.9)) {
+                            showStudioBoot = false
+                        }
+                    }
+            }
 
             // 会话列表还是全屏盖上来，它不属于任何一个 tab
             if store.showSessions {
@@ -222,7 +235,7 @@ struct RootView: View {
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: symbol)
-                Text(title)
+                Text(title).font(.studio(15, relativeTo: .caption))
             }
             .font(.system(.caption, design: .monospaced, weight: .semibold))
             .foregroundStyle(StudioPalette.ink)

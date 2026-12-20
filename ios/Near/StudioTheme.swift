@@ -169,6 +169,7 @@ struct StudioStage: View {
     var bridge: Live2DBridge
     var compact: Bool
     var openBrowser: () -> Void
+    var rename: () -> Void
 
     @ObservedObject private var browser = NearBrowser.shared
     @AppStorage("near.studio.browserLayout") private var layout = "docked"
@@ -182,11 +183,13 @@ struct StudioStage: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "heart.fill").font(.system(size: 10))
-                Text(store.sessionName).font(.studio(15, relativeTo: .caption)).lineLimit(1)
+                Button(action: rename) {
+                    Text(store.sessionName).font(.studio(15, relativeTo: .caption)).lineLimit(1)
+                }.buttonStyle(.plain).accessibilityHint("修改会话名")
                 Spacer(minLength: 0)
                 Text(store.busy ? "ON AIR" : "STAND BY")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
-                Menu {
+                StudioMenu {
                     if browser.hasPage {
                         Button(action: openBrowser) { Label("展开完整浏览器", systemImage: "safari") }
                     }

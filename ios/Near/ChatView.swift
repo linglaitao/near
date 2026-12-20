@@ -458,13 +458,10 @@ struct ChatView: View {
         .onChange(of: photoItem) { _ in
             loadPickedPhoto()
         }
-        .alert("会话名", isPresented: $showRename) {
-            TextField("新会话", text: $renameDraft)
-            Button("取消", role: .cancel) {}
-            Button("保存") { store.renameSession(renameDraft) }
-        } message: {
-            Text("长按会话名也能改，空白就当没填。")
-        }
+        .modifier(StudioEditWindow(title: "会话名", prompt: "新会话", presented: $showRename,
+                                   value: $renameDraft, message: "长按会话名也能改，空白就当没填。") {
+            store.renameSession(renameDraft)
+        })
         // 提示条落在她脸那一带。主人说这样正好 —— 之前我以为糊住她是毛病，
         // 挪到底部，他反而说「这样就行啊我要的就是这样」。留着
         .overlay(alignment: .top) {
@@ -474,7 +471,7 @@ struct ChatView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
-                    .background(Capsule().fill(Palette.ink.opacity(0.9)))
+                    .studioToast()
                     .padding(.top, Screen.top + 68)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
@@ -610,7 +607,8 @@ struct ChatView: View {
                     StudioControl(symbol: "gearshape", label: "设置") { openSettings("home") }
                 }
                 StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
-                            openBrowser: { showBrowser = true })
+                            openBrowser: { showBrowser = true },
+                            rename: { renameDraft = store.sessionName; showRename = true })
                     .frame(height: kbHeight > 0 ? min(158, max(60, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
                     .clipped()
                 VStack(spacing: 0) {
@@ -3213,11 +3211,14 @@ struct ChatView: View {
                 }
             }
             .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.white)
-                    .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
-            )
+            .background {
+                if VisualTheme.isStudio { StudioPanel() }
+                else {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.white)
+                        .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
+                }
+            }
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -3625,10 +3626,15 @@ struct ChatView: View {
                     }
                 }
 
-            VStack(spacing: 14) {                Capsule()
+            VStack(spacing: 14) {
+                if studioTheme {
+                    StudioTitleBar(title: "附件和会话选项", symbol: "paperclip", trailing: "TOOLS")
+                } else {
+                    Capsule()
                     .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
+                }
 
                 HStack(spacing: 10) {
                     sheetTile(icon: Icon.camera, name: "相机") {
@@ -3949,7 +3955,7 @@ struct ChatView: View {
             //
             // `Metrics.dockH`（56）就是底栏那条的高度。加上底部安全区，
             // 再给 8pt 缝，正好坐在它上面
-            .padding(.bottom, Metrics.dockH + Screen.bottom + 8)
+            .padding(.bottom, studioTheme ? 14 : Metrics.dockH + Screen.bottom + 8)
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
                 GlassSurface(radius: 34, thin: false, veil: 0, border: true,
@@ -4133,7 +4139,10 @@ struct ChatView: View {
                 .padding(.bottom, 40)
             }
         }
-        .background(Palette.wash.ignoresSafeArea())
+        .background {
+            if studioTheme { StudioWallpaper().ignoresSafeArea() }
+            else { Palette.wash.ignoresSafeArea() }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.move(edge: .bottom))
     }

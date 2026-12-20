@@ -696,9 +696,10 @@ struct SessionsView: View {
     }
 
     /// 面板里的卡片属于内容层，按规矩不上玻璃（玻璃只贴浮在内容上的控件）
+    @ViewBuilder
     private var cardBG: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(.regularMaterial)
+        if VisualTheme.isStudio { StudioPanel() }
+        else { RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.regularMaterial) }
     }
 
     private func modelRow(_ title: String, sub: String, entry: EngineModelEntry) -> some View {

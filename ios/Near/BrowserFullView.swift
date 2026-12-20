@@ -102,7 +102,7 @@ struct BrowserFullView: View {
             .accessibilityLabel("刷新")
 
             // **更多的菜单**：跟 Safari / 鱼袋一样，能切「电脑版 / 移动版」
-            Menu {
+            StudioMenu {
                 Button {
                     Task { @MainActor in await browser.switchContentMode(desktop: !browser.desktopMode) }
                 } label: {
@@ -131,7 +131,7 @@ struct BrowserFullView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .padding(.top, Screen.top)
-        .background(Palette.wash)
+        .background(VisualTheme.isStudio ? StudioPalette.lilac : Palette.wash)
     }
 
     private func openAddress() async {

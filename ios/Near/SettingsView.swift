@@ -59,10 +59,8 @@ struct SettingsView: View {
             }
         }
         .ignoresSafeArea()
-        .alert("修改", isPresented: $showEditor) {
-            TextField("值", text: $editText)
-            Button("取消", role: .cancel) {}
-            Button("好") {
+        .modifier(StudioEditWindow(title: "修改", prompt: "值", presented: $showEditor,
+                                   value: $editText, secret: editingRow?.label == "更换 Key") {
                 let v = editText.trimmingCharacters(in: .whitespacesAndNewlines)
                 // 权限默认档位：这是引擎的字段，改完立刻发回去
                 if editingRow?.label == "改档位" {
@@ -99,8 +97,7 @@ struct SettingsView: View {
                         store.texts[key] = editText
                     }
                 }
-            }
-        }
+        })
         .overlay(alignment: .bottom) {
             if let t = toast {
                 Text(t)
@@ -108,7 +105,10 @@ struct SettingsView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(Color.black.opacity(0.78)))
+                    .background {
+                        if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.accent) }
+                        else { Capsule().fill(Color.black.opacity(0.78)) }
+                    }
                     .padding(.bottom, 120)
                     .transition(.opacity)
             }
@@ -145,7 +145,7 @@ struct SettingsView: View {
     private var navBar: some View {
         ZStack {
             Text(SettingsData.page(current).title)
-                .font(.system(.body, weight: .semibold))
+                .font(VisualTheme.isStudio ? .studio(19) : .system(.body, weight: .semibold))
                 .foregroundStyle(Palette.ink)
 
             HStack {
@@ -173,6 +173,13 @@ struct SettingsView: View {
         }
         // minHeight：大号字下标题行不该被 52 挤扁
         .frame(minHeight: 52)
+        .background {
+            if VisualTheme.isStudio {
+                LinearGradient(colors: [StudioPalette.lilac, StudioPalette.pink],
+                               startPoint: .leading, endPoint: .trailing)
+                    .overlay(alignment: .bottom) { StudioPalette.ink.frame(height: 1) }
+            }
+        }
         .padding(.top, Screen.top + 6)
         // 这条横带以前是一块 radius: 0 的方角玻璃，压在纯色背景上什么都采不到，
         // 只剩一道 20% 白的糊痕 —— 就是标题底下那条谁都说不清是什么的横线。
@@ -808,7 +815,7 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.label)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(r.isDanger ? Palette.fail : Palette.ink)
                 if let d = r.desc {
                     Text(d)
@@ -839,7 +846,7 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.label)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 if let d = r.desc {
                     Text(d)
