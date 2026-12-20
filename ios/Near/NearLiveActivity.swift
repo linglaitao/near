@@ -96,6 +96,7 @@ final class NearLiveActivity {
         }
     }
 
+    @available(iOS 16.2, *)
     private func request(content: ActivityContent<NearActivityAttributes.ContentState>,
                          sid: String, state: NearActivityAttributes.ContentState) {
         do {

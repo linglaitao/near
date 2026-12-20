@@ -226,8 +226,8 @@ final class NearSandboxScan: ObservableObject {
 
     /// **整趟扫描扔给后台、主线程真挂起等**（别用 `Task.detached { }.value` —— 那是占着主线程干等）。
     private func scanReport(allow: Bool, reset: Bool) async
-        -> (list: Fallible<[NearWorseQuery.Container]>, trail: [String]) {
-        return await withCheckedContinuation { (cont: CheckedContinuation<(list: Fallible<[NearWorseQuery.Container]>, trail: [String]), Never>) in
+        -> (list: NearWorseQuery.Fallible<[NearWorseQuery.Container]>, trail: [String]) {
+        return await withCheckedContinuation { (cont: CheckedContinuation<(list: NearWorseQuery.Fallible<[NearWorseQuery.Container]>, trail: [String]), Never>) in
             Task.detached(priority: .userInitiated) {
                 cont.resume(returning: NearWorseQuery.listContainersReport(allowInode: allow,
                                                                            inodeFullReset: reset))
