@@ -187,13 +187,13 @@ struct ChatView: View {
         if store.isEmptySession {
             return store.faceMode
                 ? Screen.top + CGFloat(store.role.faceSize) + 24
-                : stageH * 0.76 + Screen.top * 0.3
+                // 大形态：等那张上半屏的方块卡片走完，字从卡片下面开始
+                : Screen.top + 8 + stageH + 16
         }
         return store.faceMode
             ? Screen.top + CGFloat(store.role.faceSize) + 24
-            // 全身形态：从她腰附近起手。她现在在消息下面，不会盖住字，
-            // 但第一屏的字要是压在她脸上，画面就乱了
-            : Screen.top + stageH * 0.42
+            // 大形态：同空会话 —— 方块卡片占了上半屏，消息从卡片下面起手
+            : Screen.top + 8 + stageH + 16
     }
 
     /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
@@ -271,6 +271,7 @@ struct ChatView: View {
                     }
             )
         .onAppear {
+            NearMotion.shared.start()
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
@@ -413,6 +414,7 @@ struct ChatView: View {
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
             GazeTracker.shared.uninstall()
+            NearMotion.shared.stop()
         }        .fullScreenCover(isPresented: $showMap) {
             CyberMapView()
                 .environmentObject(store)
@@ -744,13 +746,17 @@ struct ChatView: View {
         let isFace = store.faceMode
         let faceSide = CGFloat(store.role.faceSize)
         let faceTopInset = CGFloat(store.role.faceTop)
-        let side: CGFloat = isFace ? faceSide : Screen.width
-        let boxH: CGFloat = isFace ? faceSide : stageH
+        // **大形态 = 上半屏一张圆角方块卡片**（主人 12-21：照 Muse 那种，跟苹果半屏 sheet 一样）
+        let cardW: CGFloat = Screen.width - 24
+        let cardH: CGFloat = stageH
+        let cardRadius: CGFloat = 30
+        let side: CGFloat = isFace ? faceSide : cardW
+        let boxH: CGFloat = isFace ? faceSide : cardH
 
         // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
         let shape: AnyShape = isFace
             ? AnyShape(Circle())
-            : AnyShape(RoundedRectangle(cornerRadius: 0, style: .continuous))
+            : AnyShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
 
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
@@ -763,6 +769,15 @@ struct ChatView: View {
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: side, height: side)
                     .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
+            } else {
+                // **大形态那块「方块」**：上半屏一张圆角卡片，角色就住在这块里。
+                // 以前是全屏透明立绘、下沿渐变淡出；现在收进方形卡片里（像 Muse /
+                // 苹果的半屏 sheet）：24 边距 + 30 圆角 + 底下一点投影
+                RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                    .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: cardW, height: cardH)
+                    .shadow(color: Palette.shadow.opacity(0.14), radius: 18, x: 0, y: 10)
             }
 
             Live2DView(
@@ -786,8 +801,8 @@ struct ChatView: View {
             )
             .frame(width: side, height: boxH)
             .overlay(
-                shape.stroke(isFace ? Palette.borderCool : Color.clear,
-                             lineWidth: isFace ? 2.5 : 0)
+                shape.stroke(isFace ? Palette.borderCool : Palette.hairline.opacity(0.45),
+                             lineWidth: isFace ? 2.5 : 1)
                     // 这层描边盖在 WebView 上面，Shape 的默认命中区是整块 path 内部 ——
                     // 不关掉的话手指全被它吃掉，WebView 一条触摸都收不到。
                     // 表现和「跟手坏了」一模一样，特别容易误判
@@ -804,20 +819,9 @@ struct ChatView: View {
                     if isFace {
                         Circle()
                     } else {
-                        // 全身形态的身体占了大半屏，实心站着会把画面压成一整块。
-                        // 腰以上保持清楚（那是她的脸和上半身），腰以下很快透明、融进背景。
-                        // 注意：**这层不是用来让字的** —— 角色已经画在消息下面了，
-                        // 字压不到她身上；这里纯是让她的下沿自然收进背景
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black.opacity(0.94), location: 0.30),
-                                .init(color: .black.opacity(0.42), location: 0.52),
-                                .init(color: .clear, location: 0.74)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                        // 大形态：跟底下那张卡片同一个圆角方块 —— 角色收在卡片里，
+                        // 不再往下渐变淡出（以前是铺满全屏的立绘才要淡出）
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                     }
                 }
             )
@@ -856,8 +860,8 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // 全身形态也往下让一点，别让她的头钻到灵动岛后面
-        .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top * 0.55)
+        // 大形态：卡片贴在安全区下面一点（以前立绘贴 Screen.top*0.55，现在穿进卡片里了）
+        .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top + 8)
         // **键盘一起来她就让开 —— 但只限她真挡着输入条的时候。**
         //
         // `opacity(0)` 会把她**整个**藏掉（WebView 一起藏）。以前是无条件藏，
@@ -908,7 +912,7 @@ struct ChatView: View {
         guard kbHeight > 0 else { return false }
         let top: CGFloat = store.faceMode
             ? Screen.top + CGFloat(store.role.faceTop)
-            : Screen.top * 0.55
+            : Screen.top + 8
         let height: CGFloat = store.faceMode
             ? CGFloat(store.role.faceSize)
             : stageH
