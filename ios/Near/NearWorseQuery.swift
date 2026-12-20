@@ -2245,15 +2245,27 @@ enum NearWorseQuery {
     // 而且**只存路径字符串**，不存任何文件内容
 
     private static var snapshotURL: URL? {
-        guard let gid = resolvedGroupID,
-              let groupRoot = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: gid) else { return nil }
-        let library = groupRoot.appendingPathComponent("Library")
-        if !FileManager.default.fileExists(atPath: library.path) {
-            try? FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        if let gid = resolvedGroupID,
+           let groupRoot = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: gid) {
+            let library = groupRoot.appendingPathComponent("Library")
+            if !FileManager.default.fileExists(atPath: library.path) {
+                try? FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+            }
+            return library.appendingPathComponent("near-containers.json")
         }
-        return library.appendingPathComponent("near-containers.json")
+        // **App Group 没给（自签被剥 / 装到一半）也得有地方存** —— 退回 App 自己的 Library。
+        // 以前这里 return nil：快照根本不落盘，每次调用都当「没底子」重扫
+        if let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
+            return lib.appendingPathComponent("near-containers.json")
+        }
+        return nil
     }
+
+    /// 快照在钥匙串里的备份（**重装 / 换容器之后还活着**）。
+    /// 主人 12-21：换容器 / 重装后 App Group 里的那份没了 → 只剩 37 个。
+    /// 钥匙串不随 App 删除清掉，拿它兜底把 1735 那份捞回来
+    private static let snapshotKeychainKey = "near.wq.snapshotBackup"
 
     /// 把这次扫描的结果写下来
     static func persistSnapshot(_ list: [Container]) {
@@ -2267,10 +2279,13 @@ enum NearWorseQuery {
         // **只存视图需要的字段** —— 不存 name/parent（能算出来）
         let payload: [String: Any] = [
             "at": Date().timeIntervalSince1970,
+            "complete": snapshotComplete,
             "items": rows
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
             try? data.write(to: url)
+            // 钥匙串也留一份（base64 字符串，Keychain 只吃字符串）
+            Keychain.shared.set(data.base64EncodedString(), for: snapshotKeychainKey)
         }
     }
 
@@ -2282,11 +2297,9 @@ enum NearWorseQuery {
         var list: [Container]
     }
 
-    /// 读上次扫描的结果。没有就 nil（让工具自己决定「要不要现场扫一遍」）
-    static func loadSnapshot() -> Snapshot? {
-        guard let url = snapshotURL,
-              let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    /// 把 JSON 数据解成快照；顺带把「complete」也告诉调用方
+    private static func parseSnapshotData(_ data: Data) -> (Snapshot, Bool)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = obj["items"] as? [[String: Any]] else { return nil }
         let at = Date(timeIntervalSince1970: (obj["at"] as? Double) ?? 0)
         let list: [Container] = items.compactMap { row in
@@ -2296,7 +2309,23 @@ enum NearWorseQuery {
             let nm = (row["name"] as? String) ?? ""
             return Container(path: p, cls: cls, bundleID: bid, appName: nm)
         }
-        return Snapshot(at: at, list: list)
+        return (Snapshot(at: at, list: list), (obj["complete"] as? Bool) ?? false)
+    }
+
+    /// 读上次扫描的结果。没有就 nil（让工具自己决定「要不要现场扫一遍」）
+    static func loadSnapshot() -> Snapshot? {
+        if let url = snapshotURL, let data = try? Data(contentsOf: url),
+           let (snap, complete) = parseSnapshotData(data) {
+            if complete { setSnapshotComplete(true) }
+            return snap
+        }
+        // 文件没了（重装 / 换容器）：从钥匙串的备份里捞回来，顺手把文件写回
+        guard let b64 = Keychain.shared.get(snapshotKeychainKey),
+              let data = Data(base64Encoded: b64),
+              let (snap, complete) = parseSnapshotData(data) else { return nil }
+        if let url = snapshotURL { try? data.write(to: url) }
+        if complete { setSnapshotComplete(true) }
+        return snap
     }
 
     /// 快照多旧算旧（秒）。到点就重扫 —— 主人 2026-12-17 实测：`scanned_at` 是
@@ -2352,9 +2381,20 @@ enum NearWorseQuery {
         //
         // **`full` / 没底子 → 全量扫（从 1 扫到卷尾，分次续扫）**
         // **有底子 → 窗口快刷（清游标，从当前容器附近扫）**
-        let doFull = full || (forceRefresh && !haveBacking)
-        // 全量扫要跑很久（千万级 id）：扔到后台一路续扫，这次只回「已扫到的」
-        if doFull { kickBackgroundFullScan() }
+        //
+        // 12-21 主人报「full=true 没变化，只剩 37」：旧代码只设了 inodeFullScan，
+        // 高水位（上次扫到哪）还留着 → inodeList 的 fullScan 分支接着高水位往前，
+        // 等于没重扫；没底子时也走「当前容器前 5 万」的窗口 → 只剩附近那几个。
+        // 现在：**只要走全量，就先把游标清了从 1 开始**（bg 正在跑时不动它，续扫进度不能丢）
+        let doFull = full || !haveBacking
+        if doFull {
+            if !bgFullScanRunning {
+                resetInodeHighWater()
+                setSnapshotComplete(false)
+            }
+            // 全量扫要跑很久（千万级 id）：扔到后台一路续扫，这次只回「已扫到的」
+            kickBackgroundFullScan()
+        }
         let report = listContainersReport(allowInode: true,
                                           inodeFullReset: forceRefresh && haveBacking,
                                           inodeFullScan: doFull)

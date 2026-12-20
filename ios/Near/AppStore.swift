@@ -1736,9 +1736,9 @@ final class AppStore: ObservableObject {
         let liveActivityKey = key + "|" + text + "|" + characterPhase + "|" + sessionName
         if liveActivityLast != liveActivityKey {
             liveActivityLast = liveActivityKey
-            let ak = key, at = text, ap = characterPhase, asn = sessionName
+            let ak = key, at = text, ap = characterPhase, asid = sessionId, anm = sessionName
             Task { @MainActor in
-                NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, session: asn)
+                NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)
             }
         }
 

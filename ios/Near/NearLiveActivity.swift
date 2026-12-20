@@ -10,6 +10,14 @@ import ActivityKit
 ///
 /// **不抢引擎的真相**：key / text / phase 都是 `AppStore.applyRunState` 算好的，
 /// 这里只搬运，不自己编状态
+///
+/// GPT 复审 bc7e5c3 提的几条已补（12-21）：
+///   · 建活动失败要把 `last` 清掉（不然相同状态永远不再试）+ 20 秒后重试一次
+///   · App 重启后把系统里还在的旧活动**接管**回来（同会话）或收掉（别的会话）
+///   · 换会话时带真 sessionId 比对 → 变了就收旧的开新的（以前拿 sessionName 比对，换会话看不出来）
+///   · App Group 用 `containerURL != nil` 判可用（拿到 UserDefaults 不代表跨进程共享）；
+///     只刷小组件那一条 timeline（`reloadTimelines(ofKind:)`）
+///   · 加 `staleDate`（10 分钟），状态文案截 60 字
 @MainActor
 final class NearLiveActivity {
 
@@ -17,50 +25,101 @@ final class NearLiveActivity {
 
     /// 跟 Widget 扩展约好的 App Group（见 `NearStatusWidget.swift` 的 nearWidgetSuite）
     static let suite = "group.com.near.app.WQ"
+    /// 桌面小组件的 kind（`NearStatusWidget` 的 StaticConfiguration(kind:))
+    static let widgetKind = "NearStatusWidget"
 
     /// **声明成 `AnyObject`**：`Activity<NearActivityAttributes>` 是 16.1 才有的类型，
     /// 这个类本身不能挂 `@available`（调用方按 16.0 部署编译）—— 所以存基类、
     /// 用的时候在 `#available(iOS 16.2, *)` 里转回去
     private var current: AnyObject?
-    /// 上一次同步过的四元组 —— 没变就不惊动系统（引擎分片一来就是几十次）
-    private var last: (key: String, text: String, phase: String, session: String)?
+    /// 上一次同步过的五元组 —— 没变就不惊动系统（引擎分片一来就是几十次）
+    private var last: (key: String, text: String, phase: String, sid: String, name: String)?
+    /// 建活动失败后排重试用的
+    private var pendingRetry: (key: String, text: String, phase: String, sid: String, name: String)?
+    private var retryTask: Task<Void, Never>?
 
     private init() {}
 
-    func sync(key: String, text: String, phase: String, session: String) {
-        if let l = last, l.key == key, l.text == text, l.phase == phase, l.session == session {
+    func sync(key: String, text: String, phase: String, sessionId: String, name: String) {
+        let text = String(text.prefix(60))
+        let name = String(name.prefix(60))
+        let sid = String((sessionId.isEmpty ? name : sessionId).prefix(80))
+        if let l = last, l.key == key, l.text == text, l.phase == phase, l.sid == sid, l.name == name {
             return
         }
-        last = (key, text, phase, session)
+        last = (key, text, phase, sid, name)
 
-        // 桌面小组件那份。自签把 App Group 剥掉时 suiteName 拿到 nil → 跳过，不崩
-        if let d = UserDefaults(suiteName: Self.suite) {
+        // **App Group 真去查容器在不在**（拿到 UserDefaults 不代表两个进程共享同一个）
+        let groupOK = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: Self.suite) != nil
+        if groupOK, let d = UserDefaults(suiteName: Self.suite) {
             d.set(key, forKey: "near.widget.key")
             d.set(text, forKey: "near.widget.text")
-            d.set(session, forKey: "near.widget.session")
+            d.set(name, forKey: "near.widget.session")
+            WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
         }
-        WidgetCenter.shared.reloadAllTimelines()
 
         guard #available(iOS 16.2, *) else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+
+        // **重启后的旧活动**：先接管（同一个会话的那条），别的一律收掉
+        if current == nil {
+            for a in Activity<NearActivityAttributes>.activities {
+                if current == nil, a.attributes.sessionId == sid {
+                    current = a
+                } else {
+                    Task { await a.end(nil, dismissalPolicy: .immediate) }
+                }
+            }
+        }
+
         let state = NearActivityAttributes.ContentState(key: key, text: text, phase: phase)
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
         if key == "running" || key == "waiting" {
             if let a = current as? Activity<NearActivityAttributes> {
-                Task { await a.update(ActivityContent(state: state, staleDate: nil)) }
-            } else {
-                do {
-                    current = try Activity.request(
-                        attributes: NearActivityAttributes(sessionId: session),
-                        content: ActivityContent(state: state, staleDate: nil),
-                        pushType: nil)
-                } catch {
+                if a.attributes.sessionId == sid {
+                    Task { await a.update(content) }
+                } else {
+                    // **换会话了**：旧活动收掉，按新会话重开
                     current = nil
+                    Task { await a.end(nil, dismissalPolicy: .immediate) }
+                    request(content: content, sid: sid, state: state)
                 }
+            } else {
+                request(content: content, sid: sid, state: state)
             }
         } else if current != nil {
             // 跑完 / 失败：把活动收掉（系统也会在 8 小时后自己收）
             let a = current as? Activity<NearActivityAttributes>
             current = nil
             Task { await a?.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    private func request(content: ActivityContent<NearActivityAttributes.ContentState>,
+                         sid: String, state: NearActivityAttributes.ContentState) {
+        do {
+            current = try Activity.request(
+                attributes: NearActivityAttributes(sessionId: sid),
+                content: content, pushType: nil)
+        } catch {
+            // **建失败别当「同步过了」**：清掉 last（下次状态变还能再试），排个 20 秒后的重试
+            current = nil
+            pendingRetry = last
+            last = nil
+            scheduleRetry()
+        }
+    }
+
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self = self else { return }
+            self.retryTask = nil
+            guard let p = self.pendingRetry else { return }
+            self.pendingRetry = nil
+            self.sync(key: p.key, text: p.text, phase: p.phase, sessionId: p.sid, name: p.name)
         }
     }
 }

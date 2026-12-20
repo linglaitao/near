@@ -42,9 +42,12 @@ const rules = {
     && s.includes('dynamicIsland: {') && s.includes('DynamicIslandExpandedRegion')
     && s.includes('compactLeading'),
   appSideActivity: (s) => s.includes('Activity.request(') && s.includes('ActivityContent(state:')
-    && s.includes('reloadAllTimelines()'),
+    && s.includes('reloadTimelines(ofKind:')
+    && s.includes('areActivitiesEnabled')
+    && s.includes('containerURL(forSecurityApplicationGroupIdentifier:')
+    && s.includes('Activity<NearActivityAttributes>.activities'),
   appSideSuite: (s) => s.includes('static let suite = "group.com.near.app.WQ"'),
-  appStoreSync: (s) => s.includes('NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, session: asn)')
+  appStoreSync: (s) => s.includes('NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)')
     && s.includes('Task { @MainActor in') && s.includes('liveActivityLast'),
 };
 
@@ -71,7 +74,7 @@ const cases = [
   {
     name: '④ AppStore 不再调 sync（小组件/灵动岛永远没数据）',
     src: { project, info, attrs, bundle, status, live, appSide,
-           appStore: appStore.replace('NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, session: asn)', 'noop()'),
+           appStore: appStore.replace('NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)', 'noop()'),
            widgetInfo },
     want: { appStoreSync: false },
   },

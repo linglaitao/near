@@ -1,5 +1,6 @@
 import SwiftUI
 import WidgetKit
+import UIKit
 
 /// 桌面小组件读的那把钥匙（App Group）。
 ///
@@ -32,12 +33,18 @@ struct NearWidgetProvider: TimelineProvider {
     }
 
     private func current() -> NearWidgetEntry {
-        let d = UserDefaults(suiteName: nearWidgetSuite)
+        // **App Group 真去查容器在不在**（GPT 复审：拿到 UserDefaults 不代表两进程共享同一个）
+        let groupOK = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: nearWidgetSuite) != nil
+        guard groupOK, let d = UserDefaults(suiteName: nearWidgetSuite) else {
+            return NearWidgetEntry(date: Date(), key: "fail",
+                                   text: "共享数据不可用（App Group 没开）", session: "near")
+        }
         return NearWidgetEntry(
             date: Date(),
-            key: d?.string(forKey: "near.widget.key") ?? "idle",
-            text: d?.string(forKey: "near.widget.text") ?? "还没对话",
-            session: d?.string(forKey: "near.widget.session") ?? "near"
+            key: d.string(forKey: "near.widget.key") ?? "idle",
+            text: d.string(forKey: "near.widget.text") ?? "还没对话",
+            session: d.string(forKey: "near.widget.session") ?? "near"
         )
     }
 }
@@ -74,7 +81,8 @@ struct NearStatusWidgetView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .nearWidgetBackground(Color(red: 0.98, green: 0.98, blue: 0.99))
+        // 动态系统底色（浅色白 / 深色黑）—— 之前写死浅色，深色模式下字是浅色贴浅底
+        .nearWidgetBackground(Color(UIColor.systemBackground))
     }
 
     private var tint: Color {
