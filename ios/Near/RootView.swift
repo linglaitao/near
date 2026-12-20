@@ -218,9 +218,13 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 4) {
-                studioTab("会话", symbol: "bubble.left", target: .chat)
-                studioTab("角色", symbol: "person.crop.square", target: .look)
-                studioTab("设置", symbol: "gearshape", target: .more)
+                studioTab("JINE", glyph: .chat, target: .chat)
+                studioTab("角色", glyph: .heart, target: .look)
+                studioTab("设置", glyph: .gear, target: .more)
+                TimelineView(.everyMinute) { tick in
+                    Text(tick.date, style: .time).font(.studio(12)).foregroundStyle(StudioPalette.ink)
+                }
+                    .padding(.horizontal, 6).frame(height: 34).background(StudioPanel(recessed: true))
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
             .background(StudioPalette.title)
@@ -237,19 +241,19 @@ struct RootView: View {
         .font(.studio())
     }
 
-    private func studioTab(_ title: String, symbol: String, target: AppTab) -> some View {
+    private func studioTab(_ title: String, glyph: StudioGlyph, target: AppTab) -> some View {
         Button {
             Haptics.select()
             tab = target
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: symbol)
-                Text(title).font(.studio(15, relativeTo: .caption))
+                StudioIcon(glyph: glyph)
+                Text(title).font(.studio(12))
             }
-            .font(.system(.caption, design: .monospaced, weight: .semibold))
             .foregroundStyle(StudioPalette.ink)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.raised, edge: tab == target ? StudioPalette.pink : StudioPalette.edge))
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.raised,
+                                    recessed: tab == target))
         }
         .buttonStyle(StudioPress())
         .accessibilityAddTraits(tab == target ? .isSelected : [])

@@ -1,31 +1,11 @@
 import SwiftUI
 
-struct StudioShortcut: View {
-    let icon: String
-    let title: String
-    let fill: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 15, weight: .medium))
-                    .frame(width: 30, height: 26).background(StudioPanel(fill: fill))
-                Text(title).font(.studio(12, relativeTo: .caption2)).lineLimit(1)
-            }
-            .foregroundStyle(StudioPalette.ink).frame(minWidth: 44, minHeight: 48)
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-}
-
 struct StudioActivityBanner: View {
     let phase: String
     let busy: Bool
     let tool: Bool
     let browsing: Bool
     @State private var finished = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bannerColor: Color {
         if phase == "fail" { return StudioPalette.chat[0] }
@@ -45,28 +25,22 @@ struct StudioActivityBanner: View {
     }
 
     var body: some View {
-        ZStack {
+        Group {
             if !caption.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: phase == "fail" ? "exclamationmark.triangle" : "waveform")
-                        .font(.system(size: 16))
-                    Text(caption).font(.studio(14, relativeTo: .caption)).lineLimit(1)
-                        .foregroundStyle(StudioPalette.edge).padding(.horizontal, 3)
-                        .background(phase == "fail" ? StudioPalette.paper : Color.clear)
+                HStack(spacing: 3) {
+                    StudioIcon(glyph: .star, size: 16)
+                    Text(caption).font(.studio(12))
                 }
-                .foregroundStyle(StudioPalette.ink)
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(StudioPanel(fill: bannerColor))
-                .id(caption)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .padding(4).foregroundStyle(StudioPalette.ink)
+                .background(bannerColor)
+                .overlay(Rectangle().strokeBorder(StudioPalette.edge))
             }
         }
-        .animation(reduceMotion || !Motion.animEnabled ? nil : .easeOut(duration: 0.25), value: caption)
-        .onChange(of: busy) { running in finished = !running && phase == "idle" }
+        .onChange(of: busy) { active in finished = !active && phase == "idle" }
         .task(id: finished) {
             guard finished else { return }
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if !Task.isCancelled { finished = false }
+            do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+            finished = false
         }
     }
 }
@@ -76,23 +50,46 @@ struct StudioBoot: View {
         ZStack {
             StudioWallpaper().ignoresSafeArea()
             VStack(spacing: 0) {
-                StudioTitleBar(title: "NEAR.EXE", symbol: "desktopcomputer", trailing: "LIVE")
-                VStack(spacing: 12) {
-                    Image(systemName: "heart.text.square.fill")
-                        .font(.system(size: 44)).foregroundStyle(StudioPalette.pink)
-                    Text("心动直播间").font(.studio(26, relativeTo: .title))
-                    HStack(spacing: 3) {
-                        ForEach(0..<12, id: \.self) { index in
-                            Rectangle().fill(index < 6 ? StudioPalette.pink : StudioPalette.raised)
-                                .frame(width: 11, height: 8)
-                        }
-                    }.accessibilityHidden(true)
-                }.padding(28)
+                StudioTitleBar(title: "NEAR.EXE", trailing: "START")
+                StudioArt.room.aspectRatio(348.0 / 227, contentMode: .fit)
+                    .overlay { StudioArt.wave.scaledToFit() }
+                HStack {
+                    Text("心动直播间")
+                    Spacer()
+                    Text("点击跳过 >>")
+                }.padding(8).font(.studio(12)).foregroundStyle(StudioPalette.ink)
+            }.modifier(StudioWindow()).frame(maxWidth: 348).padding(14)
+        }.contentShape(Rectangle())
+    }
+}
+
+private struct StudioDialog<BodyContent: View>: View {
+    let title: String
+    @Binding var presented: Bool
+    @ViewBuilder var contents: () -> BodyContent
+
+    private var dialogBody: some View {
+        VStack(alignment: .leading, spacing: 4) { contents() }
+            .frame(maxWidth: .infinity).padding(7)
+    }
+
+    var body: some View {
+        ZStack {
+            StudioPalette.edge.opacity(0.32).ignoresSafeArea()
+                .onTapGesture { presented = false }
+            VStack(spacing: 0) {
+                StudioTitleBar(title: title, close: { presented = false })
+                ViewThatFits(in: .vertical) {
+                    dialogBody.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { dialogBody }
+                }
             }
-            .frame(maxWidth: 286)
-            .modifier(StudioWindow())
-            .foregroundStyle(StudioPalette.ink)
+            .font(.studio(12)).foregroundStyle(StudioPalette.ink)
+            .buttonStyle(StudioPress())
+            .modifier(StudioWindow()).frame(maxWidth: 338).padding(12)
+            .accessibilityAddTraits(.isModal)
         }
+        .accessibilityAction(.escape) { presented = false }
     }
 }
 
@@ -110,38 +107,25 @@ struct StudioEditWindow: ViewModifier {
             content.disabled(presented).accessibilityHidden(presented)
                 .overlay {
                     if presented {
-                        ZStack {
-                            Color.black.opacity(0.65).ignoresSafeArea()
-                                .onTapGesture { presented = false }
-                            VStack(spacing: 0) {
-                                StudioTitleBar(title: title, symbol: "pencil", trailing: "EDIT")
-                                VStack(alignment: .leading, spacing: 12) {
-                                    if !message.isEmpty { Text(message).font(.studio(14)) }
-                                    Group {
-                                        if secret { SecureField(prompt, text: $value) }
-                                        else { TextField(prompt, text: $value) }
-                                    }
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .padding(12).background(StudioPalette.inset)
-                                    .overlay(Rectangle().strokeBorder(StudioPalette.ink))
-                                    .onSubmit { commit() }
-                                    HStack(spacing: 12) {
-                                        Button { presented = false } label: {
-                                            Text("取消").frame(maxWidth: .infinity, minHeight: 44)
-                                                .background(StudioPanel(fill: StudioPalette.inset))
-                                        }
-                                        Button(action: commit) {
-                                            Text("保存").frame(maxWidth: .infinity, minHeight: 44)
-                                                .background(StudioPanel(fill: StudioPalette.ocean))
-                                        }
-                                    }.buttonStyle(.plain)
-                                }.padding(16)
+                        StudioDialog(title: title, presented: $presented) {
+                            if !message.isEmpty { Text(message).padding(4) }
+                            Group {
+                                if secret { SecureField(prompt, text: $value) }
+                                else { TextField(prompt, text: $value) }
                             }
-                            .font(.studio()).foregroundStyle(StudioPalette.ink)
-                            .frame(maxWidth: 344).modifier(StudioWindow()).padding(20)
-                            .accessibilityAddTraits(.isModal)
-                            .accessibilityAction(.escape) { presented = false }
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .padding(10).background(StudioPanel(recessed: true))
+                            .onSubmit { commit() }
+                            HStack(spacing: 4) {
+                                Button { presented = false } label: {
+                                    Text("取消").frame(maxWidth: .infinity, minHeight: 40)
+                                        .background(StudioPanel(fill: StudioPalette.title))
+                                }
+                                Button(action: commit) {
+                                    Text("保存").frame(maxWidth: .infinity, minHeight: 40)
+                                        .background(StudioPanel(fill: StudioPalette.accent))
+                                }
+                            }
                         }
                     }
                 }
@@ -176,9 +160,7 @@ struct StudioContext<Items: View, Preview: View>: ViewModifier {
                     presented = true
                 })
                 .accessibilityAction(named: "操作菜单") { presented = true }
-                .sheet(isPresented: $presented) {
-                    StudioMenuSheet(presented: $presented, items: items)
-                }
+                .modifier(StudioActions(presented: $presented, items: items))
         } else if Preview.self == EmptyView.self {
             content.contextMenu(menuItems: items)
         } else {
@@ -208,39 +190,32 @@ struct StudioMenuButtonStyle: PrimitiveButtonStyle {
             presented = false
         } label: {
             configuration.label
-                .font(.studio(16)).foregroundStyle(configuration.role == .destructive ? Palette.fail : StudioPalette.ink)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .font(.studio(12)).foregroundStyle(configuration.role == .destructive ? Palette.fail : StudioPalette.ink)
+                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
                 .padding(.horizontal, 14)
                 .background(StudioPanel(fill: StudioPalette.inset))
-        }.buttonStyle(.plain)
+        }.buttonStyle(StudioPress())
     }
 }
 
-struct StudioMenuSheet<Items: View>: View {
+// Invoke the action after dismissal so it can safely present another window.
+private struct StudioActions<Items: View>: ViewModifier {
     @Binding var presented: Bool
     let items: () -> Items
     @State private var pending: (() -> Void)?
 
-    var body: some View {
-        ZStack {
-            StudioWallpaper().ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 10) {
-                    StudioTitleBar(title: "操作菜单", symbol: "list.bullet", trailing: "MENU")
-                    items().buttonStyle(StudioMenuButtonStyle(presented: $presented, pending: $pending))
-                    Button { presented = false } label: {
-                        Text("关闭").font(.studio()).foregroundStyle(StudioPalette.ink)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(StudioPanel(fill: StudioPalette.ocean))
-                    }.buttonStyle(.plain)
-                }.padding(20)
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .onDisappear {
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $presented, onDismiss: {
             let action = pending
             pending = nil
             action?()
+        }) {
+            ZStack {
+                StudioWallpaper().ignoresSafeArea()
+                StudioDialog(title: "操作菜单", presented: $presented) {
+                    items().buttonStyle(StudioMenuButtonStyle(presented: $presented, pending: $pending))
+                }
+            }
         }
     }
 }
@@ -252,10 +227,8 @@ struct StudioMenu<Items: View, Trigger: View>: View {
     var body: some View {
         if VisualTheme.isStudio {
             Button { presented = true } label: { label() }
-                .buttonStyle(.plain)
-                .sheet(isPresented: $presented) {
-                    StudioMenuSheet(presented: $presented, items: items)
-                }
+                .buttonStyle(StudioPress())
+                .modifier(StudioActions(presented: $presented, items: items))
         } else {
             Menu(content: items, label: label)
         }

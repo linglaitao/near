@@ -203,7 +203,7 @@ struct ChatView: View {
 
     /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
     /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
-    private var composerBottom: CGFloat { 12 }
+    private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
 
     /// 消息区底部要空出来的高度，正好等于输入条那一条占的地方。
     /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
@@ -587,65 +587,78 @@ struct ChatView: View {
         }
     }
 
+    @State private var stageClosed = false
+    @State private var stageCollapsed = false
+    @State private var stageLarge = false
+
     private var studioPageContent: some View {
-        ZStack {
-            StudioWallpaper().ignoresSafeArea()
-            VStack(spacing: 5) {
-                HStack(spacing: 5) {
-                    StudioControl(symbol: "line.3.horizontal", label: "会话列表") {
-                        store.showSessions = true
+        GeometryReader { desktop in
+            let available = desktop.size.height - Screen.top
+            let normal = min(354, desktop.size.width * 0.65 + 48, available * 0.52)
+            let expanded = min(available * 0.72, available - 116)
+            let openHeight = kbHeight > 0 ? min(132, available - 132) : (stageLarge ? expanded : normal)
+            ZStack {
+                StudioWallpaper().ignoresSafeArea()
+                VStack(spacing: 6) {
+                    if !stageClosed {
+                        StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
+                                    openBrowser: expandProjection,
+                                    rename: { renameDraft = store.sessionName; showRename = true },
+                                    minimized: projectionMinimized, collapsed: $stageCollapsed,
+                                    large: $stageLarge, closed: $stageClosed)
+                            .transformPreference(StudioDock.self) { anchor in
+                                if showPlus || showModePanel || showWorkspacePicker || showRename ||
+                                    store.approval != nil || store.userQuestion != nil { anchor = nil }
+                            }
+                            .frame(height: stageCollapsed ? 42 : max(42, openHeight))
                     }
-                    HStack(spacing: 4) {
-                        Text("NEAR").font(.studio(19, relativeTo: .headline)).foregroundStyle(StudioPalette.pink)
-                        Text("LIVE").font(.studio(14, relativeTo: .caption)).foregroundStyle(StudioPalette.cyan)
-                    }
-                    .foregroundStyle(StudioPalette.ink)
-                    Spacer(minLength: 0)
-                    Button { showUsageSheet = true } label: {
-                        Text(store.usageFraction.map { "CTX \(Int(($0 * 100).rounded()))%" } ?? "CTX —")
-                            .font(.studio(13, relativeTo: .caption2))
-                            .foregroundStyle(StudioPalette.gold)
-                            .frame(minWidth: 66, minHeight: 30).background(StudioPanel(fill: StudioPalette.inset))
-                    }
-                    .buttonStyle(StudioPress())
-                    .accessibilityLabel("查看上下文用量")
-                    StudioControl(symbol: "gearshape", label: "设置") { openSettings("home") }
-                }
-                StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
-                            openBrowser: expandProjection,
-                            rename: { renameDraft = store.sessionName; showRename = true },
-                            minimized: projectionMinimized)
-                    .transformPreference(StudioDock.self) { anchor in
-                        if showPlus || showModePanel || showWorkspacePicker || showRename ||
-                            store.approval != nil || store.userQuestion != nil { anchor = nil }
-                    }
-                    .frame(height: kbHeight > 0 ? min(166, max(67, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
-                    .clipped()
-                VStack(spacing: 0) {
-                    StudioTitleBar(title: "JINE  /  工作记录", symbol: "bubble.left.and.bubble.right", trailing: store.busy ? "RUN" : "READY")
-                    if store.isEmptySession {
-                        VStack(spacing: 7) {
-                            Text("今天想一起做什么？").font(.studio(17)).foregroundStyle(StudioPalette.cyan)
-                            Text("NEAR  /  等待消息…")
-                                .font(.system(.caption)).foregroundStyle(StudioPalette.muted)
+                    VStack(spacing: 0) {
+                        jineBar
+                        if store.isEmptySession {
+                            HStack(alignment: .top, spacing: 6) {
+                                StudioArt.ame.frame(width: 28, height: 29)
+                                Text("今天想一起做什么？")
+                                    .font(.studio(12)).foregroundStyle(StudioPalette.ink)
+                                    .padding(9).background(StudioBubble(mine: false))
+                            }.padding(9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        } else {
+                            messageLayer
                         }
-                        .foregroundStyle(StudioPalette.ink)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        messageLayer
                     }
+                    .clipped().modifier(StudioWindow(animateOpening: false))
                 }
-                .layoutPriority(1)
-                .modifier(StudioWindow())
+                .padding(.horizontal, 5).padding(.top, Screen.top + 3).padding(.bottom, 4)
+                if showJumpBottom && !showPlus { jumpBottomButton.zIndex(9) }
+                approvalLayer.zIndex(30)
+                questionLayer.zIndex(31)
             }
-            .padding(.horizontal, 7)
-            .padding(.top, Screen.top + 3)
-            .padding(.bottom, 3)
-            if showJumpBottom && !showPlus { jumpBottomButton.zIndex(9) }
-            approvalLayer.zIndex(30)
-            questionLayer.zIndex(31)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+    }
+
+    private var jineBar: some View {
+        HStack(spacing: 4) {
+            StudioIcon(glyph: .chat, size: 12).padding(.leading, 7)
+            Text("JINE")
+            if stageClosed {
+                Button { stageClosed = false } label: {
+                    Text("打开直播").padding(.horizontal, 5).frame(height: 26)
+                        .background(StudioPanel(fill: StudioPalette.accent))
+                }
+            }
+            Spacer(minLength: 0)
+            Button { showUsageSheet = true } label: {
+                Text(store.usageFraction.map { "CTX \(Int(($0 * 100).rounded()))%" } ?? "CTX —")
+                    .frame(minWidth: 58, minHeight: 26)
+                    .background(StudioPanel(fill: StudioPalette.ocean))
+            }.accessibilityLabel("查看上下文用量")
+            Button { store.showSessions = true } label: { StudioKey(glyph: .folder) }
+                .accessibilityLabel("会话列表")
+            Button { openSettings("home") } label: { StudioKey(glyph: .gear) }
+                .accessibilityLabel("设置")
+        }
+        .buttonStyle(StudioPress()).font(.studio(12)).foregroundStyle(StudioPalette.ink)
+        .frame(height: 26).background(StudioPalette.title)
     }
 
     private var standardPageContent: some View {
@@ -1634,14 +1647,12 @@ struct ChatView: View {
     /// 折叠判定：callout 一行大约 18~20 个汉字
 
     private func bubble(_ m: ChatMessage) -> some View {
-        return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
+        return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: studioTheme ? 2 : 7) {
         if studioTheme {
             HStack(spacing: 6) {
-                Rectangle().fill(m.role == .me ? StudioPalette.pink : StudioPalette.cyan)
-                    .frame(width: 6, height: 6)
+                if m.role != .me { StudioArt.ame.frame(width: 19, height: 20) }
                 Text(m.role == .me ? "YOU" : "NEAR")
-                    .font(.studio(13, relativeTo: .caption2))
-                    .foregroundStyle(StudioPalette.muted)
+                    .font(.studio(12)).foregroundStyle(StudioPalette.ink)
                 if m.origin == .local {
                     Text(m.createdAt, style: .time)
                         .font(.studio(12, relativeTo: .caption2)).foregroundStyle(StudioPalette.muted)
@@ -1670,9 +1681,9 @@ struct ChatView: View {
             // 她一条回复说了什么，本来就该完整摆在那儿 —— 读一半还得点一下，
             // 而且折叠之后复制/选择文本都对不上眼睛看到的。长就长，滚动就是了
             VStack(alignment: .leading, spacing: 0) {
-                RichText(text: m.text, role: m.role, font: studioTheme ? .studio(16, relativeTo: .callout) : nil)
+                RichText(text: m.text, role: m.role, font: studioTheme ? .studio(12, relativeTo: .callout) : nil)
             }
-                .lineSpacing(studioTheme ? 3 : 5.6)
+                .lineSpacing(studioTheme ? 1 : 5.6)
                 // **字色跟气泡底色配套。**
                 // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
                 // 以前是蓝底配深字。她的回复还是透明底 + 深字
@@ -2971,7 +2982,7 @@ struct ChatView: View {
             if Self.statusBarOn { statusDock }
             connectionHint
             inputBar
-                .padding(.horizontal, 17)
+                .padding(.horizontal, studioTheme ? 5 : 17)
         }
         .padding(.top, 8)
         // **底部只留这一条缝，且键盘弹出时缩成 0。**
@@ -3265,7 +3276,7 @@ struct ChatView: View {
 
     /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
     private var inputBar: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: studioTheme ? 4 : 10) {
             Button {
                 // **这个是开关，不是「只开」。**
                 //
@@ -3298,12 +3309,17 @@ struct ChatView: View {
                     //
                     // **`interactive: true` 得显式写。** 默认值已改成 false
                     // （装饰玻璃不该逐帧跟手），加号这颗是真要按压反馈的
-                    GlassSurface(radius: 22, thin: false, interactive: true,
-                                 glassID: "plusMorph", glassNS: plusNS)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: showPlus ? "xmark" : "plus")
-                        .font(.system(.callout, weight: .medium))
-                        .foregroundStyle(Palette.iconGray)
+                    if studioTheme {
+                        StudioIcon(glyph: showPlus ? .close : .plus)
+                            .frame(width: 40, height: 40).background(StudioPanel(fill: StudioPalette.title))
+                    } else {
+                        GlassSurface(radius: 22, thin: false, interactive: true,
+                                     glassID: "plusMorph", glassNS: plusNS)
+                            .frame(width: 44, height: 44)
+                        Image(systemName: showPlus ? "xmark" : "plus")
+                            .font(.system(.callout, weight: .medium))
+                            .foregroundStyle(Palette.iconGray)
+                    }
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -3317,14 +3333,16 @@ struct ChatView: View {
             // 而是插进当前那一轮 —— 不写出来的话，主人会以为发送框坏了
             TextField(store.busy ? "插一句进去（回车）" : "和她说点什么",
                       text: $store.input, axis: .vertical)
-                .font(.system(.callout))
+                .font(studioTheme ? .studio(12) : .system(.callout))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1...5)
                 .fixedSize(horizontal: false, vertical: true)
                 .focused($inputFocused)
                 .submitLabel(.send)
                 .onSubmit { sendWithAttachments() }
-                .padding(.vertical, 4)
+                .padding(.vertical, studioTheme ? 9 : 4)
+                .padding(.horizontal, studioTheme ? 7 : 0)
+                .background { if studioTheme { StudioPanel(recessed: true) } }
 
             Button {
                 // **忙的时候这颗按钮一分为二。**
@@ -3346,18 +3364,26 @@ struct ChatView: View {
                 // 忙、且框里有字：这颗键是「插一句」，换成箭头；忙且空着才是停止
                 let showsSend = !store.busy || hasDraft
                 ZStack {
-                    Circle()
-                        .fill(showsSend
-                              ? (sendBlocked ? Palette.dotGray : Palette.iconDeep)
-                              : Palette.fail)
-                        .frame(width: 34, height: 34)
-                        .shadow(
-                            color: (showsSend ? Palette.inkDeep : Palette.fail).opacity(0.25),
-                            radius: 6, x: 0, y: 4
-                        )
-                    Image(systemName: showsSend ? Icon.send : Icon.stop)
-                        .font(.system(.caption2, weight: .bold))
-                        .foregroundStyle(.white)
+                    if studioTheme {
+                        Text(showsSend ? (store.busy ? "插话" : "发送") : "停止")
+                            .font(.studio(12)).foregroundStyle(StudioPalette.ink)
+                            .frame(width: 44, height: 40)
+                            .background(StudioPanel(fill: showsSend ? StudioPalette.accent : StudioPalette.title))
+                            .opacity(sendBlocked ? 0.55 : 1)
+                    } else {
+                        Circle()
+                            .fill(showsSend
+                                  ? (sendBlocked ? Palette.dotGray : Palette.iconDeep)
+                                  : Palette.fail)
+                            .frame(width: 34, height: 34)
+                            .shadow(
+                                color: (showsSend ? Palette.inkDeep : Palette.fail).opacity(0.25),
+                                radius: 6, x: 0, y: 4
+                            )
+                        Image(systemName: showsSend ? Icon.send : Icon.stop)
+                            .font(.system(.caption2, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -3378,10 +3404,10 @@ struct ChatView: View {
                 return hasDraft ? "插一句进当前这轮" : "停止这一轮"
             }())
         }
-        .padding(.leading, 10)
+        .padding(.leading, studioTheme ? 2 : 10)
         .padding(.trailing, 6)
-        .padding(.vertical, 8)
-        .frame(minHeight: 50)
+        .padding(.vertical, studioTheme ? 2 : 8)
+        .frame(minHeight: studioTheme ? 48 : 50)
         .animation(Motion.spring(response: 0.2, dampingFraction: 0.86), value: store.busy)
         // 椭圆胶囊，跟底栏一个厚度
         .background(
@@ -3636,7 +3662,7 @@ struct ChatView: View {
 
             VStack(spacing: 14) {
                 if studioTheme {
-                    StudioTitleBar(title: "附件和会话选项", symbol: "paperclip", trailing: "TOOLS")
+                    StudioTitleBar(title: "附件和会话选项", trailing: "TOOLS")
                 } else {
                     Capsule()
                     .fill(Palette.knobOff)

@@ -99,3 +99,15 @@ assert.match(projection, /!minimized && !expanded/)
 assert.match(projection, /StudioWindow\(animateOpening: false\)/)
 assert.equal(chat.match(/guard !studioTheme else \{ return \}\s+bridge\.gaze/g)?.length, 3)
 console.log('Studio floating browser checks passed')
+
+for (const [name, width, height] of [['Room', 348, 227], ['Ame', 28, 29]]) {
+  const png = readFileSync(new URL('../ios/Resources/StudioCast/' + name + '.png', import.meta.url))
+  assert.equal(png.subarray(1, 4).toString(), 'PNG')
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width, height])
+  assert.ok(theme.includes('load("' + name + '")'))
+}
+assert.match(theme, /\.padding\(2\).background\(StudioPalette.edge\)\s+\.padding\(4\).background\(StudioPalette.rim\)\s+\.padding\(2\).background\(StudioPalette.edge\)/)
+assert.match(theme, /frame\(width: 27, height: 27\)/)
+assert.match(theme, /closed = true/)
+assert.match(chat, /Button \{ stageClosed = false \}/)
+console.log('Studio pixel art, borders and restore action passed')
