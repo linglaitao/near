@@ -212,6 +212,7 @@ struct RootView: View {
         }
         .background(StudioWallpaper().ignoresSafeArea())
         .tint(StudioPalette.accent)
+        .font(.studio())
     }
 
     private func studioTab(_ title: String, symbol: String, target: AppTab) -> some View {

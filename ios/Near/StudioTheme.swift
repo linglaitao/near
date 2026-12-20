@@ -15,6 +15,12 @@ enum VisualTheme: String, CaseIterable, Identifiable {
     static var isStudio: Bool { current == .studio }
 }
 
+extension Font {
+    static func studio(_ size: CGFloat = 16, relativeTo style: Font.TextStyle = .body) -> Font {
+        .custom("Fusion-Pixel-12px-Prop-zh-Hans-Regular", size: size, relativeTo: style)
+    }
+}
+
 enum StudioPalette {
     static let ink = Color(hex: 0x403354)
     static let muted = Color(hex: 0x70617F)
@@ -64,9 +70,9 @@ struct StudioTitleBar: View {
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: symbol).font(.system(size: 11, weight: .bold))
-            Text(title).font(.system(.caption, design: .monospaced, weight: .bold))
+            Text(title).font(.studio(15, relativeTo: .caption)).lineLimit(1)
             Rectangle().fill(StudioPalette.ink.opacity(0.13)).frame(height: 1)
-            Text(trailing).font(.system(size: 9, weight: .bold, design: .monospaced))
+            Text(trailing).font(.studio(12, relativeTo: .caption2))
         }
         .foregroundStyle(StudioPalette.ink)
         .padding(.horizontal, 10)
@@ -176,7 +182,7 @@ struct StudioStage: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "heart.fill").font(.system(size: 10))
-                Text(store.sessionName).lineLimit(1)
+                Text(store.sessionName).font(.studio(15, relativeTo: .caption)).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(store.busy ? "ON AIR" : "STAND BY")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -225,7 +231,7 @@ struct StudioStage: View {
             HStack(spacing: 6) {
                 Rectangle().fill(store.busy ? StudioPalette.accent : StudioPalette.muted)
                     .frame(width: 5, height: 5)
-                Text(status).lineLimit(1)
+                Text(status).font(.studio(13, relativeTo: .caption)).lineLimit(1)
                 Spacer(minLength: 0)
                 Text("♡ NEAR").font(.system(size: 9, design: .monospaced))
             }
@@ -250,11 +256,18 @@ struct StudioStage: View {
         return "在这里，陪你把事情做好。"
     }
 
+    // Stage settings never overwrite the user's Near model or saved position.
+    private var stageRole: CharacterSettings {
+        var role = store.role
+        role.character = .big
+        return role
+    }
+
     private var character: some View {
         ZStack(alignment: .bottom) {
             StudioRoomBackdrop()
             if store.showCharacter {
-                Live2DView(character: store.role.character, settings: store.role,
+                Live2DView(character: .big, settings: stageRole,
                            command: store.command, faceMode: false, bridge: bridge,
                            onReady: { _ in
                                store.characterReady = true

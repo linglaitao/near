@@ -594,8 +594,8 @@ struct ChatView: View {
                         store.showSessions = true
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("NEAR LIVE").font(.system(.headline, design: .monospaced, weight: .bold))
-                        Text("你的个人 Agent 直播间").font(.system(.caption2))
+                        Text("NEAR LIVE").font(.studio(20, relativeTo: .headline))
+                        Text("心动直播间").font(.studio(13, relativeTo: .caption))
                     }
                     .foregroundStyle(StudioPalette.ink)
                     Spacer(minLength: 0)
