@@ -143,9 +143,21 @@ final class NearSandboxScan: ObservableObject {
             // **只传纯值进后台**：这里没有视图，也不该捕获视图
             let allow = allowInode
             let reset = fullReset
-            let result = await Task.detached(priority: .userInitiated) {
-                NearWorseQuery.listContainersReport(allowInode: allow, inodeFullReset: reset)
-            }.value
+            // **不许 `await Task.detached { … }.value`。**
+            //
+            // 本类是 @MainActor —— `Task { }` 也继承主 actor，而 `await task.value`
+            // 是**占着当前线程干等**的（崩溃日志里主线程就卡在
+            // `swift_task_future_waitImpl`）。全盘扫动辄十几秒 → 主线程一直不回去
+            // → 10 秒后系统以 0x8BADF00D「scene-update watchdog transgression」
+            // 把 App 打死（12-16 那份 Near-…-125501.ips 就是它，线程 1 还在 fsgetpath）。
+            //
+            // 改用 continuation：真挂起（让出主线程），扫完再回主线程接着写状态
+            let result: (list: Fallible<[NearWorseQuery.Container]>, trail: [String]) =
+                await withCheckedContinuation { (cont: CheckedContinuation<(list: Fallible<[NearWorseQuery.Container]>, trail: [String]), Never>) in
+                    Task.detached(priority: .userInitiated) {
+                        cont.resume(returning: NearWorseQuery.listContainersReport(allowInode: allow, inodeFullReset: reset))
+                    }
+                }
             guard let self else { return }
             // **这一趟过气了就别写。** 取消后 `concurrentPerform` 还在后台跑，
             // 跑完回来要是照写，就会把「新一趟」的进度/结果盖掉
