@@ -123,6 +123,10 @@ struct ChatView: View {
     /// 而且是「变了才写 @State」—— 每帧写一次就回到 ui-freeze 那条教训了。
     /// 回到贴底自动收掉；点它 = 把 `followBottom` 放回 true 并滚到底
     @State private var showJumpBottom = false
+    /// 点「一键到底」的计数 —— 按钮住在最外层 ZStack（zIndex 9），
+    /// 滚 ScrollView 的 proxy 在 messageLayer 里，于是用这个当信物：
+    /// 按钮 += 1 → messageLayer 的 onChange 收到就去 scrollTo("bottom")
+    @State private var jumpBottomTick = 0
 
     @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
@@ -661,6 +665,19 @@ struct ChatView: View {
             // 都住在 `BrowserThumbView` 里，只有它自己重算
             browserThumb
                 .zIndex(6)
+
+            // **一键滑到最底部（浮按钮）。**
+            //
+            // **搬到 pageContent 这一层了（zIndex 9），不再住 messageLayer(2) 里。**
+            // 主人 12-21：「有时候点不动，像穿过去点到聊天页后面」——它以前在消息层里，
+            // 同屏压在它上面的角色层(3) / 浏览器小窗(6) 随便哪层先吃到触摸，按钮就空点。
+            // 现在它是最上面那层里的一颗按钮（除审批/提问卡以外没人压得住它）
+            if showJumpBottom {
+                if !showPlus {
+                    jumpBottomButton
+                        .zIndex(9)
+                }
+            }
 
             // **输入条不再叠在 ZStack 里。**
             //
@@ -1401,44 +1418,48 @@ struct ChatView: View {
             .onTapGesture {
                 inputFocused = false
             }
+            // **一键到底的按钮在外层了**（pageContent 的 ZStack / zIndex 9）——
+            // 它点一下把 `jumpBottomTick` +1，这边接着滚
+            .onChange(of: jumpBottomTick) { _ in
+                withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // **一键滑到最底部。** 翻上去看历史才冒出来（`distance > 160`）；
-            // 点它 = 恢复「跟着流式走」并滚到底。
-            //
-            // **摆底部居中，不放右下角**：右下角被浏览器小窗（`browserThumb`，
-            // zIndex 6，比整块消息层 2 高）占着 —— 同屏时按钮会被它整个盖住。
-            // 包一层 ZStack 只为撑宽居中：ZStack 自己不带 contentShape，
-            // 透明的地方不抢滚动；直接把 frame 撑在 Button 上会多出大片可点区
-            if showJumpBottom {
-                ZStack {
-                    Button {
-                        Haptics.tap()
-                        scrollYRef.followBottom = true
-                        scrollYRef.jumpingToBottom = true
-                        withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down.to.line")
-                            .font(.system(.footnote, weight: .semibold))
-                            .foregroundStyle(Palette.ink)
-                            .glassCircle(40)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(GlassPressStyle())
-                    .accessibilityLabel("滑到最底部")
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.bottom, 12)
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
-            }
             }   // ZStack
             }   // GeometryReader
         }
         .frame(maxHeight: .infinity)
         .allowsHitTesting(!showPlus)
+    }
+
+    /// 一键到底的浮动按钮本体（住在 pageContent 的 ZStack 里，zIndex 9 —— 见那边的注释）。
+    ///
+    /// - **别把它挪回 messageLayer**：那边 zIndex 是 2，同屏的角色层(3) / 小窗(6) 会先吃触摸
+    /// - 滚 ScrollView 的 proxy 在 messageLayer 里 → 点一下 `jumpBottomTick += 1` 告诉它去滚
+    /// - 只做淡入、不做缩放过渡：scale 期间命中区跟着缩，刚冒出来那一下容易点空
+    private var jumpBottomButton: some View {
+        ZStack(alignment: .bottom) {
+            Button {
+                Haptics.tap()
+                scrollYRef.followBottom = true
+                scrollYRef.jumpingToBottom = true
+                jumpBottomTick &+= 1
+            } label: {
+                Image(systemName: "arrow.down.to.line")
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .glassCircle(40)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GlassPressStyle())
+            .accessibilityLabel("滑到最底部")
+            .padding(.bottom, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .transition(.opacity)
     }
 
     // MARK: - 历史的上边界（加载中 / 到底了 / 拉不到）
