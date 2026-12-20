@@ -624,11 +624,6 @@ final class AppStore: ObservableObject {
     @Published var showCharacter: Bool = (UserDefaults.standard.object(forKey: "near.showCharacter") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(showCharacter, forKey: "near.showCharacter") }
     }
-    /// 陀螺仪联动开关（默认开）：手机歪她的视线跟着偏、晃了会晕。
-    /// 关掉就不读传感器（NearMotion.handle 里看这个键）
-    @Published var gyroOn: Bool = (UserDefaults.standard.object(forKey: "near.gyroOn") as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(gyroOn, forKey: "near.gyroOn") }
-    }
     @Published var characterError: String? = nil
     @Published var command: CharacterCommand? = nil
     /// 从模型里读出来的可用动作 / 表情，调试指令拿它做匹配

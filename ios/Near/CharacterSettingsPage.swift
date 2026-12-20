@@ -95,9 +95,6 @@ struct CharacterSettingsPage: View {
                     switchLine("显示角色", desc: "关掉就只剩聊天，Live2D 整个不加载",
                                on: $store.showCharacter)
                     divider
-                    switchLine("陀螺仪联动", desc: "手机歪她的视线跟着偏；晃得狠了会晕。关掉就不读传感器",
-                               on: $store.gyroOn)
-                    divider
                     sliderRow("角色大小", value: $store.role.scale, range: 10...300, unit: "%")
                     divider
                     sliderRow("垂直位置", value: $store.role.offsetY, range: -200...450, unit: "%")

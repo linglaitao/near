@@ -87,16 +87,12 @@ final class NearMotion: NSObject {
     private func handle(_ m: CMDeviceMotion) {
         let now = CACurrentMediaTime()
 
-        // 开关在「设置 → 角色 → 陀螺仪联动」（near.gyroOn，默认开）
-        let d = UserDefaults.standard
-        if d.object(forKey: "near.gyroOn") != nil, !d.bool(forKey: "near.gyroOn") { return }
-
         // **倾角**：重力向量在屏幕 x（左右）/ y（上下）上各剩多少。
         // 竖着拿时 gravity ≈ (0, -1, 0)：往右歪 x 变正；往后仰 y 往 0 靠
         let tx = max(-1, min(1, m.gravity.x * 2.6))
         let ty = max(-1, min(1, (m.gravity.y + 1) * 2.2))
-        if now - lastSent >= 0.033,                      // 30Hz（20Hz 那版主人说「不像实时的」）
-           abs(tx - lastTX) > 0.006 || abs(ty - lastTY) > 0.006 {   // 死区也收小
+        if now - lastSent >= 0.05,                       // 20Hz
+           abs(tx - lastTX) > 0.015 || abs(ty - lastTY) > 0.015 {   // 没动就不发
             lastSent = now
             lastTX = tx
             lastTY = ty
