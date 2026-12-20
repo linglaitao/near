@@ -67,7 +67,20 @@ for (const [name, hex] of Object.entries({edge:'4D23CD', rim:'90F4E4', title:'F0
 }
 const cast = read('Near/StudioCast.swift')
 const poses = [...cast.matchAll(/case \w+ = "([^"]+)"/g)].map(m => m[1])
-assert.equal(new Set(poses).size, 11)
+assert.equal(new Set(poses).size, 25)
+const poseKeys = new Set([...cast.matchAll(/case (\w+) = "/g)].map(m => m[1]))
+const playlists = new Map([...cast.matchAll(/case \.(\w+): return \[([^\]]+)\]/g)]
+  .map(([, state, list]) => [state, list.split(',').map(item => item.trim().slice(1))]))
+for (const state of ['idle', 'thinking', 'working', 'browsing', 'waiting', 'completed', 'failed']) {
+  const list = playlists.get(state)
+  assert.ok(list?.length >= 2, state)
+  for (const [i, key] of list.entries()) {
+    assert.ok(poseKeys.has(key), state + '/' + key)
+    assert.notEqual(key, list[(i + 1) % list.length], state + ' repeats ' + key)
+  }
+}
+assert.match(cast, /for pose in sequence\.poses[\s\S]*for i in clip\.frames\.indices[\s\S]*Task\.sleep\(nanoseconds: clip\.delays\[i\]\)[\s\S]*if requested != sequence/)
+assert.doesNotMatch(cast, /% clip\.frames\.count/)
 for (const pose of poses) {
   const data = readFileSync(new URL('../ios/Resources/StudioCast/' + pose + '.gif', import.meta.url))
   assert.equal(data.subarray(0,3).toString(), 'GIF')

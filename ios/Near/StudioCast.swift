@@ -14,8 +14,39 @@ enum StudioPose: String, CaseIterable {
     case award = "KAngel_100k_silver_award"
     case browse = "KAngel-riding-something"
 
+    case idle = "Kangelidle"
+    case smile = "Kangel_happy_with_hand_on_face"
+    case look = "Kangel_side_eyes"
+    case glasses = "Kangel_glasses"
+    case explain = "Kangel_hands_up_explaining"
+    case point = "Kangel_pointaing_with_glasses"
+    case phone = "Kangel_looking_at_her_phone_then_show_to_the_veiwer"
+    case pray = "Kangel_praying"
+    case sad = "Kangel_eyes_close_sad"
+    case worry = "Kangel_worry_during_Sponsorship_2_superchat_reaction"
+    case cry = "Kangel_crying"
+    case cheer = "Kangel_waving_happily"
+    case read = "Kangel_in_Kangel_explain_with_glasses_superchat_reaction"
+    case talk = "Kangel_explain_hands_up"
+
     var url: URL? {
         Bundle.main.url(forResource: rawValue, withExtension: "gif", subdirectory: "StudioCast")
+    }
+}
+
+private enum StudioSequence: Equatable {
+    case idle, thinking, working, browsing, waiting, completed, failed
+
+    var poses: [StudioPose] {
+        switch self {
+        case .idle: return [.idle, .look, .smile, .cheer, .idle, .rest, .smile]
+        case .thinking: return [.think, .look, .glasses, .read, .think, .pray]
+        case .working: return [.talk, .explain, .glasses, .point, .read, .play]
+        case .browsing: return [.phone, .read, .point, .glasses, .look]
+        case .waiting: return [.pray, .look, .idle, .peace]
+        case .completed: return [.cheer, .peace, .award, .kiss, .smile]
+        case .failed: return [.worry, .sad, .cry, .pray, .look]
+        }
     }
 }
 
@@ -52,17 +83,29 @@ struct StudioCast<Fallback: View>: View {
     @AppStorage("near.animOn") private var animate = true
     @State private var frame: CGImage?
     @State private var unavailable = false
-    @State private var idle: StudioPose = .wave
-    @State private var finished = false
-    @State private var turn = 0
+    @State private var wasBusy = false
+    @State private var requested: StudioSequence = .idle
 
-    private var pose: StudioPose {
-        if phase == "fail" { return .failure }
-        if phase == "waiting" { return .peace }
-        if browsing { return .browse }
-        if busy { return tool ? .play : .think }
-        if finished { return [StudioPose.kiss, .happy, .award][turn % 3] }
-        return idle
+    private var activity: StudioSequence {
+        if phase == "fail" { return .failed }
+        if phase == "waiting" { return .waiting }
+        if browsing { return .browsing }
+        if busy { return tool ? .working : .thinking }
+        return .idle
+    }
+
+    private struct Signal: Equatable {
+        let state: StudioSequence
+        let busy: Bool
+    }
+
+    private enum Playback: Equatable {
+        case paused, still(StudioSequence), moving
+    }
+
+    private var playback: Playback {
+        guard scene == .active else { return .paused }
+        return reduce || !animate ? .still(activity) : .moving
     }
 
     var body: some View {
@@ -78,41 +121,64 @@ struct StudioCast<Fallback: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .onChange(of: busy) { running in
-            finished = !running && phase == "idle"
-            if running { turn += 1 }
+        .onChange(of: Signal(state: activity, busy: busy)) { next in
+            if wasBusy && !next.busy && phase == "idle" && playback == .moving {
+                requested = .completed
+            } else {
+                requested = next.state
+            }
+            wasBusy = next.busy
         }
-        .task(id: finished) {
-            guard finished else { return }
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if !Task.isCancelled { finished = false }
-        }
-        .task(id: busy || reduce || !animate || scene != .active) {
-            idle = .wave
-            guard !busy, !reduce, animate, scene == .active else { return }
-            let cycle: [StudioPose] = [.wave, .peace, .snack, .wave, .rest]
-            var index = 0
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
-                index = (index + 1) % cycle.count
-                idle = cycle[index]
+        .task(id: playback) {
+            guard !Task.isCancelled else { return }
+            wasBusy = busy
+            requested = activity
+            switch playback {
+            case .paused: return
+            case .still(let state): await play(state, still: true)
+            case .moving: await play(activity, still: false)
             }
         }
-        .task(id: pose.rawValue + String(reduce || !animate) + String(scene == .active)) {
-            guard scene == .active else { return }
-            let selected = pose
-            let decode = Task.detached(priority: .userInitiated) { StudioClip.load(selected) }
-            let result = await withTaskCancellationHandler(operation: { await decode.value },
-                                                           onCancel: { decode.cancel() })
-            guard !Task.isCancelled else { return }
-            guard let clip = result else { unavailable = true; frame = nil; return }
-            unavailable = false
-            var i = 0
-            while !Task.isCancelled {
-                frame = clip.frames[i]
-                guard !reduce, animate else { return }
-                do { try await Task.sleep(nanoseconds: clip.delays[i]) } catch { return }
-                i = (i + 1) % clip.frames.count
+    }
+
+    // Coalesce rapid engine events. Read the latest state only after the
+    // current GIF has displayed its final frame for the full encoded delay.
+    @MainActor
+    private func play(_ initial: StudioSequence, still: Bool) async {
+        var sequence = initial
+        var last: StudioPose?
+        while !Task.isCancelled {
+            var played = false
+            for pose in sequence.poses {
+                guard !Task.isCancelled else { return }
+                if pose == last { continue }
+                let decode = Task.detached(priority: .userInitiated) { StudioClip.load(pose) }
+                let result = await withTaskCancellationHandler(operation: { await decode.value },
+                                                               onCancel: { decode.cancel() })
+                guard !Task.isCancelled else { return }
+                guard let clip = result else { continue }
+                unavailable = false
+                played = true
+                last = pose
+                for i in clip.frames.indices {
+                    guard !Task.isCancelled else { return }
+                    frame = clip.frames[i]
+                    guard !still else { return }
+                    do { try await Task.sleep(nanoseconds: clip.delays[i]) } catch { return }
+                }
+                if requested != sequence { break }
+            }
+
+            if requested != sequence {
+                sequence = requested
+            } else if !played {
+                // A damaged queue must never loop a single surviving clip.
+                unavailable = last == nil
+                return
+            } else if sequence == .completed {
+                // Completion is a transient event; the engine is already idle.
+                requested = .idle
+                sequence = .idle
             }
         }
     }
