@@ -1,5 +1,65 @@
 import SwiftUI
 
+struct StudioShortcut: View {
+    let icon: String
+    let title: String
+    let fill: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                    .frame(width: 30, height: 26).background(StudioPanel(fill: fill))
+                Text(title).font(.studio(12, relativeTo: .caption2)).lineLimit(1)
+            }
+            .foregroundStyle(StudioPalette.ink).frame(minWidth: 44, minHeight: 48)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+struct StudioActivityBanner: View {
+    let phase: String
+    let busy: Bool
+    let tool: Bool
+    let browsing: Bool
+    @State private var finished = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var caption: String {
+        if phase == "fail" { return "执行出错" }
+        if phase == "waiting" { return "等待回应" }
+        if browsing { return "浏览器操作中" }
+        if busy { return tool ? "工具执行中" : "正在思考" }
+        return finished && phase == "idle" ? "本轮结束" : ""
+    }
+
+    var body: some View {
+        ZStack {
+            if !caption.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: phase == "fail" ? "exclamationmark.triangle" : "waveform")
+                        .font(.system(size: 11))
+                    Text(caption).font(.studio(14, relativeTo: .caption)).lineLimit(1)
+                }
+                .foregroundStyle(StudioPalette.ink)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(StudioPanel(fill: phase == "fail" ? StudioPalette.pink : StudioPalette.mint))
+                .id(caption)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion || !Motion.animEnabled ? nil : .easeOut(duration: 0.25), value: caption)
+        .onChange(of: busy) { running in finished = !running && phase == "idle" }
+        .task(id: finished) {
+            guard finished else { return }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled { finished = false }
+        }
+    }
+}
+
 struct StudioBoot: View {
     var body: some View {
         ZStack {

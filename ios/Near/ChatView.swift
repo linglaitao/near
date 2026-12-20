@@ -1631,8 +1631,12 @@ struct ChatView: View {
                 Rectangle().fill(m.role == .me ? StudioPalette.accent : StudioPalette.mint)
                     .frame(width: 6, height: 6)
                 Text(m.role == .me ? "YOU" : "NEAR")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .font(.studio(13, relativeTo: .caption2))
                     .foregroundStyle(StudioPalette.muted)
+                if m.origin == .local {
+                    Text(m.createdAt, style: .time)
+                        .font(.studio(12, relativeTo: .caption2)).foregroundStyle(StudioPalette.muted)
+                }
             }
             .frame(maxWidth: .infinity, alignment: m.role == .me ? .trailing : .leading)
         }
@@ -1657,15 +1661,15 @@ struct ChatView: View {
             // 她一条回复说了什么，本来就该完整摆在那儿 —— 读一半还得点一下，
             // 而且折叠之后复制/选择文本都对不上眼睛看到的。长就长，滚动就是了
             VStack(alignment: .leading, spacing: 0) {
-                RichText(text: m.text, role: m.role)
+                RichText(text: m.text, role: m.role, font: studioTheme ? .studio(17, relativeTo: .callout) : nil)
             }
-                .lineSpacing(5.6)
+                .lineSpacing(studioTheme ? 3 : 5.6)
                 // **字色跟气泡底色配套。**
                 // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
                 // 以前是蓝底配深字。她的回复还是透明底 + 深字
                 .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
                 .padding(.horizontal, studioTheme ? 12 : (m.role == .me ? 17 : 2))
-                .padding(.vertical, studioTheme ? 10 : (m.role == .me ? 13 : 4))
+                .padding(.vertical, studioTheme ? 8 : (m.role == .me ? 13 : 4))
                 .background(
                     Group {
                         if studioTheme {
@@ -1687,7 +1691,7 @@ struct ChatView: View {
                 .clipShape(AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me))))
                 .overlay(
                     AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me)))
-                        .stroke(studioTheme ? StudioPalette.ink.opacity(0.45) : Color.clear, lineWidth: studioTheme ? 1 : 0)
+                        .stroke(studioTheme ? StudioPalette.ink : Color.clear, lineWidth: studioTheme ? 1 : 0)
                 )
                 .shadow(
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
@@ -4208,11 +4212,14 @@ struct QuestionCard: View {
             }
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.white)
-                .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
-        )
+        .background {
+            if VisualTheme.isStudio { StudioPanel() }
+            else {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.white)
+                    .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
+            }
+        }
     }
 
     private var topLine: some View {

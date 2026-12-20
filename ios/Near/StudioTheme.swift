@@ -47,15 +47,25 @@ struct StudioPanel: View {
 
 struct StudioWallpaper: View {
     var body: some View {
-        StudioPalette.paper
+        LinearGradient(colors: [StudioPalette.lilac, StudioPalette.pink.opacity(0.68), StudioPalette.paper],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
             .overlay {
                 Canvas { context, size in
+                    var tiles = Path()
+                    var stars = Path()
                     for row in stride(from: CGFloat(0), through: size.height, by: 24) {
                         for col in stride(from: CGFloat(0), through: size.width, by: 24) {
-                            let rect = CGRect(x: col, y: row, width: 1, height: 1)
-                            context.fill(Path(rect), with: .color(StudioPalette.accent.opacity(0.16)))
+                            if Int((row + col) / 24).isMultiple(of: 2) {
+                                tiles.addRect(CGRect(x: col, y: row, width: 24, height: 24))
+                            }
+                            if Int((row + col * 3) / 24).isMultiple(of: 11) {
+                                stars.addRect(CGRect(x: col - 1, y: row - 5, width: 2, height: 10))
+                                stars.addRect(CGRect(x: col - 4, y: row - 1, width: 8, height: 2))
+                            }
                         }
                     }
+                    context.fill(tiles, with: .color(.white.opacity(0.19)))
+                    context.fill(stars, with: .color(.white.opacity(0.88)))
                 }
                 .allowsHitTesting(false)
             }
@@ -130,7 +140,7 @@ struct StudioRoomBackdrop: View {
                 .background(StudioPalette.white)
                 .overlay(Rectangle().strokeBorder(StudioPalette.pink, lineWidth: 4))
                 .rotationEffect(.degrees(-5))
-                .offset(x: w * 0.25, y: h * 0.09)
+                .offset(x: w * 0.22, y: h * 0.09)
                 VStack(spacing: 0) {
                     HStack(alignment: .bottom, spacing: 7) {
                         Image(systemName: "heart.fill").foregroundStyle(StudioPalette.pink)
@@ -175,6 +185,7 @@ struct StudioStage: View {
     @AppStorage("near.studio.browserLayout") private var layout = "docked"
     @State private var floatingOrigin = CGPoint(x: 0.34, y: 0.25)
     @GestureState private var translation = CGSize.zero
+    @AppStorage("near.studio.activity") private var activity = true
 
     private var visible: Bool { browser.hasPage && browser.previewShown }
     private var floating: Bool { layout == "floating" }
@@ -190,6 +201,9 @@ struct StudioStage: View {
                 Text(store.busy ? "ON AIR" : "STAND BY")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                 StudioMenu {
+                    Button { activity.toggle() } label: {
+                        Label(activity ? "隐藏工作弹幕" : "显示工作弹幕", systemImage: "text.bubble")
+                    }
                     if browser.hasPage {
                         Button(action: openBrowser) { Label("展开完整浏览器", systemImage: "safari") }
                     }
@@ -253,7 +267,7 @@ struct StudioStage: View {
         if let error = store.characterError, !error.isEmpty { return "角色加载失败 · 可在角色设置重试" }
         if !store.showCharacter { return "角色已隐藏 · 可在角色设置开启" }
         if !store.characterReady { return "正在连接角色…" }
-        if store.stateKey == "waiting" { return "等你回答" }
+        if store.stateKey == "waiting" || store.stateKey == "fail" { return store.stateText }
         if browser.agentBusy { return "浏览器 · " + (browser.agentAction ?? "操作中") }
         if store.busy { return store.characterPhase == "tool" ? "正在工作…" : "正在思考…" }
         return "在这里，陪你把事情做好。"
@@ -284,14 +298,20 @@ struct StudioStage: View {
                            })
                     .allowsHitTesting(true)
             }
-            if !compact {
-                Text(store.busy ? "正在和你一起完成这件事" : "今天，也请多关照 ♡")
-                    .font(.system(.caption2, weight: .medium))
-                    .foregroundStyle(StudioPalette.white)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(StudioPalette.accent.opacity(0.9))
-                    .padding(.bottom, 9)
-                    .allowsHitTesting(false)
+            if !compact && !visible {
+                VStack(spacing: 4) {
+                    StudioShortcut(icon: "globe", title: "浏览器", fill: StudioPalette.mint, action: openBrowser)
+                    StudioShortcut(icon: "folder.fill", title: "会话", fill: StudioPalette.pink) {
+                        store.showSessions = true
+                    }
+                }
+                .padding(.leading, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+            if activity && !compact && !(floating && visible) {
+                StudioActivityBanner(phase: store.stateKey, busy: store.busy,
+                                     tool: store.characterPhase == "tool", browsing: browser.agentBusy)
+                    .padding(8).allowsHitTesting(false)
             }
         }
         .clipped()

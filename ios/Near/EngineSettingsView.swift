@@ -285,7 +285,7 @@ struct EngineSettingsPage: View {
                     }
                 ))
             } else {
-                Menu {
+                StudioMenu {
                     ForEach(values, id: \.self) { value in
                         Button {
                             saveValue(ns: ns, field: field.name, value: value)

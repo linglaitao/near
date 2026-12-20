@@ -190,6 +190,8 @@ struct ChatMessage: Identifiable, Equatable {
     /// 以前靠文本比，连发两条一模一样的话就会配对错 —— 现象是
     /// 「发消息有几率把上句消息一起发出来，后端只有一条」
     var rpcId: String? = nil
+    // Local receipt time only. Replayed messages have no reliable timestamp here.
+    var createdAt: Date = Date()
 
     /// **手写等值，别用合成的。**
     ///
