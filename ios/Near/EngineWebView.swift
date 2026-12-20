@@ -326,10 +326,7 @@ struct EngineWebPage: View {
             .buttonStyle(GlassPressStyle())
         }
         .padding(24)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.regularMaterial)
-        )
+        .contentCard(radius: 22)
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

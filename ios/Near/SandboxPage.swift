@@ -264,8 +264,7 @@ struct SandboxPage: View {
                     }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.regularMaterial))
+            .contentCard(radius: 16)
 
             // **只报第一条断掉的。** 五条红叉并列，人不知道先修哪个
             Text(r.looksViable
@@ -350,8 +349,7 @@ struct SandboxPage: View {
                 .padding(.vertical, 10)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(.regularMaterial))
+        .contentCard(radius: 18)
     }
 
     // MARK: 扫描
@@ -448,8 +446,7 @@ struct SandboxPage: View {
                 .padding(.vertical, 10)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(.regularMaterial))
+        .contentCard(radius: 18)
     }
 
     private var statusText: String {
@@ -510,8 +507,7 @@ struct SandboxPage: View {
             }
         }
         .padding(.bottom, 8)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(.regularMaterial))
+        .contentCard(radius: 18)
     }
 
     // MARK: 动作

@@ -22,6 +22,7 @@ const CHECKS = [
   ['调了但没定义', 'tools/swift-undef.mjs', null],
   ['跨 actor 读', 'tools/swift-actor.mjs', null],
   ['界面与摸头契约', 'tools/ui-check.mjs', null],
+  ['直播间字体、角色、消息与投屏指针', 'tools/studio-check.mjs', null],
   ['能力表登记与权限', 'tools/system-ability-check.mjs', null],
   ['断流回归', 'tools/stream-check.mjs', null],
   ['重复消息回归', 'tools/dup-message-check.mjs', null],

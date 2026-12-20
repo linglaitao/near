@@ -152,12 +152,49 @@ struct StudioEditWindow: ViewModifier {
     }
 }
 
+struct StudioContext<Items: View, Preview: View>: ViewModifier {
+    let items: () -> Items
+    let preview: () -> Preview
+    @State private var presented = false
+
+    func body(content: Content) -> some View {
+        if VisualTheme.isStudio {
+            content
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    Haptics.select()
+                    presented = true
+                })
+                .accessibilityAction(named: "操作菜单") { presented = true }
+                .sheet(isPresented: $presented) {
+                    StudioMenuSheet(presented: $presented, items: items)
+                }
+        } else if Preview.self == EmptyView.self {
+            content.contextMenu(menuItems: items)
+        } else {
+            content.contextMenu(menuItems: items, preview: preview)
+        }
+    }
+}
+
+extension View {
+    func studioContext<Items: View, Preview: View>(
+        @ViewBuilder _ items: @escaping () -> Items,
+        @ViewBuilder preview: @escaping () -> Preview
+    ) -> some View {
+        modifier(StudioContext(items: items, preview: preview))
+    }
+    func studioContext<Items: View>(@ViewBuilder _ items: @escaping () -> Items) -> some View {
+        modifier(StudioContext(items: items, preview: { EmptyView() }))
+    }
+}
+
 struct StudioMenuButtonStyle: PrimitiveButtonStyle {
     @Binding var presented: Bool
+    @Binding var pending: (() -> Void)?
     func makeBody(configuration: Configuration) -> some View {
         Button {
+            pending = { configuration.trigger() }
             presented = false
-            configuration.trigger()
         } label: {
             configuration.label
                 .font(.studio(16)).foregroundStyle(configuration.role == .destructive ? Palette.fail : StudioPalette.ink)
@@ -165,6 +202,35 @@ struct StudioMenuButtonStyle: PrimitiveButtonStyle {
                 .padding(.horizontal, 14)
                 .background(StudioPanel(fill: StudioPalette.white))
         }.buttonStyle(.plain)
+    }
+}
+
+struct StudioMenuSheet<Items: View>: View {
+    @Binding var presented: Bool
+    let items: () -> Items
+    @State private var pending: (() -> Void)?
+
+    var body: some View {
+        ZStack {
+            StudioWallpaper().ignoresSafeArea()
+            ScrollView {
+                VStack(spacing: 10) {
+                    StudioTitleBar(title: "操作菜单", symbol: "list.bullet", trailing: "MENU")
+                    items().buttonStyle(StudioMenuButtonStyle(presented: $presented, pending: $pending))
+                    Button { presented = false } label: {
+                        Text("关闭").font(.studio()).foregroundStyle(StudioPalette.ink)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(StudioPanel(fill: StudioPalette.mint))
+                    }.buttonStyle(.plain)
+                }.padding(20)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onDisappear {
+            let action = pending
+            pending = nil
+            action?()
+        }
     }
 }
 
@@ -177,21 +243,7 @@ struct StudioMenu<Items: View, Trigger: View>: View {
             Button { presented = true } label: { label() }
                 .buttonStyle(.plain)
                 .sheet(isPresented: $presented) {
-                    ZStack {
-                        StudioWallpaper().ignoresSafeArea()
-                        ScrollView {
-                            VStack(spacing: 10) {
-                                StudioTitleBar(title: "操作菜单", symbol: "list.bullet", trailing: "MENU")
-                                items().buttonStyle(StudioMenuButtonStyle(presented: $presented))
-                                Button { presented = false } label: {
-                                    Text("关闭").font(.studio()).foregroundStyle(StudioPalette.ink)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(StudioPanel(fill: StudioPalette.mint))
-                                }.buttonStyle(.plain)
-                            }.padding(20)
-                        }
-                    }
-                    .presentationDetents([.medium, .large])
+                    StudioMenuSheet(presented: $presented, items: items)
                 }
         } else {
             Menu(content: items, label: label)

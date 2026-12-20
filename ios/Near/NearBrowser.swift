@@ -440,9 +440,17 @@ final class NearBrowser: NSObject, ObservableObject {
             ptr.style.borderRadius = retro ? '0' : '50%';
             ptr.style.width = retro ? '22px' : '28px';
             ptr.style.height = retro ? '30px' : '28px';
-            ptr.style.background = retro ? '#fffcf9' : 'rgba(20,24,29,.82)';
-            ptr.style.clipPath = retro ? 'polygon(0 0,0 85%,24% 66%,43% 100%,62% 91%,44% 59%,80% 58%)' : 'none';
-            ptr.style.filter = retro ? 'drop-shadow(1px 0 #403354) drop-shadow(-1px 0 #403354) drop-shadow(0 1px #403354) drop-shadow(0 -1px #403354)' : 'none';
+            // A dark stepped silhouette stays visible on white pages and keeps the hot spot at (0,0).
+            ptr.style.background = retro ? '#403354' : 'rgba(20,24,29,.82)';
+            ptr.style.clipPath = retro ? 'polygon(0 0,0 80%,10% 80%,10% 73%,20% 73%,20% 66%,30% 66%,30% 80%,40% 80%,40% 93%,50% 93%,50% 100%,70% 100%,70% 86%,60% 86%,60% 73%,50% 73%,50% 60%,90% 60%,90% 53%,80% 53%,80% 46%,70% 46%,70% 40%,60% 40%,60% 33%,50% 33%,50% 26%,40% 26%,40% 20%,30% 20%,30% 13%,20% 13%,20% 6%,10% 6%,10% 0)' : 'none';
+            if (!ptr.firstChild) {
+              var face = document.createElement('div');
+              face.style.cssText = 'position:absolute;inset:4px 6px 4px 2px;pointer-events:none';
+              ptr.appendChild(face);
+            }
+            ptr.firstChild.style.display = retro ? 'block' : 'none';
+            ptr.firstChild.style.clipPath = ptr.style.clipPath;
+            ptr.firstChild.style.background = press ? '#f5c7dc' : '#fffcf9';
             ptr.style.boxShadow = retro ? 'none' : '0 0 0 4px rgba(20,24,29,.16), 0 2px 10px rgba(0,0,0,.35)';
             ptr.style.transformOrigin = retro ? '0 0' : '50% 50%';
             if (ptr.style.opacity === '1' && !press) {
@@ -456,7 +464,10 @@ final class NearBrowser: NSObject, ObservableObject {
             clearTimeout(ptr.__nearRelease);
             if (press) {
               ptr.style.transform = 'translate(0,0) scale(.72)';
-              ptr.__nearRelease = setTimeout(function () { ptr.style.transform = 'translate(0,0) scale(1)'; }, 160);
+              ptr.__nearRelease = setTimeout(function () {
+                ptr.style.transform = 'translate(0,0) scale(1)';
+                if (ptr.firstChild) ptr.firstChild.style.background = '#fffcf9';
+              }, 160);
             } else {
               ptr.style.transform = 'translate(0,0) scale(1)';
             }

@@ -301,7 +301,7 @@ struct SessionsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPressStyle())
-                        .contextMenu {
+                        .studioContext {
                             Button {
                                 store.togglePin(s)
                             } label: {

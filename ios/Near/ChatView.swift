@@ -1696,14 +1696,13 @@ struct ChatView: View {
                 .shadow(
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
                     // 带蓝的 glow 在黑底周围会泛出一圈怪色
-                    color: m.role == .me
-                        ? Palette.shadow.opacity(0.22)
-                        : Color.clear,
-                    radius: 9, x: 0, y: 5
+                    color: studioTheme ? StudioPalette.ink.opacity(0.20)
+                        : (m.role == .me ? Palette.shadow.opacity(0.22) : Color.clear),
+                    radius: studioTheme ? 0 : 9, x: studioTheme ? 2 : 0, y: studioTheme ? 2 : 5
                 )
                 // 气泡自己封顶：长回答不顶到屏幕两边，短回答按内容
                 .frame(maxWidth: bubbleMaxWidth, alignment: m.role == .me ? .trailing : .leading)
-                .contextMenu {
+                .studioContext {
                     Button {
                         UIPasteboard.general.string = m.text
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -2154,7 +2153,7 @@ struct ChatView: View {
                                     .stroke(Palette.line, lineWidth: 1)
                             )
                             .shadow(color: Palette.shadow.opacity(0.06), radius: 7, x: 0, y: 4)
-                            .contextMenu {
+                            .studioContext {
                                 Button {
                                     UIPasteboard.general.image = ui
                                 } label: {
