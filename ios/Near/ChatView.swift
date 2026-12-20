@@ -54,6 +54,8 @@ struct ChatView: View {
 
     @ObservedObject var store: AppStore
     var openSettings: (String) -> Void
+    var projectionMinimized: Binding<Bool> = .constant(false)
+    var expandProjection: () -> Void = {}
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
@@ -269,6 +271,7 @@ struct ChatView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { v in
+                        guard !studioTheme else { return }
                         bridge.gaze(v.location,
                                     in: CGSize(width: Screen.width, height: Screen.height))
                     }
@@ -278,9 +281,11 @@ struct ChatView: View {
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
+                guard !studioTheme else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
             }
             t.onTap = { p in
+                guard !studioTheme else { return }
                 bridge.gaze(p, in: CGSize(width: Screen.width, height: Screen.height))
                 // **圆脸模式别再发 pat。**
                 //
@@ -607,8 +612,13 @@ struct ChatView: View {
                     StudioControl(symbol: "gearshape", label: "设置") { openSettings("home") }
                 }
                 StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
-                            openBrowser: { showBrowser = true },
-                            rename: { renameDraft = store.sessionName; showRename = true })
+                            openBrowser: expandProjection,
+                            rename: { renameDraft = store.sessionName; showRename = true },
+                            minimized: projectionMinimized)
+                    .transformPreference(StudioDock.self) { anchor in
+                        if showPlus || showModePanel || showWorkspacePicker || showRename ||
+                            store.approval != nil || store.userQuestion != nil { anchor = nil }
+                    }
                     .frame(height: kbHeight > 0 ? min(166, max(67, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
                     .clipped()
                 VStack(spacing: 0) {

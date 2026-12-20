@@ -70,6 +70,7 @@ struct StudioBubble: View {
 
 struct StudioWindow: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduce
+    var animateOpening = true
     @State private var step: CGFloat = 1
     func body(content: Content) -> some View {
         content.padding(8).background(StudioPalette.paper)
@@ -82,7 +83,7 @@ struct StudioWindow: ViewModifier {
             .shadow(color: StudioPalette.edge.opacity(0.55), radius: 0, x: 3, y: 3)
             .scaleEffect(reduce ? 1 : step)
             .task {
-                guard !reduce, Motion.animEnabled else { return }
+                guard animateOpening, !reduce, Motion.animEnabled else { return }
                 for value in [CGFloat(0.84), 0.91, 0.97, 1] {
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
@@ -210,9 +211,7 @@ struct StudioStage: View {
 
     @ObservedObject private var browser = NearBrowser.shared
     @AppStorage("near.studio.browserLayout") private var layout = "docked"
-    @State private var minimized = false
-    @State private var floatingOrigin = CGPoint(x: 0.34, y: 0.25)
-    @GestureState private var translation = CGSize.zero
+    @Binding var minimized: Bool
     @AppStorage("near.studio.activity") private var activity = true
 
     private var visible: Bool { browser.hasPage && browser.previewShown && !minimized }
@@ -259,27 +258,14 @@ struct StudioStage: View {
             .background(StudioPalette.title)
 
             GeometryReader { geo in
-                let size = geo.size
-                let paneW = min(max(0, size.width - 8), 260, max(146, size.width * (floating ? 0.57 : 0.44)))
-                let paneH = max(0, min(size.height - 8, max(120, size.height * 0.78)))
-                let origin = clampedOrigin(in: size, pane: CGSize(width: paneW, height: paneH))
-                ZStack(alignment: .topLeading) {
-                    HStack(spacing: 6) {
-                        character
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if visible && !floating && paneH >= 80 {
-                            // The same WKWebView is shown in either layout, never duplicated.
-                            Color.clear.frame(width: paneW)
-                        }
-                    }
-                    if visible && paneH >= 80 {
-                        browserWindow(in: size, pane: CGSize(width: paneW, height: paneH))
-                            .frame(width: paneW, height: floating ? paneH : size.height - 8)
-                            .offset(x: floating ? origin.x : size.width - paneW - 4,
-                                    y: floating ? origin.y : 4)
+                HStack(spacing: 6) {
+                    character.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if visible && !floating && geo.size.height >= 108 {
+                        Color.clear.frame(width: StudioProjection.dockWidth(geo.size.width))
                     }
                 }
             }
+            .anchorPreference(key: StudioDock.self, value: .bounds) { $0 }
             HStack(spacing: 6) {
                 Rectangle().fill(store.busy ? StudioPalette.pink : StudioPalette.cyan)
                     .frame(width: 5, height: 5)
@@ -355,7 +341,61 @@ struct StudioStage: View {
         .clipped()
     }
 
-    private func browserWindow(in stageSize: CGSize, pane: CGSize) -> some View {
+}
+
+struct StudioDock: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// One browser host for both layouts. The stage only reports a docking rectangle.
+struct StudioProjection: View {
+    var dock: Anchor<CGRect>?
+    @Binding var minimized: Bool
+    @Binding var expanded: Bool
+    @ObservedObject private var browser = NearBrowser.shared
+    @AppStorage("near.studio.browserLayout") private var layout = "docked"
+    @State private var fraction = CGPoint(x: 0.94, y: 0.23)
+    @GestureState private var translation = CGSize.zero
+
+    static func dockWidth(_ width: CGFloat) -> CGFloat {
+        min(width, 260, max(146, width * 0.44))
+    }
+
+    private var floating: Bool { layout == "floating" }
+    private func openBrowser() { expanded = true }
+
+    private func origin(_ travel: CGSize, delta: CGSize) -> CGPoint {
+        CGPoint(x: min(travel.width, max(0, fraction.x * travel.width + delta.width)),
+                y: min(travel.height, max(0, fraction.y * travel.height + delta.height)))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            if let dock, browser.hasPage && browser.previewShown && !minimized && !expanded {
+                let stage = geo[dock]
+                let bounds = geo.size
+                let width = min(bounds.width, min(360, max(210, bounds.width * 0.62)))
+                let height = min(bounds.height, max(145, min(bounds.height * 0.65, 420, width * 1.35)))
+                let pane = floating ? CGSize(width: width, height: height)
+                    : CGSize(width: Self.dockWidth(stage.width), height: stage.height)
+                let travel = CGSize(width: max(0, bounds.width - pane.width),
+                                    height: max(0, bounds.height - pane.height))
+                let point = origin(travel, delta: translation)
+                if floating || stage.height >= 108 {
+                    browserWindow(travel: travel, pane: pane)
+                        .frame(width: pane.width, height: pane.height)
+                        .offset(x: floating ? point.x : stage.maxX - pane.width,
+                                y: floating ? point.y : stage.minY)
+                        .transaction { $0.disablesAnimations = true; $0.animation = nil }
+                }
+            }
+        }
+    }
+
+    private func browserWindow(travel: CGSize, pane: CGSize) -> some View {
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: 5) {
@@ -365,19 +405,18 @@ struct StudioStage: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, minHeight: 30)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 4)
-                    .updating($translation) { value, state, _ in
+                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .updating($translation) { value, state, transaction in
+                        transaction.disablesAnimations = true
                         if floating { state = value.translation }
                     }
                     .onEnded { value in
                         guard floating else { return }
-                        // Relative position survives a keyboard resize and a device rotation.
-                        let x = min(max(4, stageSize.width * floatingOrigin.x), max(4, stageSize.width - pane.width - 4))
-                        let y = min(max(4, stageSize.height * floatingOrigin.y), max(4, stageSize.height - pane.height - 4))
-                        floatingOrigin = CGPoint(
-                            x: min(max(4, x + value.translation.width), max(4, stageSize.width - pane.width - 4)) / max(1, stageSize.width),
-                            y: min(max(4, y + value.translation.height), max(4, stageSize.height - pane.height - 4)) / max(1, stageSize.height))
+                        let end = origin(travel, delta: value.translation)
+                        if travel.width > 0 { fraction.x = end.x / travel.width }
+                        if travel.height > 0 { fraction.y = end.y / travel.height }
                     })
                 Button { minimized = true } label: {
                     Image(systemName: "minus").font(.system(size: 20)).frame(width: 27, height: 27)
@@ -401,11 +440,16 @@ struct StudioStage: View {
             .foregroundStyle(StudioPalette.ink)
             .padding(.leading, 7)
             .background(StudioPalette.title)
-            NearBrowserSurface()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .background(Color.white)
-            if pane.height >= 120 {
+            GeometryReader { box in
+                // Lay out a phone-width viewport, then fit the whole visible page into the panel.
+                let scale = min(1, max(0.01, box.size.width / 390))
+                NearBrowserSurface()
+                    .frame(width: max(1, box.size.width / scale), height: max(1, box.size.height / scale))
+                    .scaleEffect(scale, anchor: .topLeading)
+            }
+            .clipped()
+            .background(Color.white)
+            if pane.height >= 160 {
                 Button { layout = floating ? "docked" : "floating" } label: {
                     HStack(spacing: 3) {
                         Text(browser.title.isEmpty ? browser.url : browser.title).lineLimit(1)
@@ -422,13 +466,9 @@ struct StudioStage: View {
             }
         }
         .buttonStyle(StudioPress())
-        .modifier(StudioWindow())
+        .modifier(StudioWindow(animateOpening: false))
     }
 
-    private func clampedOrigin(in size: CGSize, pane: CGSize) -> CGPoint {
-        CGPoint(x: min(max(4, size.width * floatingOrigin.x + translation.width), max(4, size.width - pane.width - 4)),
-                y: min(max(4, size.height * floatingOrigin.y + translation.height), max(4, size.height - pane.height - 4)))
-    }
 }
 
 struct ThemeSettingsPage: View {

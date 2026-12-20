@@ -9,6 +9,8 @@ struct RootView: View {
 
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
+    @State private var projectionMinimized = false
+    @State private var projectionExpanded = false
     @State private var showStudioBoot = VisualTheme.isStudio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(VisualTheme.storageKey) private var visualTheme = VisualTheme.near.rawValue
@@ -202,7 +204,8 @@ struct RootView: View {
             Group {
                 switch tab {
                 case .chat, .her:
-                    ChatView(store: store, openSettings: openSettings)
+                    ChatView(store: store, openSettings: openSettings, projectionMinimized: $projectionMinimized,
+                             expandProjection: { projectionExpanded = true })
                 case .look:
                     SettingsView(store: store, entry: store.settingsEntry[.look] ?? "character",
                                  close: { tab = .chat })
@@ -222,6 +225,12 @@ struct RootView: View {
             .padding(.horizontal, 6).padding(.vertical, 4)
             .background(StudioPalette.title)
             .overlay(alignment: .top) { StudioPalette.pink.frame(height: 2) }
+        }
+        .overlayPreferenceValue(StudioDock.self) { anchor in
+            StudioProjection(dock: anchor, minimized: $projectionMinimized, expanded: $projectionExpanded)
+        }
+        .fullScreenCover(isPresented: $projectionExpanded) {
+            BrowserFullView(close: { projectionExpanded = false })
         }
         .background(StudioWallpaper().ignoresSafeArea())
         .tint(StudioPalette.cyan)
