@@ -1421,6 +1421,7 @@ struct ChatView: View {
             // **一键到底的按钮在外层了**（pageContent 的 ZStack / zIndex 9）——
             // 它点一下把 `jumpBottomTick` +1，这边接着滚
             .onChange(of: jumpBottomTick) { _ in
+                print("[JumpBottom] scroll requested")
                 withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
@@ -1443,6 +1444,8 @@ struct ChatView: View {
         ZStack(alignment: .bottom) {
             Button {
                 Haptics.tap()
+                // GPT 复审（12-21）：留两行日志，真机上「点没点到 / 滚没滚」一眼分得清
+                print("[JumpBottom] tapped")
                 scrollYRef.followBottom = true
                 scrollYRef.jumpingToBottom = true
                 jumpBottomTick &+= 1
@@ -1451,8 +1454,9 @@ struct ChatView: View {
                     .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                     .glassCircle(40)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+                    // **命中区给到 48×48 的方**（GPT 复审：44 的圆——圆边那圈点不到）
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
             .accessibilityLabel("滑到最底部")
