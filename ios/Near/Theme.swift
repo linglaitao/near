@@ -15,15 +15,15 @@ extension Color {
 enum Palette {
     // `bg` 删了：全项目 0 引用，真正在用的底色是 `AppBackground`（写死 0xF6F7F9）。
     // 两个底色并存最坑 —— 谁按 `Palette.bg` 算对比度，跟屏幕上看到的不是一回事
-    static let card = Color.white
-    static let ink = Color(hex: 0x14181D)
-    static let inkSoft = Color(hex: 0x3B424B)
+    static var card: Color { VisualTheme.isStudio ? Color(hex: 0xFFFCF9) : Color.white }
+    static var ink: Color { VisualTheme.isStudio ? Color(hex: 0x403354) : Color(hex: 0x14181D) }
+    static var inkSoft: Color { VisualTheme.isStudio ? Color(hex: 0x4F405F) : Color(hex: 0x3B424B) }
     // `inkNav` 删了：0 引用
-    static let dim = Color(hex: 0x6C737C)         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
-    static let dimSoft = Color(hex: 0x6B7380)
-    static let dimFaint = Color(hex: 0x697382)
-    static let faint = Color(hex: 0x697384)       // 原来是 0xB6BCC5，1.80:1，属于看不清
-    static let line = Color(hex: 0xEDEFF2)
+    static var dim: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x6C737C) }         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
+    static var dimSoft: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x6B7380) }
+    static var dimFaint: Color { VisualTheme.isStudio ? Color(hex: 0x786988) : Color(hex: 0x697382) }
+    static var faint: Color { VisualTheme.isStudio ? Color(hex: 0x786988) : Color(hex: 0x697384) }       // 原来是 0xB6BCC5，1.80:1，属于看不清
+    static var line: Color { VisualTheme.isStudio ? Color(hex: 0xE2D5E8) : Color(hex: 0xEDEFF2) }
     static let fail = Color(hex: 0xD33834)
     static let failSoft = Color(hex: 0xA46056)
     /// **强调色。不是蓝的。**
@@ -40,20 +40,20 @@ enum Palette {
     /// 手改出错的风险比名字不贴切更贵。**值才是主人看见的东西**。
     /// 下一轮若要正名，全局替换 `Palette.blue` → `Palette.accent` 即可，那时
     /// 值已经对了，改名就是纯机械动作
-    static let blue = Color(hex: 0x0E1218)
+    static var blue: Color { VisualTheme.isStudio ? Color(hex: 0x76529B) : Color(hex: 0x0E1218) }
     /// **主人那句话的气泡：黑色。**
     ///
     /// 以前是 `0x8FCCFF → 0x63B4F7` 的蓝色渐变。主人要黑的。
     /// 两头都压到接近纯黑，留一点点渐变让它在玻璃上有厚度感 ——
     /// 全平的纯黑在一片浅色界面里像挖了个洞，不像块卡片
-    static let meTop = Color(hex: 0x1E2126)
-    static let meBottom = Color(hex: 0x0B0D10)
+    static var meTop: Color { VisualTheme.isStudio ? Color(hex: 0x70528A) : Color(hex: 0x1E2126) }
+    static var meBottom: Color { VisualTheme.isStudio ? Color(hex: 0x604179) : Color(hex: 0x0B0D10) }
     /// 黑底上的字。纯白（21:1），不用带灰度 —— 黑底上最常见的问题是字发灰
-    static let onMe = Color(hex: 0xF7F8FA)
+    static var onMe: Color { VisualTheme.isStudio ? Color(hex: 0xFFFCF9) : Color(hex: 0xF7F8FA) }
     // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
     // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
     static let green = Color(hex: 0x34C759)
-    static let shadow = Color(hex: 0x16181C)
+    static var shadow: Color { VisualTheme.isStudio ? Color(hex: 0x403354) : Color(hex: 0x16181C) }
 
     // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
     // 想统一调一次改不动。语义一样就并成一个名字。
@@ -62,30 +62,30 @@ enum Palette {
     // 这种自己引用自己，编译直接挂
     // 下面这批原来都是浅灰，压在 #F7F8FA 上统统不到 4.5:1，
     // 小字（caption / footnote）几乎看不清。这轮按 WCAG AA 压深了一档
-    static let hairline = Color(hex: 0x8C9BAF)     // 分隔线（装饰，不用达标）
-    static let chevron = Color(hex: 0x8491A6)      // 右箭头，按组件 3:1 收
-    static let iconDeep = Color(hex: 0x111418)     // 深色图标
-    static let iconGray = Color(hex: 0x6E7885)     // 次要图标
-    static let inkMuted = Color(hex: 0x5F6873)     // 弱化正文
-    static let placeholder = Color(hex: 0x6B7380)  // 占位字
-    static let tagText = Color(hex: 0x677383)      // 标签字
-    static let dotGray = Color(hex: 0x687382)      // 小圆点
-    static let knob = Color(hex: 0x141E2D)         // 开关滑钮
-    static let knobOff = Color(hex: 0xCDD3DB)      // 开关关态
-    static let cardSoft = Color(hex: 0xF8FAFD)     // 浅卡片
-    static let veil = Color(hex: 0xF4F8FD)         // 玻璃上那层薄白
-    static let orbTop = Color(hex: 0xF1F2F4)       // 球面渐变上（原来偏冷蓝，跟着去蓝）
-    static let orbBottom = Color(hex: 0xFBFBFC)    // 球面渐变下
-    static let link = Color(hex: 0x1E2836)         // 链接 / 强调（同上，去蓝，走墨色）
+    static var hairline: Color { VisualTheme.isStudio ? Color(hex: 0xA390B0) : Color(hex: 0x8C9BAF) }     // 分隔线（装饰，不用达标）
+    static var chevron: Color { VisualTheme.isStudio ? Color(hex: 0x857091) : Color(hex: 0x8491A6) }      // 右箭头，按组件 3:1 收
+    static var iconDeep: Color { VisualTheme.isStudio ? Color(hex: 0x76529B) : Color(hex: 0x111418) }     // 深色图标
+    static var iconGray: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x6E7885) }     // 次要图标
+    static var inkMuted: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x5F6873) }     // 弱化正文
+    static var placeholder: Color { VisualTheme.isStudio ? Color(hex: 0x786988) : Color(hex: 0x6B7380) }  // 占位字
+    static var tagText: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x677383) }      // 标签字
+    static var dotGray: Color { VisualTheme.isStudio ? Color(hex: 0x94829F) : Color(hex: 0x687382) }      // 小圆点
+    static var knob: Color { VisualTheme.isStudio ? Color(hex: 0x76529B) : Color(hex: 0x141E2D) }         // 开关滑钮
+    static var knobOff: Color { VisualTheme.isStudio ? Color(hex: 0xDDD1E8) : Color(hex: 0xCDD3DB) }      // 开关关态
+    static var cardSoft: Color { VisualTheme.isStudio ? Color(hex: 0xF4ECF7) : Color(hex: 0xF8FAFD) }     // 浅卡片
+    static var veil: Color { VisualTheme.isStudio ? Color(hex: 0xFFF9F0) : Color(hex: 0xF4F8FD) }         // 玻璃上那层薄白
+    static var orbTop: Color { VisualTheme.isStudio ? Color(hex: 0xEADCF1) : Color(hex: 0xF1F2F4) }       // 球面渐变上（原来偏冷蓝，跟着去蓝）
+    static var orbBottom: Color { VisualTheme.isStudio ? Color(hex: 0xFFF0F3) : Color(hex: 0xFBFBFC) }    // 球面渐变下
+    static var link: Color { VisualTheme.isStudio ? Color(hex: 0x704B93) : Color(hex: 0x1E2836) }         // 链接 / 强调（同上，去蓝，走墨色）
 
     // 收尾这一轮把最后散落的十几个也收进来，省得下次又满地找
-    static let wash = Color(hex: 0xF4F6F9)         // 浅背景洗色
-    static let borderCool = Color(hex: 0xE6EBF1)   // 冷色描边（已并入 borderSoft 同一个值）
-    static let borderSoft = Color(hex: 0xE6EBF1)   // 进度条底 / 软描边
+    static var wash: Color { VisualTheme.isStudio ? Color(hex: 0xFFF9F0) : Color(hex: 0xF4F6F9) }         // 浅背景洗色
+    static var borderCool: Color { VisualTheme.isStudio ? Color(hex: 0xC7B4D5) : Color(hex: 0xE6EBF1) }   // 冷色描边（已并入 borderSoft 同一个值）
+    static var borderSoft: Color { VisualTheme.isStudio ? Color(hex: 0xE2D5E8) : Color(hex: 0xE6EBF1) }   // 进度条底 / 软描边
     // `glowBlue` 删了：0 引用。留着"防重生"是自我安慰 ——
     // 真有人要光晕会自己写，不会来这儿找；而它的名字会让人以为还有一条蓝色在生效
-    static let inkDeep = Color(hex: 0x0A1423)      // 近黑（重阴影 / 深字）
-    static let hintGray = Color(hex: 0x667483)     // 提示灰
+    static var inkDeep: Color { VisualTheme.isStudio ? Color(hex: 0x403354) : Color(hex: 0x0A1423) }      // 近黑（重阴影 / 深字）
+    static var hintGray: Color { VisualTheme.isStudio ? Color(hex: 0x70617F) : Color(hex: 0x667483) }     // 提示灰
     static let warn = Color(hex: 0xBE851C)         // 进行中
     static let failDeep = Color(hex: 0xC0503A)     // 错误强调
     static let failMuted = Color(hex: 0x8A5A50)    // 错误说明字
@@ -115,10 +115,17 @@ enum MapPalette {
 // MARK: - 背景
 
 struct AppBackground: View {
+    @AppStorage(VisualTheme.storageKey) private var visualTheme = VisualTheme.near.rawValue
     var body: some View {
         // 纯白底上摆白玻璃，就是这么糊成一片 —— 玻璃采样到什么就是什么颜色，
         // 底下全白它就全白。给一层几乎看不出的冷灰（肉眼看仍是白），层次才出得来。
-        Color(hex: 0xF6F7F9).ignoresSafeArea()
+        Group {
+            if visualTheme == VisualTheme.studio.rawValue {
+                StudioWallpaper()
+            } else {
+                Color(hex: 0xF6F7F9)
+            }
+        }.ignoresSafeArea()
     }
 }
 
@@ -171,6 +178,7 @@ struct GlassSurface: View {
     /// 走 UserDefaults（`AppStore.binding(toggle:)` 把 `glassOn` 同步写进去），
     /// 因为这里是 `View` 的 body 里算的，不走 actor 也好
     static var glassEnabled: Bool {
+        if VisualTheme.isStudio { return false }
         let d = UserDefaults.standard
         if d.object(forKey: "near.glassOn") == nil { return true }
         return d.bool(forKey: "near.glassOn")
@@ -178,7 +186,9 @@ struct GlassSurface: View {
 
     var body: some View {
         Group {
-            if !Self.glassEnabled {
+            if VisualTheme.isStudio {
+                StudioPanel(fill: tint == .clear ? StudioPalette.paper : tint)
+            } else if !Self.glassEnabled {
                 // **关了模糊：平涂一块卡片底**，不带采样。
                 // 排版、圆角、内衬都保留 —— 关掉的是「模糊」不是「这块面板」
                 cardFlat
@@ -415,10 +425,14 @@ extension View {
     /// 视觉上跟原来的玻璃几乎一样（本来也是模糊打底），但折射没了、性能更省
     @ViewBuilder
     func contentCard(radius: CGFloat = 20, material: Material = .regularMaterial) -> some View {
-        self.background(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(material)
-        )
+        if VisualTheme.isStudio {
+            self.background(StudioPanel())
+        } else {
+            self.background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(material)
+            )
+        }
     }
 }
 
@@ -442,7 +456,11 @@ extension View {
     @ViewBuilder
     func glassCircle(_ size: CGFloat) -> some View {
         let hit = max(size, 44)
-        if #available(iOS 26.0, *) {
+        if VisualTheme.isStudio {
+            self.frame(width: hit, height: hit)
+                .background(StudioPanel(fill: StudioPalette.white))
+                .contentShape(Rectangle())
+        } else if #available(iOS 26.0, *) {
             self
                 .frame(width: size, height: size)
                 .glassEffect(.regular, in: .circle)
@@ -462,7 +480,11 @@ extension View {
     /// 胶囊玻璃底，同样长在 label 上。**不带 `.interactive()`**（同 glassCircle）
     @ViewBuilder
     func glassCapsule() -> some View {
-        if #available(iOS 26.0, *) {
+        if VisualTheme.isStudio {
+            self.padding(.horizontal, 14).padding(.vertical, 8)
+                .background(StudioPanel(fill: StudioPalette.white))
+                .contentShape(Rectangle())
+        } else if #available(iOS 26.0, *) {
             self
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)

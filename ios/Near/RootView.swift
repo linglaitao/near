@@ -9,6 +9,7 @@ struct RootView: View {
 
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
+    @AppStorage(VisualTheme.storageKey) private var visualTheme = VisualTheme.near.rawValue
     @Environment(\.scenePhase) private var phase
     /// 上一次真正在后台过（`inactive` 不算）。下拉通知中心、来电、切 App 过程中
     /// 都会先 `.inactive` 再 `.active`，那不是「回前台」，不该触发重连
@@ -172,13 +173,63 @@ struct RootView: View {
 
     private var tabs: some View {
         Group {
-            if #available(iOS 26.0, *) {
+            if visualTheme == VisualTheme.studio.rawValue {
+                studioTabs
+            } else if #available(iOS 26.0, *) {
                 // 往下滚就把底栏收起来，对应之前手写的 chromeHidden
                 baseTabs.tabBarMinimizeBehavior(.onScrollDown)
             } else {
                 baseTabs
             }
         }
+    }
+
+    private var studioTabs: some View {
+        VStack(spacing: 0) {
+            Group {
+                switch tab {
+                case .chat, .her:
+                    ChatView(store: store, openSettings: openSettings)
+                case .look:
+                    SettingsView(store: store, entry: store.settingsEntry[.look] ?? "character",
+                                 close: { tab = .chat })
+                        .id(store.settingsNonce[.look] ?? 0)
+                case .more:
+                    SettingsView(store: store, entry: store.settingsEntry[.more] ?? "home",
+                                 close: { tab = .chat })
+                        .id(store.settingsNonce[.more] ?? 0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 8) {
+                studioTab("会话", symbol: "bubble.left", target: .chat)
+                studioTab("角色", symbol: "person.crop.square", target: .look)
+                studioTab("设置", symbol: "gearshape", target: .more)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(StudioPalette.paper)
+            .overlay(alignment: .top) { StudioPalette.ink.frame(height: 1) }
+        }
+        .background(StudioWallpaper().ignoresSafeArea())
+        .tint(StudioPalette.accent)
+    }
+
+    private func studioTab(_ title: String, symbol: String, target: AppTab) -> some View {
+        Button {
+            Haptics.select()
+            tab = target
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                Text(title)
+            }
+            .font(.system(.caption, design: .monospaced, weight: .semibold))
+            .foregroundStyle(StudioPalette.ink)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(StudioPanel(fill: tab == target ? StudioPalette.lilac : StudioPalette.white))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 
     private var baseTabs: some View {

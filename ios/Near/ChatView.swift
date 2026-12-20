@@ -66,6 +66,8 @@ struct ChatView: View {
     /// 重算（`rows` 是 O(items) 计算属性，长会话直接卡）。观察和快照循环
     /// 都搬进 `BrowserThumbView` 自己了
     @State private var showBrowser = false
+    @AppStorage(VisualTheme.storageKey) private var visualTheme = VisualTheme.near.rawValue
+    private var studioTheme: Bool { visualTheme == VisualTheme.studio.rawValue }
     @State private var showEngineUI = false
 
     private var engineReady: Bool {
@@ -184,6 +186,7 @@ struct ChatView: View {
     /// 全身形态：角色现在画在消息**下面**（字永远在上），这里留白是为了
     /// 别把第一屏的字直接埋在她身上 —— 不是靠遮罩淡出来躲
     private var topInset: CGFloat {
+        if studioTheme { return 12 }
         if store.isEmptySession {
             return store.faceMode
                 ? Screen.top + CGFloat(store.role.faceSize) + 24
@@ -286,7 +289,7 @@ struct ChatView: View {
                 // 这里再发一次就是同一个动作走两遍：bumpTouch 连加两次，
                 // 戳两下就跳到「别摸啦」，看着像她莫名其妙发脾气。
                 // （`Live2DScript.face` 那边会同步把 `nativeTap` 关掉，让网页接管）
-                if store.faceMode { return }
+                if store.faceMode || studioTheme { return }
                 // 全身模式下 WebView 不接触摸（`allowsHitTesting(isFace)`），
                 // 摸她这条只能由原生补 —— 判据跟网页 `stampPart` 保持一致
                 guard p.y > Screen.top + 56, p.y < stageH * 0.62 else { return }
@@ -573,7 +576,72 @@ struct ChatView: View {
     /// 现在只用高度：有键盘就把底部那条 12pt 缝收掉，没有就留着。
     /// 抬多高由系统的 `safeAreaInset` 负责，我们不插手。
 
+    @ViewBuilder
     private var pageContent: some View {
+        if studioTheme {
+            studioPageContent
+        } else {
+            standardPageContent
+        }
+    }
+
+    private var studioPageContent: some View {
+        ZStack {
+            StudioWallpaper().ignoresSafeArea()
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    StudioControl(symbol: "line.3.horizontal", label: "会话列表") {
+                        store.showSessions = true
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("NEAR LIVE").font(.system(.headline, design: .monospaced, weight: .bold))
+                        Text("你的个人 Agent 直播间").font(.system(.caption2))
+                    }
+                    .foregroundStyle(StudioPalette.ink)
+                    Spacer(minLength: 0)
+                    Button { showUsageSheet = true } label: {
+                        Text(store.usageFraction.map { "CTX \(Int(($0 * 100).rounded()))%" } ?? "CTX —")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(StudioPalette.ink)
+                            .frame(minWidth: 58, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看上下文用量")
+                    StudioControl(symbol: "gearshape", label: "设置") { openSettings("home") }
+                }
+                StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
+                            openBrowser: { showBrowser = true })
+                    .frame(height: kbHeight > 0 ? min(158, max(60, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
+                    .clipped()
+                VStack(spacing: 0) {
+                    StudioTitleBar(title: "聊天 / 工作记录", symbol: "bubble.left.and.bubble.right", trailing: store.busy ? "RUN" : "READY")
+                    if store.isEmptySession {
+                        VStack(spacing: 7) {
+                            Text("今天想一起做什么？").font(.system(.callout, weight: .medium))
+                            Text("说一句话，工作就从这里开始。")
+                                .font(.system(.caption)).foregroundStyle(StudioPalette.muted)
+                        }
+                        .foregroundStyle(StudioPalette.ink)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        messageLayer
+                    }
+                }
+                .layoutPriority(1)
+                .background(StudioPanel(fill: StudioPalette.white))
+                .overlay(Rectangle().strokeBorder(StudioPalette.ink, lineWidth: 1).allowsHitTesting(false))
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, Screen.top + 8)
+            .padding(.bottom, 6)
+            if showJumpBottom && !showPlus { jumpBottomButton.zIndex(9) }
+            approvalLayer.zIndex(30)
+            questionLayer.zIndex(31)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+    }
+
+    private var standardPageContent: some View {
         ZStack(alignment: .top) {
             AppBackground()
                 .zIndex(0)
@@ -1107,6 +1175,13 @@ struct ChatView: View {
     /// 为什么要这么切：以前是「每条消息挂一条思考 + 一串工具组」，
     /// 一轮里她想七八次、调十几个工具就是一大条灰字，答案被埋在里面。
     private var rows: [ChatRow] {
+        // Keep public messages and inspectable tool events in chronological order.
+        if studioTheme {
+            return Self.plainRows(store.items.filter { item in
+                if case .msg(let m) = item { return !m.text.isEmpty || !m.images.isEmpty }
+                return true
+            })
+        }
         var out: [ChatRow] = []
 
         // 按用户消息把 items 切段。第一段（还没发过话）不过是一堆 local 提示，原样画
@@ -1553,6 +1628,16 @@ struct ChatView: View {
 
     private func bubble(_ m: ChatMessage) -> some View {
         return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 7) {
+        if studioTheme {
+            HStack(spacing: 6) {
+                Rectangle().fill(m.role == .me ? StudioPalette.accent : StudioPalette.mint)
+                    .frame(width: 6, height: 6)
+                Text(m.role == .me ? "YOU" : "NEAR")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(StudioPalette.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: m.role == .me ? .trailing : .leading)
+        }
         // 思考块不在这儿了，挪到正文下面（见本函数末尾）
         // 带图的消息：图单独一排，画在气泡上方。
         // 只发了图没打字时，下面那个 HStack 整个不渲染 ——
@@ -1581,11 +1666,13 @@ struct ChatView: View {
                 // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
                 // 以前是蓝底配深字。她的回复还是透明底 + 深字
                 .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
-                .padding(.horizontal, m.role == .me ? 17 : 2)
-                .padding(.vertical, m.role == .me ? 13 : 4)
+                .padding(.horizontal, studioTheme ? 12 : (m.role == .me ? 17 : 2))
+                .padding(.vertical, studioTheme ? 10 : (m.role == .me ? 13 : 4))
                 .background(
                     Group {
-                        if m.role == .me {
+                        if studioTheme {
+                            m.role == .me ? StudioPalette.accent : StudioPalette.paper
+                        } else if m.role == .me {
                             LinearGradient(
                                 colors: [Palette.meTop, Palette.meBottom],
                                 startPoint: .topLeading,
@@ -1599,10 +1686,10 @@ struct ChatView: View {
                         }
                     }
                 )
-                .clipShape(BubbleShape(mine: m.role == .me))
+                .clipShape(AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me))))
                 .overlay(
-                    BubbleShape(mine: m.role == .me)
-                        .stroke(Color.clear, lineWidth: 0)
+                    AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me)))
+                        .stroke(studioTheme ? StudioPalette.ink.opacity(0.45) : Color.clear, lineWidth: studioTheme ? 1 : 0)
                 )
                 .shadow(
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；

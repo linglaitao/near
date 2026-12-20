@@ -183,7 +183,9 @@ struct SettingsView: View {
 
     private var content: some View {
         Group {
-            if current == "character" {
+            if current == "theme" {
+                ThemeSettingsPage()
+            } else if current == "character" {
                 // 这一页自己管滚动：预览钉在顶上不跟着走
                 CharacterSettingsPage(store: store, push: push, toast: showToast)
             } else if current == "engine" {
@@ -637,6 +639,7 @@ struct SettingsView: View {
     private func liveValue(_ r: SettingRow) -> String? {
         if let value = engineValue(r.label) { return value }
         switch r.label {
+        case "主题": return VisualTheme.current.title
         case "版本": return "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
         case "Key 环境变量": return engineSettings.string("llm-deepseek", "apiKeyEnv")
         // **音色那行读系统的真值。** 没选过就说「系统默认」，

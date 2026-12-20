@@ -263,6 +263,14 @@ final class NearBrowser: NSObject, ObservableObject {
     /// —— 拿到的是同一个实例，不是另建一个（常驻、登录态、滚动位置都在这一个里）
     var currentWebView: WKWebView? { web }
 
+    /// Update an already-open page as well as future navigations.
+    /// The cursor position is supplied by the real click/type implementation.
+    @MainActor
+    func applyPointerTheme() {
+        let enabled = VisualTheme.isStudio ? "true" : "false"
+        web?.evaluateJavaScript("window.__nearRetroPointer = \(enabled);", completionHandler: nil)
+    }
+
     /// **把离屏的 WebView 挂进窗口最底层。**
     ///
     /// 主人报「内置浏览器看不到画面」时查出来的病根：`WKWebView` 从头到尾
@@ -422,18 +430,33 @@ final class NearBrowser: NSObject, ObservableObject {
                 'border-radius:50%', 'pointer-events:none', 'z-index:2147483647',
                 'background:rgba(20,24,29,.82)',
                 'box-shadow:0 0 0 4px rgba(20,24,29,.16), 0 2px 10px rgba(0,0,0,.35)',
-                'transition:transform .28s cubic-bezier(.22,1,.36,1), opacity .2s',
-                'opacity:0', 'transform:translate(-14px,-14px)'
+                'transition:transform .12s ease-out, opacity .2s',
+                'opacity:0', 'transform:scale(1)'
               ].join(';');
               (document.body || document.documentElement).appendChild(ptr);
             }
-            // 圆心对准坐标（指针本身 28px，所以要减 14）
-            ptr.style.left = (x - 14) + 'px';
-            ptr.style.top = (y - 14) + 'px';
+            var retro = window.__nearRetroPointer === true;
+            // Pixel arrow tip aligns with the actual target coordinate.
+            ptr.style.borderRadius = retro ? '0' : '50%';
+            ptr.style.width = retro ? '22px' : '28px';
+            ptr.style.height = retro ? '30px' : '28px';
+            ptr.style.background = retro ? '#fffcf9' : 'rgba(20,24,29,.82)';
+            ptr.style.clipPath = retro ? 'polygon(0 0,0 85%,24% 66%,43% 100%,62% 91%,44% 59%,80% 58%)' : 'none';
+            ptr.style.filter = retro ? 'drop-shadow(1px 0 #403354) drop-shadow(-1px 0 #403354) drop-shadow(0 1px #403354) drop-shadow(0 -1px #403354)' : 'none';
+            ptr.style.boxShadow = retro ? 'none' : '0 0 0 4px rgba(20,24,29,.16), 0 2px 10px rgba(0,0,0,.35)';
+            ptr.style.transformOrigin = retro ? '0 0' : '50% 50%';
+            if (ptr.style.opacity === '1' && !press) {
+              ptr.style.transition = 'left .18s ease-out, top .18s ease-out, transform .12s, opacity .2s';
+            } else {
+              ptr.style.transition = 'transform .12s, opacity .2s';
+            }
+            ptr.style.left = (retro ? x : x - 14) + 'px';
+            ptr.style.top = (retro ? y : y - 14) + 'px';
             ptr.style.opacity = '1';
+            clearTimeout(ptr.__nearRelease);
             if (press) {
               ptr.style.transform = 'translate(0,0) scale(.72)';
-              setTimeout(function () { ptr.style.transform = 'translate(0,0) scale(1)'; }, 160);
+              ptr.__nearRelease = setTimeout(function () { ptr.style.transform = 'translate(0,0) scale(1)'; }, 160);
             } else {
               ptr.style.transform = 'translate(0,0) scale(1)';
             }
@@ -444,6 +467,10 @@ final class NearBrowser: NSObject, ObservableObject {
         """
         cfg.userContentController.addUserScript(
             WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+        let pointerTheme = "window.__nearRetroPointer = \(VisualTheme.isStudio ? "true" : "false");"
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: pointerTheme, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         // **桌面视口修正**（只在桌面 UA + 窄屏时生效，脚本自己判断）。
         // 2026-12-19：这条原来写在 `WKWebView(...)` 之后 —— WKWebView 创建时
@@ -676,12 +703,17 @@ final class NearBrowser: NSObject, ObservableObject {
 // 就投递到主线程，这里再显式 `onMain` 一遍是防万一（成本几十微秒）
 extension NearBrowser: WKNavigationDelegate {
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        Task { @MainActor in self.applyPointerTheme() }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let t = webView.title ?? ""
         let now = webView.url?.absoluteString ?? ""
         var d = false
         if let u = webView.url { d = Self.asksForDesktop(u) ?? false }
         onMain { self.title = t; self.url = now; self.desktopMode = d }
+        Task { @MainActor in self.applyPointerTheme() }
     }
 
     /// **每个导航按站点的内容模式设 UA / preferredContentMode**（照鱼袋
