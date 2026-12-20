@@ -24,6 +24,9 @@ targets:
       # 灵动岛 / 小组件共用的数据契约（NearActivityAttributes）——
       # 主 target 和 NearWidget 都编这一份，不然 ActivityKit 认不出同一条活动
       - path: Shared
+      - path: Resources/StudioCast
+        type: folder
+        buildPhase: resources
       - path: Resources/StudioFonts
         type: folder
         buildPhase: resources

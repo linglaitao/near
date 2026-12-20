@@ -442,7 +442,7 @@ check('Palette 里没有偏蓝的色值',
       badColors.length === 0,
       '仍是蓝：' + badColors.join(', ') + '（主人明令不要蓝色）');
 // 强调色的具体落点：它现在是近黑，与主人气泡同一体系
-check('Near 默认强调色保留近黑，直播间使用霓虹粉',
+check('Near 默认强调色保留近黑，直播间使用窗口紫',
       /static var blue: Color \{ VisualTheme\.isStudio \? StudioPalette\.pink : Color\(hex: 0x0E1218\) \}/.test(paletteBlock));
 
 console.log('\n— 减弱动态效果（Reduce Motion）—');

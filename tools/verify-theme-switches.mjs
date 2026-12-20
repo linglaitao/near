@@ -41,7 +41,7 @@ const rules = {
     return seg.includes(".readonly(") && !seg.includes(".segment(");
   },
   // 明暗确实还是写死浅色（这是「不撒谎」的事实依据，不能反过来悄悄改了）
-  themeScheme: (s) => s.includes(".preferredColorScheme(visualTheme == VisualTheme.studio.rawValue ? .dark : .light)"),
+  themeScheme: (s) => s.includes(".preferredColorScheme(.light)"),
 };
 
 const cases = [

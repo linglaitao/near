@@ -609,10 +609,10 @@ struct ChatView: View {
                 StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
                             openBrowser: { showBrowser = true },
                             rename: { renameDraft = store.sessionName; showRename = true })
-                    .frame(height: kbHeight > 0 ? min(158, max(60, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
+                    .frame(height: kbHeight > 0 ? min(166, max(67, H - kbHeight - Screen.top - 298)) : min(340, H * 0.36))
                     .clipped()
                 VStack(spacing: 0) {
-                    StudioTitleBar(title: "聊天 / 工作记录", symbol: "bubble.left.and.bubble.right", trailing: store.busy ? "RUN" : "READY")
+                    StudioTitleBar(title: "JINE  /  工作记录", symbol: "bubble.left.and.bubble.right", trailing: store.busy ? "RUN" : "READY")
                     if store.isEmptySession {
                         VStack(spacing: 7) {
                             Text("今天想一起做什么？").font(.studio(17)).foregroundStyle(StudioPalette.cyan)
@@ -626,8 +626,7 @@ struct ChatView: View {
                     }
                 }
                 .layoutPriority(1)
-                .background(StudioPanel(fill: StudioPalette.inset))
-                .overlay(Rectangle().strokeBorder(StudioPalette.pink, lineWidth: 1).allowsHitTesting(false))
+                .modifier(StudioWindow())
             }
             .padding(.horizontal, 7)
             .padding(.top, Screen.top + 3)
@@ -1668,12 +1667,12 @@ struct ChatView: View {
                 // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
                 // 以前是蓝底配深字。她的回复还是透明底 + 深字
                 .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
-                .padding(.horizontal, studioTheme ? 9 : (m.role == .me ? 17 : 2))
-                .padding(.vertical, studioTheme ? 6 : (m.role == .me ? 13 : 4))
+                .padding(.horizontal, studioTheme ? 10 : (m.role == .me ? 17 : 2))
+                .padding(.vertical, studioTheme ? 7 : (m.role == .me ? 13 : 4))
                 .background(
                     Group {
                         if studioTheme {
-                            m.role == .me ? StudioPalette.accent : StudioPalette.paper
+                            StudioBubble(mine: m.role == .me)
                         } else if m.role == .me {
                             LinearGradient(
                                 colors: [Palette.meTop, Palette.meBottom],
@@ -1689,14 +1688,10 @@ struct ChatView: View {
                     }
                 )
                 .clipShape(AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me))))
-                .overlay(
-                    AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me)))
-                        .stroke(studioTheme ? (m.role == .me ? StudioPalette.pink : StudioPalette.edge) : Color.clear, lineWidth: studioTheme ? 1 : 0)
-                )
                 .shadow(
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
                     // 带蓝的 glow 在黑底周围会泛出一圈怪色
-                    color: studioTheme ? StudioPalette.desktop
+                    color: studioTheme ? StudioPalette.edge.opacity(0.38)
                         : (m.role == .me ? Palette.shadow.opacity(0.22) : Color.clear),
                     radius: studioTheme ? 0 : 9, x: studioTheme ? 2 : 0, y: studioTheme ? 2 : 5
                 )

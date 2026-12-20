@@ -106,7 +106,7 @@ struct SettingsView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background {
-                        if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.accent) }
+                        if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.edge) }
                         else { Capsule().fill(Color.black.opacity(0.78)) }
                     }
                     .padding(.bottom, 120)

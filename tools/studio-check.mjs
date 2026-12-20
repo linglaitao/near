@@ -62,10 +62,25 @@ function luminance(name) {
     .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
   return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
 }
-assert.ok(luminance('desktop') < 0.02)
-for (const bg of ['paper', 'inset', 'raised', 'accent', 'ocean']) {
-  for (const fg of ['accent', 'ocean'].includes(bg) ? ['ink', 'gold'] : ['ink', 'muted', 'cyan', 'pink', 'gold']) {
-    const ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05)
+for (const [name, hex] of Object.entries({edge:'4D23CD', rim:'90F4E4', title:'F0D1F1', ink:'1403A6', mine:'4CF653', ocean:'CDECFD', paper:'FDF8FD'})) {
+  assert.equal(palette[name], hex)
+}
+const cast = read('Near/StudioCast.swift')
+const poses = [...cast.matchAll(/case \w+ = "([^"]+)"/g)].map(m => m[1])
+assert.equal(new Set(poses).size, 11)
+for (const pose of poses) {
+  const data = readFileSync(new URL('../ios/Resources/StudioCast/' + pose + '.gif', import.meta.url))
+  assert.equal(data.subarray(0,3).toString(), 'GIF')
+  assert.equal(data.readUInt16LE(6),348)
+  assert.equal(data.readUInt16LE(8),227)
+}
+assert.match(read('project.yml'), /path: Resources\/StudioCast\s+type: folder\s+buildPhase: resources/)
+assert.match(theme, /StudioCast\(busy:/)
+assert.match(chat, /StudioBubble\(mine: m\.role == \.me\)/)
+assert.match(theme, /EdgeInsets\(top: 7, leading: 7, bottom: 7, trailing: 7\)/)
+for (const bg of ['paper', 'inset', 'raised', 'accent', 'ocean', 'mine', 'title']) {
+  for (const fg of ['ink','edge']) {
+    const ratio = (luminance(bg) + 0.05) / (luminance(fg) + 0.05)
     assert.ok(ratio >= 4.5, fg + '/' + bg + ' contrast ' + ratio)
   }
 }

@@ -24,8 +24,8 @@ enum Palette {
     static var dimFaint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697382) }
     static var faint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697384) }       // 原来是 0xB6BCC5，1.80:1，属于看不清
     static var line: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xEDEFF2) }
-    static var fail: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0xD33834) }
-    static var failSoft: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0xA46056) }
+    static var fail: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xD33834) }
+    static var failSoft: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xA46056) }
     /// **强调色。不是蓝的。**
     ///
     /// 主人明令：「那种蓝色有 ai 味，不要蓝色」。以前这格是 `0x2F7CF6`
@@ -53,7 +53,7 @@ enum Palette {
     // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
     // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
     static let green = Color(hex: 0x34C759)
-    static var shadow: Color { VisualTheme.isStudio ? StudioPalette.desktop : Color(hex: 0x16181C) }
+    static var shadow: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x16181C) }
 
     // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
     // 想统一调一次改不动。语义一样就并成一个名字。
@@ -70,7 +70,7 @@ enum Palette {
     static var placeholder: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6B7380) }  // 占位字
     static var tagText: Color { VisualTheme.isStudio ? StudioPalette.cyan : Color(hex: 0x677383) }      // 标签字
     static var dotGray: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x687382) }      // 小圆点
-    static var knob: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0x141E2D) }         // 开关滑钮
+    static var knob: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x141E2D) }         // 开关滑钮
     static var knobOff: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xCDD3DB) }      // 开关关态
     static var cardSoft: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF8FAFD) }     // 浅卡片
     static var veil: Color { VisualTheme.isStudio ? StudioPalette.inset : Color(hex: 0xF4F8FD) }         // 玻璃上那层薄白
@@ -84,11 +84,11 @@ enum Palette {
     static var borderSoft: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xE6EBF1) }   // 进度条底 / 软描边
     // `glowBlue` 删了：0 引用。留着"防重生"是自我安慰 ——
     // 真有人要光晕会自己写，不会来这儿找；而它的名字会让人以为还有一条蓝色在生效
-    static var inkDeep: Color { VisualTheme.isStudio ? StudioPalette.accent : Color(hex: 0x0A1423) }      // 近黑（重阴影 / 深字）
+    static var inkDeep: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x0A1423) }      // 近黑（重阴影 / 深字）
     static var hintGray: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x667483) }     // 提示灰
     static var warn: Color { VisualTheme.isStudio ? StudioPalette.gold : Color(hex: 0xBE851C) }         // 进行中
-    static var failDeep: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0xC0503A) }     // 错误强调
-    static var failMuted: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x8A5A50) }    // 错误说明字
+    static var failDeep: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xC0503A) }     // 错误强调
+    static var failMuted: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0x8A5A50) }    // 错误说明字
     static var failWash: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xFDF2EF) }     // 错误卡底
     static var okText: Color { VisualTheme.isStudio ? StudioPalette.cyan : Color(hex: 0x407E5E) }       // 正常状态字
 }

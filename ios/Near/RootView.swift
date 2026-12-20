@@ -43,7 +43,7 @@ struct RootView: View {
             }
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
-        .preferredColorScheme(visualTheme == VisualTheme.studio.rawValue ? .dark : .light)
+        .preferredColorScheme(.light)
         // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
         .onChange(of: tab) { newValue in
             guard newValue == .her else { return }
@@ -220,7 +220,7 @@ struct RootView: View {
                 studioTab("设置", symbol: "gearshape", target: .more)
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(StudioPalette.desktop)
+            .background(StudioPalette.title)
             .overlay(alignment: .top) { StudioPalette.pink.frame(height: 2) }
         }
         .background(StudioWallpaper().ignoresSafeArea())
@@ -240,7 +240,7 @@ struct RootView: View {
             .font(.system(.caption, design: .monospaced, weight: .semibold))
             .foregroundStyle(StudioPalette.ink)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.paper, edge: tab == target ? StudioPalette.pink : StudioPalette.edge))
+            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.raised, edge: tab == target ? StudioPalette.pink : StudioPalette.edge))
         }
         .buttonStyle(StudioPress())
         .accessibilityAddTraits(tab == target ? .isSelected : [])

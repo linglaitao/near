@@ -27,6 +27,15 @@ struct StudioActivityBanner: View {
     @State private var finished = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var bannerColor: Color {
+        if phase == "fail" { return StudioPalette.chat[0] }
+        if phase == "waiting" { return StudioPalette.chat[5] }
+        if browsing { return StudioPalette.chat[2] }
+        if finished { return StudioPalette.chat[3] }
+        if tool { return StudioPalette.chat[4] }
+        return busy ? StudioPalette.chat[6] : StudioPalette.chat[1]
+    }
+
     private var caption: String {
         if phase == "fail" { return "执行出错" }
         if phase == "waiting" { return "等待回应" }
@@ -40,12 +49,14 @@ struct StudioActivityBanner: View {
             if !caption.isEmpty {
                 HStack(spacing: 5) {
                     Image(systemName: phase == "fail" ? "exclamationmark.triangle" : "waveform")
-                        .font(.system(size: 11))
+                        .font(.system(size: 16))
                     Text(caption).font(.studio(14, relativeTo: .caption)).lineLimit(1)
+                        .foregroundStyle(StudioPalette.edge).padding(.horizontal, 3)
+                        .background(phase == "fail" ? StudioPalette.paper : Color.clear)
                 }
                 .foregroundStyle(StudioPalette.ink)
                 .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(StudioPanel(fill: phase == "fail" ? StudioPalette.accent : StudioPalette.ocean))
+                .background(StudioPanel(fill: bannerColor))
                 .id(caption)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -79,7 +90,7 @@ struct StudioBoot: View {
                 }.padding(28)
             }
             .frame(maxWidth: 286)
-            .background(StudioPanel())
+            .modifier(StudioWindow())
             .foregroundStyle(StudioPalette.ink)
         }
     }
@@ -128,7 +139,7 @@ struct StudioEditWindow: ViewModifier {
                                 }.padding(16)
                             }
                             .font(.studio()).foregroundStyle(StudioPalette.ink)
-                            .frame(maxWidth: 344).background(StudioPanel()).padding(20)
+                            .frame(maxWidth: 344).modifier(StudioWindow()).padding(20)
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape) { presented = false }
                         }
@@ -255,7 +266,7 @@ extension View {
     @ViewBuilder
     func studioToast() -> some View {
         if VisualTheme.isStudio {
-            self.background(StudioPanel(fill: StudioPalette.accent))
+            self.background(StudioPanel(fill: StudioPalette.edge))
         } else {
             self.background(Capsule().fill(Palette.ink.opacity(0.9)))
         }
