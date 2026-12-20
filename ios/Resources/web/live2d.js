@@ -492,6 +492,7 @@
   }
 
   function setEmotion(tag) {
+    lastMoodTag = tag || "neutral";
     if (!tag) { emoTo = EMO_ZERO; setExpr(null); return true; }
     var list = EMOTION[tag];
     if (!list) { emoTo = EMO_ZERO; return setExpr(tag); }   // 直接传表情名也认
@@ -741,7 +742,9 @@
   var gazeTX = 0, gazeTY = 0, gazeX = 0, gazeY = 0, lastMove = 0;
   var touchedAt = 0, touchCount = 0, touchWindow = 0;
   // 陀螺仪联动：dizzy(秒) 之后到现在为止都算「晕着」（tickPose 里加摆）
-  var dizzyUntil = 0, dizzyOn = false;
+  // lastMoodTag / dizzyBackTag：晕完只还原「自己当初那张脸」——期间要是被
+  // 别的情绪（state 切换、react）改过，就不能再盖回去（GPT 复审点的）
+  var dizzyUntil = 0, dizzyOn = false, lastMoodTag = "neutral", dizzyBackTag = "neutral";
 
   function pointAt(clientX, clientY) {
     // nativeGaze：原生在驱动视线时，网页这套就不接了 ——
@@ -1092,9 +1095,8 @@
       // 到点要按当前状态把脸换回来（不然会一直晕着）
       var wasDizzy = dizzyOn;
       dizzyOn = now < dizzyUntil;
-      if (wasDizzy && !dizzyOn) {
-        var _st = STATES[currentState];
-        setEmotion(_st && _st.mood ? _st.mood : "neutral");
+      if (wasDizzy && !dizzyOn && lastMoodTag === "dizzy") {
+        setEmotion(dizzyBackTag);
       }
 
       if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
@@ -1519,8 +1521,10 @@
       return true;
     },
     // **被晃晕了**：晕 sec 秒（表情换「晕晕」+ 脑袋画圈晃），到点自己恢复
+    // 只还记得住「晕之前那张脸」——期间情绪被别的调用改过就不抢回来
     dizzy: function (sec) {
       var d = sec == null ? 3 : Math.max(0.5, Math.min(8, +sec || 3));
+      dizzyBackTag = (lastMoodTag && lastMoodTag !== "dizzy") ? lastMoodTag : "neutral";
       dizzyUntil = performance.now() + d * 1000;
       dizzyOn = true;
       setEmotion("dizzy");
