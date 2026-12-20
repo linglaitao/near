@@ -7,6 +7,13 @@ import CoreGraphics
 // 小窗快照要用 `UIImage`（`takeSnapshot` 的回调类型）
 import UIKit
 
+struct BrowserPointerSample: Identifiable {
+    let id = UUID()
+    let point: CGPoint
+    let pressed: Bool
+    let time = Date()
+}
+
 // MARK: - 内置浏览器（真的那一个）
 //
 // 路线图 3.3。以前 `NearBrowserCatalogBridge` 是个空壳：
@@ -60,6 +67,16 @@ final class NearBrowser: NSObject, ObservableObject {
     @Published private(set) var agentBusy: Bool = false
     /// 正在做哪件事：open / read / click / type
     @Published private(set) var agentAction: String? = nil
+
+    @Published private(set) var pointerSample: BrowserPointerSample?
+
+    @MainActor
+    private func showPointer(_ result: [String: Any], pressed: Bool) {
+        guard VisualTheme.isStudio, let x = result["px"] as? Double,
+              let y = result["py"] as? Double, x.isFinite, y.isFinite else { return }
+        let point = CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+        pointerSample = BrowserPointerSample(point: point, pressed: pressed)
+    }
 
     private var web: WKWebView?
     private let lock = NSLock()
@@ -368,13 +385,22 @@ final class NearBrowser: NSObject, ObservableObject {
             return out;
           };
 
-          window.__nearClick = function (idx) {
+          // Snapshot the target before dispatch can replace the document.
+          function targetPoint(x, y) {
+            var v = window.visualViewport;
+            var w = v && v.width || window.innerWidth;
+            var h = v && v.height || window.innerHeight;
+            return { ok: true, px: (x - (v ? v.offsetLeft : 0)) / w,
+                     py: (y - (v ? v.offsetTop : 0)) / h };
+          }
+          window.__nearClick = function (idx, nativePointer) {
             var el = document.querySelector('[data-near-idx="' + idx + '"]');
             if (!el) { return { ok: false, why: 'no element with that index' }; }
             var r = el.getBoundingClientRect();
             var x = r.left + r.width / 2, y = r.top + r.height / 2;
             // **先让主人在页面上看见它在点哪儿**（指针挪过去 + 按一下）
-            if (window.__nearPointer) { window.__nearPointer(x, y, true); }
+            var hit = targetPoint(x, y);
+            if (!nativePointer && window.__nearPointer) { window.__nearPointer(x, y, true); }
             var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y };
             try {
               // **走完整事件链。** 只调 `el.click()` 对 React/Vue 常常不生效
@@ -388,21 +414,23 @@ final class NearBrowser: NSObject, ObservableObject {
                 return { ok: false, why: String(e2) };
               }
             }
-            return { ok: true };
+            return hit;
           };
 
-          window.__nearType = function (idx, text) {
+          window.__nearType = function (idx, text, nativePointer) {
             var el = document.querySelector('[data-near-idx="' + idx + '"]');
             if (!el) { return { ok: false, why: 'no element with that index' }; }
             // 填字也把指针挪过去（不按）——
             // 「它在哪填的字」跟「它点的是哪儿」是同一个问题
+            try { el.focus(); } catch (e) {}
+            var hit = { ok: true };
             try {
                 var tr = el.getBoundingClientRect();
-                if (window.__nearPointer) {
+                hit = targetPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+                if (!nativePointer && window.__nearPointer) {
                     window.__nearPointer(tr.left + tr.width / 2, tr.top + tr.height / 2, false);
                 }
             } catch (e) {}
-            try { el.focus(); } catch (e) {}
             // **赋值走原生 setter。** 直接 `el.value = x` 不会触发 React 的
             // 受控组件更新（它监听的是 value 的 setter），
             // 得用 prototype 上那个 setter，再补一个 input 事件
@@ -413,7 +441,7 @@ final class NearBrowser: NSObject, ObservableObject {
             else { el.value = text; }
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
-            return { ok: true };
+            return hit;
           };
 
           // ---- 指针（AI 操控时主人能看见它在点哪儿）----
@@ -646,7 +674,7 @@ final class NearBrowser: NSObject, ObservableObject {
         beginAgent("click")
         defer { endAgent() }
         let value: Any? = await withCheckedContinuation { cont in
-            w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx)) : null") { v, _ in
+            w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx), \(VisualTheme.isStudio)) : null") { v, _ in
                 cont.resume(returning: v)
             }
         }
@@ -656,6 +684,7 @@ final class NearBrowser: NSObject, ObservableObject {
         if (d["ok"] as? Bool) != true {
             return "点了 \(idx) 号但没找到元素 —— 页面可能变了，重新读一次清单"
         }
+        showPointer(d, pressed: true)
         // 等一拍再回报：点击多半会触发路由跳转 / 请求
         try? await Task.sleep(nanoseconds: 600_000_000)
         let t = w.title ?? ""
@@ -685,7 +714,7 @@ final class NearBrowser: NSObject, ObservableObject {
         // arr 形如 ["a\"b"]，去掉外面那层方括号就是 JSON 字符串字面量
         let literal = String(arr.dropFirst().dropLast())
         let value: Any? = await withCheckedContinuation { cont in
-            w.evaluateJavaScript("window.__nearType ? window.__nearType(\(idx), \(literal)) : null") { v, _ in
+            w.evaluateJavaScript("window.__nearType ? window.__nearType(\(idx), \(literal), \(VisualTheme.isStudio)) : null") { v, _ in
                 cont.resume(returning: v)
             }
         }
@@ -695,6 +724,7 @@ final class NearBrowser: NSObject, ObservableObject {
         if (d["ok"] as? Bool) != true {
             return "填 \(idx) 号失败：\(d["why"] as? String ?? "找不到元素")"
         }
+        showPointer(d, pressed: false)
         return "往 \(idx) 号填了 \(text.count) 个字"
     }
 }

@@ -301,11 +301,82 @@ struct BrowserThumbView: View {
     }
 }
 
+// Draw above WebKit so page styles, navigation and preview scaling cannot hide the cursor.
+private struct StudioPointer: View {
+    let sample: BrowserPointerSample?
+    let scale: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var target: CGPoint?
+    @State private var pressed = false
+    @State private var visible = false
+
+    private static let bitmap = [
+        "#", "##", "#w#", "#ww#", "#www#", "#wwww#", "#wwwww#",
+        "#wwwwww#", "#wwwwwww#", "#wwwwwwww#", "#wwwww#####",
+        "#ww#ww#", "#w#.#ww#", "##..#ww#", "#....#ww#", ".....#ww#", "......##"
+    ]
+
+    var body: some View {
+        GeometryReader { geo in
+            if let target {
+                let unit = 2 / max(0.01, scale)
+                let x = target.x * geo.size.width
+                let y = target.y * geo.size.height
+                Canvas { context, _ in
+                    for (row, line) in Self.bitmap.enumerated() {
+                        for (col, pixel) in line.enumerated() where pixel != "." {
+                            let rect = CGRect(x: CGFloat(col) * unit, y: CGFloat(row) * unit,
+                                              width: unit, height: unit)
+                            context.fill(Path(rect), with: .color(pixel == "#" ? StudioPalette.ink :
+                                (pressed ? StudioPalette.title : Color.white)), style: FillStyle(antialiased: false))
+                        }
+                    }
+                }
+                .frame(width: 11 * unit, height: 17 * unit)
+                .scaleEffect(pressed ? 0.72 : 1, anchor: .topLeading)
+                .scaleEffect(x: x + 11 * unit > geo.size.width ? -1 : 1,
+                             y: y + 17 * unit > geo.size.height ? -1 : 1, anchor: .topLeading)
+                .overlay(alignment: .topLeading) {
+                    if pressed {
+                        Circle().stroke(StudioPalette.edge, lineWidth: unit)
+                            .frame(width: 12 * unit, height: 12 * unit)
+                            .offset(x: -6 * unit, y: -6 * unit)
+                    }
+                }
+                .offset(x: x, y: y)
+                .opacity(visible ? 1 : 0)
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: sample?.id) {
+            guard let sample else { visible = false; return }
+            let age = max(0, Date().timeIntervalSince(sample.time))
+            guard age < 4 else { visible = false; return }
+            let animate = !reduceMotion && Motion.animEnabled
+            let moving = animate && visible && target != sample.point
+            pressed = false
+            visible = true
+            withAnimation(moving ? .linear(duration: 0.14) : nil) { target = sample.point }
+            do {
+                if moving { try await Task.sleep(nanoseconds: 140_000_000) }
+                if sample.pressed && age < 0.2 {
+                    pressed = true
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                    pressed = false
+                }
+                try await Task.sleep(nanoseconds: UInt64((4 - age) * 1_000_000_000))
+                visible = false
+            } catch { return }
+        }
+    }
+}
+
 // MARK: - 浏览器页里那块「真页面」
 //
 // 有页面开着就显示页面；还没打开就只留提示 —— 不摆一个空白 WebView，
 // 也不去 `webView()`（那会白建一个实例）。
 struct NearBrowserSurface: View {
+    var previewScale: CGFloat = 1
 
     @ObservedObject private var browser = NearBrowser.shared
 
@@ -313,6 +384,11 @@ struct NearBrowserSurface: View {
         // 让 `currentWebView` 有得读，同时跟着 title/url 刷新
         if let web = browser.currentWebView, browser.hasPage {
             NearBrowserWebView(web: web)
+                .overlay {
+                    if VisualTheme.isStudio {
+                        StudioPointer(sample: browser.pointerSample, scale: previewScale)
+                    }
+                }
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "globe")

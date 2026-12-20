@@ -387,6 +387,65 @@ struct StudioProjection: View {
     @AppStorage("near.studio.browserLayout") private var layout = "docked"
     @State private var fraction = CGPoint(x: 0.94, y: 0.23)
     @GestureState private var translation = CGSize.zero
+    @State private var customSize: CGSize?
+    @GestureState private var resize = Resize()
+
+    private struct Resize {
+        var edges: Edge.Set = []
+        var delta: CGSize = .zero
+
+        func frame(from base: CGRect, in bounds: CGSize) -> CGRect {
+            var frame = base
+            if edges.contains(.leading) {
+                frame.origin.x = max(0, min(base.maxX - 210, base.minX + delta.width))
+                frame.size.width = base.maxX - frame.minX
+            } else if edges.contains(.trailing) {
+                frame.size.width = min(bounds.width - base.minX, max(210, base.width + delta.width))
+            }
+            if edges.contains(.top) {
+                frame.origin.y = max(0, min(base.maxY - 160, base.minY + delta.height))
+                frame.size.height = base.maxY - frame.minY
+            } else if edges.contains(.bottom) {
+                frame.size.height = min(bounds.height - base.minY, max(160, base.height + delta.height))
+            }
+            return frame
+        }
+    }
+
+    private static let handles: [Edge.Set] = [
+        .top, .bottom, .leading, .trailing,
+        [.top, .leading], [.top, .trailing], [.bottom, .leading], [.bottom, .trailing]
+    ]
+
+    private func resizeHandles(base: CGRect, bounds: CGSize) -> some View {
+        GeometryReader { geo in
+            ForEach(Self.handles.indices, id: \.self) { index in
+                let edges = Self.handles[index]
+                let horizontal = !edges.intersection(.horizontal).isEmpty
+                let vertical = !edges.intersection(.vertical).isEmpty
+                let corner = horizontal && vertical
+                // Keep the center of the title bar buttons clear of the corner grips.
+                let w: CGFloat = corner ? 16 : horizontal ? 12 : max(0, geo.size.width - 32)
+                let h: CGFloat = corner ? 16 : vertical ? 12 : max(0, geo.size.height - 32)
+                Color.clear.frame(width: w, height: h)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                        .updating($resize) { value, state, _ in
+                            state = Resize(edges: edges, delta: value.translation)
+                        }
+                        .onEnded { value in
+                            let end = Resize(edges: edges, delta: value.translation)
+                                .frame(from: base, in: bounds)
+                            customSize = end.size
+                            if bounds.width > end.width { fraction.x = end.minX / (bounds.width - end.width) }
+                            if bounds.height > end.height { fraction.y = end.minY / (bounds.height - end.height) }
+                        })
+                    .position(x: edges.contains(.leading) ? w / 2 : edges.contains(.trailing) ? geo.size.width - w / 2 : geo.size.width / 2,
+                              y: edges.contains(.top) ? h / 2 : edges.contains(.bottom) ? geo.size.height - h / 2 : geo.size.height / 2)
+            }
+        }
+        .accessibilityHidden(true)
+    }
 
     static func dockWidth(_ width: CGFloat) -> CGFloat {
         min(width, 260, max(146, width * 0.44))
@@ -405,19 +464,23 @@ struct StudioProjection: View {
             if let dock, browser.hasPage && browser.previewShown && !minimized && !expanded {
                 let stage = geo[dock]
                 let bounds = geo.size
-                let width = min(bounds.width, min(360, max(210, bounds.width * 0.62)))
-                let height = min(bounds.height, max(145, min(bounds.height * 0.65, 420, width * 1.35)))
+                let width = min(bounds.width, max(210, customSize?.width ?? min(360, bounds.width * 0.62)))
+                let height = min(bounds.height, max(160, customSize?.height ?? min(bounds.height * 0.65, 420, width * 1.35)))
                 let pane = floating ? CGSize(width: width, height: height)
                     : CGSize(width: Self.dockWidth(stage.width), height: stage.height)
                 let travel = CGSize(width: max(0, bounds.width - pane.width),
                                     height: max(0, bounds.height - pane.height))
-                let point = origin(travel, delta: translation)
+                let base = CGRect(origin: origin(travel, delta: translation), size: pane)
+                let frame = floating ? resize.frame(from: base, in: bounds)
+                    : CGRect(origin: CGPoint(x: stage.maxX - pane.width, y: stage.minY), size: pane)
                 if floating || stage.height >= 108 {
-                    browserWindow(travel: travel, pane: pane)
-                        .frame(width: pane.width, height: pane.height)
-                        .offset(x: floating ? point.x : stage.maxX - pane.width,
-                                y: floating ? point.y : stage.minY)
-                        .transaction { $0.disablesAnimations = true; $0.animation = nil }
+                    browserWindow(travel: travel, pane: frame.size)
+                        .frame(width: frame.width, height: frame.height)
+                        .overlay {
+                            if floating { resizeHandles(base: base, bounds: bounds) }
+                        }
+                        .offset(x: frame.minX, y: frame.minY)
+                        .animation(nil, value: frame)
                 }
             }
         }
@@ -460,7 +523,7 @@ struct StudioProjection: View {
             GeometryReader { box in
                 // Lay out a phone-width viewport, then fit the whole visible page into the panel.
                 let scale = min(1, max(0.01, box.size.width / 390))
-                NearBrowserSurface()
+                NearBrowserSurface(previewScale: scale)
                     .frame(width: max(1, box.size.width / scale), height: max(1, box.size.height / scale))
                     .scaleEffect(scale, anchor: .topLeading)
             }

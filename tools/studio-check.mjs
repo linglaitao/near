@@ -55,6 +55,37 @@ timers.get(1600)()
 assert.equal(cursor.style.opacity, '0')
 console.log('Studio resources, timeline and cursor checks passed')
 
+const events = []
+class TestEvent {
+  constructor(type, options) { this.type = type; Object.assign(this, options) }
+}
+class Input {
+  focus() { this.focused = true }
+  getBoundingClientRect() { return { left: 90, top: this.focused ? 60 : 160, width: 40, height: 20 } }
+  dispatchEvent(event) { events.push(event) }
+}
+const field = new Input()
+const page = {
+  visualViewport: { offsetLeft: 10, offsetTop: 20, width: 200, height: 200 },
+  __nearPointer() { throw Error('duplicate DOM pointer') }
+}
+runInNewContext(source.slice(source.indexOf('function targetPoint'), start), {
+  window: page, document: { querySelector: selector => selector.includes('"1"') ? field : null },
+  PointerEvent: TestEvent, MouseEvent: TestEvent, Event: TestEvent,
+  HTMLInputElement: Input, HTMLTextAreaElement: class {}
+})
+assert.deepEqual({ ...page.__nearClick(1, true) }, { ok: true, px: 0.5, py: 0.75 })
+assert.deepEqual([events.at(-1).clientX, events.at(-1).clientY], [110, 170])
+assert.deepEqual({ ...page.__nearType(1, '测试', true) }, { ok: true, px: 0.5, py: 0.25 })
+assert.equal(field.value, '测试')
+assert.equal(page.__nearClick(2, true).ok, false)
+assert.match(source, /showPointer\(d, pressed: true\)/)
+assert.match(source, /showPointer\(d, pressed: false\)/)
+const surface = read('Near/NearBrowserWebView.swift')
+assert.match(surface, /StudioPointer\(sample: browser.pointerSample, scale: previewScale\)/)
+assert.match(surface, /\.allowsHitTesting\(false\)\.accessibilityHidden\(true\)/)
+console.log('Studio native click and input coordinates passed')
+
 const palette = Object.fromEntries([...theme.matchAll(/static let (\w+) = Color\(hex: 0x([A-F0-9]{6})\)/g)]
   .map(([, key, hex]) => [key, hex]))
 function luminance(name) {
@@ -107,7 +138,11 @@ assert.match(projection, /coordinateSpace: \.global/)
 assert.match(projection, /bounds.width - pane.width/)
 assert.match(projection, /bounds.height - pane.height/)
 assert.match(projection, /scaleEffect\(scale, anchor: \.topLeading\)/)
-assert.equal(theme.match(/NearBrowserSurface\(\)/g)?.length, 1)
+assert.equal(theme.match(/NearBrowserSurface\(/g)?.length, 1)
+assert.match(projection, /NearBrowserSurface\(previewScale: scale\)/)
+assert.match(projection, /if floating \{ resizeHandles\(base: base, bounds: bounds\)/)
+assert.match(projection, /\.updating\(\$resize\)/)
+assert.match(projection, /customSize = end.size/)
 assert.match(projection, /!minimized && !expanded/)
 assert.match(projection, /StudioWindow\(animateOpening: false\)/)
 assert.equal(chat.match(/guard !studioTheme else \{ return \}\s+bridge\.gaze/g)?.length, 3)
