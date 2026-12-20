@@ -61,6 +61,8 @@ function blockAt(src, anchor) {
   return src.slice(i);
 }
 const builtinsBlock = blockAt(all, 'static var builtins');
+// 12-21 鱼袋做法：device 单入口单独暴露（exposed = [device]）—— 也算已登记
+const exposedBlock = blockAt(all, 'static var exposed');
 const allBlocks = ['enum NearSystemAbilities', 'enum NearMusicAbilities', 'enum NearSandboxAbilities']
   .map((marker) => blockAt(all, marker))
   .join('\n');
@@ -70,6 +72,7 @@ const registered = new Set();
 for (const n of letNames) {
   // 出现在 builtins 的字面量里，或者出现在某个 all 清单里
   if (new RegExp('\\b' + n + '\\b').test(builtinsBlock)) { registered.add(n); continue; }
+  if (new RegExp('\\b' + n + '\\b').test(exposedBlock)) { registered.add(n); continue; }
   if (new RegExp('\\b' + n + '\\b').test(allBlocks)) registered.add(n);
 }
 const unregistered = letNames.filter((n) => !registered.has(n));
@@ -287,11 +290,14 @@ check('instructions 三个要点齐（工具不是命令 / 前缀 / 权限怎么
 // 主人问：「你想过没有，ai 知不知道自己能用？每次都要我引导」。
 // 上一版说明只讲"怎么调"，没讲"你有什么" —— 模型只能靠 `tools/list`，
 // 而那个在上下文里排得远，一忙就当不存在，然后去 shell 找命令。
-// 这条断言盯的是「名单真的从表里现取」，不是手抄
-check('instructions 列出当前工具名单（从 NearAbilityRegistry 现取）',
-      /NearAbilityRegistry\.all\.map\(\\\.name\)/.test(mcp) &&
-      /You have \\\(names\.count\) tools/.test(mcp),
-      '不列名单 = 模型不知道自己能调用，每次都要主人引导');
+// 12-21 按鱼袋改成单入口 device（37 条常驻工具描述每轮都在最前面烧 token，
+// 一改还整段 prompt cache 失效）——这里盯的是「说明里真的说了那个入口」，
+// 而且**不许**再把 37 个名字整串抄进 instructions
+check('instructions 说了 device 单入口（不再列 37 条名单，鱼袋做法）',
+      /You have one MCP tool/.test(mcp) &&
+      /mcp__near-local__device/.test(mcp) &&
+      !/NearAbilityRegistry\.all\.map\(\\\.name\)/.test(mcp),
+      '不说入口 = 模型不知道自己能调用，每次都要主人引导');
 // **长度盯住**：这段话进每一轮请求，涨一倍就是账单涨一倍
 const instr = (() => {
   const i = mcp.indexOf('static var instructions: String {');

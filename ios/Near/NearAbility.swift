@@ -221,7 +221,8 @@ enum NearAbilityRegistry {
     static var runtime: [NearAbility] { NearBrowserAbility.all }
 
     static func find(_ name: String) -> NearAbility? {
-        all.first { $0.name == name }
+        if name == deviceName { return device }
+        return all.first { $0.name == name }
     }
 
     /// 写在 Swift 里的那些。
@@ -576,6 +577,57 @@ enum NearAbilityRegistry {
             }
         }
     }
+
+    // MARK: - device：对 MCP 只暴露这一条（鱼袋做法，主人 12-21「就按鱼袋的来」）
+    //
+    // 鱼袋的 action-catalog 第一句：**模型的工具列表整个会话固定不变** ——
+    // 它在每次请求的最前面，中途变一次，整段对话就按 prompt cache 未命中重读。
+    // 鱼袋的 iOS 能力因此不注册成工具，而是 `device` / `browser` 两个命令。
+    //
+    // near 这 37 条常驻工具每条都带 name + description + 参数 schema，每轮全发。
+    // 现在 tools/list 只给一条 `device`：name 选能力、args 传参数；
+    // **不带 name 才回能力表**（模型想看才花那几千 token）。
+    // builtins 一个没少，`device` 只是入口。
+
+    static let deviceName = "device"
+
+    static let device = NearAbility(
+        name: deviceName,
+        summary: "这台 iPhone 的能力总入口：device(name=能力名, args={那个能力的参数})；"
+            + "name 省掉 = 列出全部能力（名字 — 干什么 — 参数）",
+        params: [
+            NearParam("name", summary: "能力名；省掉 = 能力表", required: false),
+            NearParam("args", kind: .object, summary: "那个能力的参数对象（可省）", required: false)
+        ]
+    ) { a, done in
+        guard let name = a.str("name"), name != "help", name != "list" else {
+            let rows = NearAbilityRegistry.builtins.map { ab -> String in
+                var line = "\(ab.name) — \(ab.summary)"
+                if !ab.params.isEmpty {
+                    let ps = ab.params.map { p -> String in
+                        var s = p.key + (p.required ? "!" : "")
+                        if let vs = p.values, !vs.isEmpty { s += "[" + vs.joined(separator: "|") + "]" }
+                        return s
+                    }.joined(separator: ", ")
+                    line += "  （参数：\(ps)）"
+                }
+                return line
+            }
+            done(rows.joined(separator: "\n"), false)
+            return
+        }
+        guard let target = NearAbilityRegistry.find(name),
+              target.name != NearAbilityRegistry.deviceName else {
+            done("没有这个能力：\(name)（device 不带 name 看能力表）", true)
+            return
+        }
+        let sub = (a.raw["args"] as? [String: Any]) ?? [:]
+        target.run(NearArgs(sub), done)
+    }
+
+    /// **给 MCP `tools/list` 的那一份**：默认只有 `device` 一条。
+    /// `all` / `builtins` 原样留着（dispatch、`find`、验证脚本都还在用）
+    static var exposed: [NearAbility] { [device] }
 }
 
 // MARK: - 小工具

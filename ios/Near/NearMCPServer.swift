@@ -404,14 +404,16 @@ final class NearMCPServer {
         //
         // 现在把**当前表里的工具名直接列出来**（从 `NearAbilityRegistry` 现取，
         // 不手抄 —— 手抄必然跟实现分家）。这几十个字节买的是「它不用被提醒」
-        let names = NearAbilityRegistry.all.map(\.name)
-        let roster = names.joined(separator: ", ")
+        //
+        // 12-21 按鱼袋改成设备入口：tools/list 只剩 `device` 一条（37 条常驻工具的描述
+        // 每轮都在最前面烧 token，而且一改就整段 prompt cache 失效）。
+        // 名字不再写进这里 —— 要看去 `device` 不带参数（模型想看才花）。
         let full = """
-            You have \(names.count) tools for this iPhone. They run in the app, \
-            not in your bash sandbox. `tools/list` shows the full set; the names are:
-            \(roster)
+            You have one MCP tool for this iPhone: `mcp__near-local__device`. It runs in the app, \
+            not in your bash sandbox. Call `device` with no arguments to get the capability list \
+            (name — what it does — params), then `device(name, args)` to run one.
 
-            1. Call them as `mcp__near-local__<name>`. No `phone_info` command exists, \
+            1. Call them as `mcp__near-local__device` (it's the only one). No `phone_info` command exists, \
             and "not in PATH" proves nothing.
             2. **Call the tool directly — never hand-roll an HTTP client.** A script that \
             POSTs `/mcp` costs two extra turns and proves nothing.
@@ -443,7 +445,7 @@ final class NearMCPServer {
     /// 现在只有一个来源：**表里没有的能力，模型根本看不见它** ——
     /// 不是「调用失败」，是「这事它不会」。
     private static var toolList: [[String: Any]] {
-        NearAbilityRegistry.all.map { $0.json }
+        NearAbilityRegistry.exposed.map { $0.json }
     }
 }
 

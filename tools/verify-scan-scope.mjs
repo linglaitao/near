@@ -27,9 +27,10 @@ const rules = {
     ),
   // liveValue 标了 @MainActor
   mainActor: (v) => /@MainActor\s*\n\s*private func liveValue/.test(v),
-  // instructions 列名单
+  // instructions 告诉模型「只有一个 device 入口」（12-21 按鱼袋改：不再列 37 条名单）
   roster: (m) =>
-    /NearAbilityRegistry\.all\.map\(\\\.name\)/.test(m) && /You have \\\(names\.count\) tools/.test(m),
+    /You have one MCP tool/.test(m) && /mcp__near-local__device/.test(m)
+    && !/NearAbilityRegistry\.all\.map\(\\\.name\)/.test(m),
   // **前提卡只量一次**（主人报「运行起来卡卡的」时查出来的）
   //
   // `measure()` 里 `dlopen(RTLD_NOW)` + 8 个 dlsym + `dlclose` = 真加载一份
@@ -88,9 +89,9 @@ const cases = [
     want: { mainActor: false },
   },
   {
-    name: "⑥ instructions 不列名单（模型又不知道自己能用）",
+    name: "⑥ instructions 不说是哪条入口（模型又不知道自己能用）",
     page: page0, scan: scan0, view: view0,
-    mcp: mcp0.replace("You have \\(names.count) tools", "You have tools"),
+    mcp: mcp0.replace("You have one MCP tool", "You have tools"),
     want: { roster: false },
   },
   {
