@@ -35,8 +35,14 @@ struct BottomDistanceObserver: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollGeometryChange(for: CGFloat.self) { g in
-                max(0, g.contentSize.height + g.contentInsets.bottom
-                       - g.contentOffset.y - g.containerSize.height)
+                // **离底还剩多少 = 内容底边 − 可见区底边。**
+                //
+                // 别用 `contentSize + contentInsets − contentOffset − containerSize` 那一套：
+                // 本页输入条是 `safeAreaInset` 挂的，各口径对它算不算进 contentInsets 各说各话，
+                // 算出来永远多（或少）一个输入条高度 → 按钮常驻不消失（2026-12-21 主人报的）。
+                // `visibleRect` 是系统拿 offset/insets/containerSize 现算好的**可见区（内容坐标）**，
+                // 直接拿它比最省事：贴底时 visibleRect.maxY == contentSize.height → 0
+                max(0, g.contentSize.height - g.visibleRect.maxY)
             } action: { _, distance in
                 handle(distance, false)
             }

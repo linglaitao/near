@@ -73,8 +73,10 @@ const rules = {
     && s.includes('if wantJump != showJumpBottom')
     && s.includes('struct BottomDistanceObserver')
     && s.includes('onScrollGeometryChange(for: CGFloat.self)')
-    && s.includes('g.contentInsets.bottom') && s.includes('g.contentOffset.y')
-    && s.includes('g.containerSize.height')
+    // 离底 = 内容底边 − 可见区底边（visibleRect）。**不许退回 contentInsets 那套算口径**
+    // —— safeAreaInset 的输入条下它永远多算一截 → 按钮常驻
+    && s.includes('g.contentSize.height - g.visibleRect.maxY')
+    && !s.includes('g.contentInsets.bottom')
     // 光定义不算：observer 必须真挂在 ScrollView 上、低版本探针必须还在
     && s.includes('.modifier(BottomDistanceObserver')
     && s.includes('handleBottomDistance(d, legacyFallback: legacy)')
@@ -238,14 +240,24 @@ const cases = [
            enginePage, nearBrowser, worse, sandboxAbility },
     want: { jumpBottom: false },
   },
+  {
+    name: '⑰ 退回 contentInsets 口径（输入条一挂 safeAreaInset，按钮就常驻）',
+    src: { chatService, appStore, chatView, nearJobs, nearSchedule, nearLog, rootView,
+           engineState, settingsData, settingsView, enginePage, nearBrowser, worse, sandboxAbility },
+    want: { jumpBottom: false },
+    override: { scrollOffsetKey: scrollOffsetKey.replace(
+      'max(0, g.contentSize.height - g.visibleRect.maxY)',
+      'max(0, g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height)') },
+  },
 ];
 let bad = 0;
 for (const c of cases) {
   // 每条 case 拼成一份「文件 → 内容」的扫描器
   const hits = {};
+  const sok = (c.override && c.override.scrollOffsetKey) || scrollOffsetKey;
   for (const [k, fn] of Object.entries(rules)) {
     // 一个规则只看它关心的那几个源文件：把全部拼起来查（key 名互不重复）
-    const all = Object.values(c.src).join('\n@@SPLIT@@\n') + '\n@@SPLIT@@\n' + scrollOffsetKey;
+    const all = Object.values(c.src).join('\n@@SPLIT@@\n') + '\n@@SPLIT@@\n' + sok;
     hits[k] = fn(all) || false;
   }
   for (const [k, want] of Object.entries(c.want)) {
