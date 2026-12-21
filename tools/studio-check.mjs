@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 const read = path => readFileSync(new URL('../ios/' + path, import.meta.url), 'utf8')
 const theme = read('Near/StudioTheme.swift')
 assert.match(theme, /\?\? \.near/)
-assert.ok(theme.includes('private var character: some View { StudioCast() }'))
+assert.ok(theme.includes('StudioCast(activity: castActivity)'))
 const model = JSON.parse(read('Resources/web/models/big/model.model3.json'))
 for (const file of [model.FileReferences.Moc, ...model.FileReferences.Textures]) {
   assert.ok(existsSync(new URL('../ios/Resources/web/models/big/' + file, import.meta.url)), file)
@@ -115,9 +115,14 @@ for (const [name, hex] of Object.entries({edge:'4D23CD', rim:'90F4E4', title:'F0
 const cast = read('Near/StudioCast.swift')
 assert.ok(cast.includes('private static let portrait'))
 assert.ok(cast.includes('CGImageSourceCreateImageAtIndex(source, 0, nil)'))
-assert.doesNotMatch(cast, /@State|TimelineView|StudioPose|Timer|[.]task/)
+assert.match(cast, /scene == \.active && !reduceMotion/)
+assert.match(cast, /defer \{ frame = nil \}\s+for index in 0\.\.<CGImageSourceGetCount\(source\)/)
+assert.match(cast, /case \.idle: return previous == \.thinking \|\| previous == \.working \? \.wave : nil/)
+assert.doesNotMatch(cast.slice(cast.indexOf('func runPlayback')), /\.wave|\.raiseHand|\.explain/)
+assert.match(cast, /try await playOnce\(next == \.idle .* subtle : \.blink\)/)
 assert.ok(cast.includes('forResource: "Kangelidle"'))
-const poses = ['Kangelidle']
+const poses = [...cast.matchAll(/case \w+ = "([^"]+)"/g)].map(match => match[1])
+assert.equal(new Set(poses).size, 9)
 for (const pose of poses) {
   const data = readFileSync(new URL('../ios/Resources/StudioCast/' + pose + '.gif', import.meta.url))
   assert.equal(data.subarray(0,3).toString(), 'GIF')

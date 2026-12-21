@@ -360,7 +360,16 @@ struct StudioStage: View {
         return "超天酱  /  等待消息"
     }
 
-    private var character: some View { StudioCast() }
+    private var character: some View {
+        StudioCast(activity: castActivity)
+    }
+
+    private var castActivity: StudioCast.Activity {
+        if store.stateKey == "fail" { return .failed }
+        if store.stateKey == "waiting" { return .waiting }
+        if browser.agentBusy || (store.busy && store.characterPhase == "tool") { return .working }
+        return store.busy ? .thinking : .idle
+    }
 }
 
 struct StudioDock: PreferenceKey {
