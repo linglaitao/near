@@ -54,7 +54,7 @@ struct StudioConversation: View {
                     history = page.items
                     if error == "读取失败，正在重试" { error = "" }
                 } catch {
-                    if !Task.isCancelled && error.isEmpty { error = "读取失败，正在重试" }
+                    if !Task.isCancelled && self.error.isEmpty { self.error = "读取失败，正在重试" }
                 }
                 do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
             }
