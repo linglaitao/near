@@ -97,9 +97,13 @@ const rules = {
 
   // F. 切后台卡死
   sceneLog: (s) => s.includes('NearLog.log("scene"')
+    && /case \.background:\s+wasBackground = true\s+foregroundTask\?\.cancel\(\)/.test(s)
+    && /guard !Task\.isCancelled else \{ return \}\s+drainBus\(\)/.test(s)
     && s.includes('background: ws=\\(EngineChatService.shared.linkReport)')
     && s.includes('restoreRunningState begin'),
   cancelableRefresh: (s) => s.includes('guard force, !Task.isCancelled else { return }')
+    && /let job = Task \{ @MainActor in\s+defer \{ self\.inflight = nil \}\s+await self\.performRefresh/.test(s)
+    && !s.includes('if inflight == job')
     && s.includes('if Task.isCancelled { return }'),
 
   // G. 浏览器注入时机
@@ -186,6 +190,13 @@ const cases = [
     name: '⑨ 回前台的 force 刷新不再看取消',
     src: { chatService, appStore, chatView, nearJobs, nearSchedule, nearLog, rootView,
            engineState: engineState.replace('guard force, !Task.isCancelled else { return }', 'guard force else { return }'),
+           settingsData, settingsView, enginePage, nearBrowser, worse, sandboxAbility },
+    want: { cancelableRefresh: false },
+  },
+  {
+    name: '⑨b 刷新结束时未释放占位，等待者可能空转',
+    src: { chatService, appStore, chatView, nearJobs, nearSchedule, nearLog, rootView,
+           engineState: engineState.replace('defer { self.inflight = nil }', ''),
            settingsData, settingsView, enginePage, nearBrowser, worse, sandboxAbility },
     want: { cancelableRefresh: false },
   },

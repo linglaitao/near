@@ -41,6 +41,10 @@ final class NearLiveActivity {
     private init() {}
 
     func sync(key: String, text: String, phase: String, sessionId: String, name: String) {
+        // 新状态覆盖后台申请失败时留下的快照，避免完成后又重建旧活动。
+        retryTask?.cancel()
+        retryTask = nil
+        pendingRetry = nil
         let text = String(text.prefix(60))
         let name = String(name.prefix(60))
         let sid = String((sessionId.isEmpty ? name : sessionId).prefix(80))
@@ -116,7 +120,8 @@ final class NearLiveActivity {
     private func scheduleRetry() {
         guard retryTask == nil else { return }
         retryTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
             guard let self = self else { return }
             self.retryTask = nil
             guard let p = self.pendingRetry else { return }

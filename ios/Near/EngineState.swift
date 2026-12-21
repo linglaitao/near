@@ -141,11 +141,14 @@ final class EngineState: ObservableObject {
             return
         }
 
-        let job = Task { await self.performRefresh(base: base, token: token) }
+        // 必须在 job 完成前释放占位。等待者可能先于创建者恢复，
+        // 若反复 await 已完成的 job，主线程就可能一直空转。
+        let job = Task { @MainActor in
+            defer { self.inflight = nil }
+            await self.performRefresh(base: base, token: token)
+        }
         inflight = job
         await job.value
-        // 只有还是自己那次才清 —— 后来的可能已经接了新的
-        if inflight == job { inflight = nil }
     }
 
     /// 真正干活的那一半。单独拆出来是为了让 `refreshSessions` 能把 Task 挂到

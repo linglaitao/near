@@ -61,6 +61,8 @@ struct RootView: View {
             switch p {
             case .background:
                 wasBackground = true
+                foregroundTask?.cancel()
+                foregroundTask = nil
                 // 争取几十秒把会话写完，别让写入卡在被挂起的半路
                 BackgroundKeeper.shared.enterBackground()
                 // 切后台那一刻记一笔链路状态：回来卡死时对照用
@@ -85,10 +87,10 @@ struct RootView: View {
                 // 从 Siri / 快捷指令进来时 App 可能是"已经活着、被拉到前台"，
                 // 而不是冷启动 —— 那样 `.task` 早就跑完了，不会再调一次 `drainBus`。
                 // 不在这儿补一手，那句话就一直躺在信箱里
-                Task { @MainActor in
+                foregroundTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard !Task.isCancelled else { return }
                     drainBus()
-                }
                 // **回前台还要把「跟引擎的连接」重新对齐。**
                 //
                 // 后台期间 iOS 会把进程挂起、socket 被系统或引擎单方面 FIN 掉，
@@ -99,8 +101,7 @@ struct RootView: View {
                 //
                 // 两件事按顺序做：**先连（它自己会重开订阅），再问状态**。
                 // 反过来的话问状态用的是死通道，问了也白问（栽过一次）
-                foregroundTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    try? await Task.sleep(nanoseconds: 100_000_000)
                     guard !Task.isCancelled else { return }
                     NearLog.log("scene", "foreground: connect (ws=\(EngineChatService.shared.linkReport))")
                     EngineChatService.shared.connect()

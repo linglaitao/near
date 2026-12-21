@@ -1733,7 +1733,7 @@ final class AppStore: ObservableObject {
         // 那边只搬运不编状态（见 NearLiveActivity.swift）。
         // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
         // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
-        let liveActivityKey = key + "|" + text + "|" + characterPhase + "|" + sessionName
+        let liveActivityKey = [key, text, characterPhase, sessionName, sessionId].joined(separator: "|")
         if liveActivityLast != liveActivityKey {
             liveActivityLast = liveActivityKey
             let ak = key, at = text, ap = characterPhase, asid = sessionId, anm = sessionName
