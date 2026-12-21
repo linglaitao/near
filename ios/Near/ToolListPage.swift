@@ -60,7 +60,7 @@ struct ToolListPage: View {
             }
 
             Text("能力表是唯一真相源：这里没有的，模型根本看不见 —— 不是「调用失败」，是「这事它不会」。")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
@@ -81,12 +81,12 @@ struct ToolListPage: View {
                     ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
                 } else if let ok = probeOK {
                     Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(.footnote))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                         .foregroundStyle(ok ? Palette.okText : Palette.failDeep)
                 }
 
                 Text(checking ? "正在连自己的 /mcp…" : (probeLine ?? "还没测"))
-                    .font(.system(.footnote))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                     .foregroundStyle(Palette.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -96,12 +96,12 @@ struct ToolListPage: View {
                     Task { await runSelfTest(force: true) }
                 } label: {
                     Text("重测")
-                        .font(.system(.caption, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white.opacity(0.9)))
-                        .overlay(Capsule().strokeBorder(Palette.hairline.opacity(0.3), lineWidth: 1))
+                        .background(NearPill().fill(Color.white.opacity(0.9)))
+                        .overlay(NearPill().strokeBorder(Palette.hairline.opacity(0.3), lineWidth: 1))
                 }
                 .buttonStyle(RowPressStyle())
                 .disabled(checking)
@@ -123,19 +123,19 @@ struct ToolListPage: View {
                 let missing = local.map { $0.name }.filter { !got.contains($0) }.sorted()
                 if !missing.isEmpty {
                     Text("这个端点没列出：\(missing.joined(separator: "、"))")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.failDeep)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     // **说清这只是"到端点"为止。** 全绿不等于 AI 能用 ——
                     // 引擎那一段没有接口能问，谁在这页上写「AI 能用」都是编的
                     Text("端点自测通过：这 \(local.count) 条都在 App 的 /mcp 上列得出来。")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.okText)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("注意：这只证明「App 里确实有」，不证明「引擎收到了」。"
                          + "引擎那头只能从会话里实际调一次才算数。")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -235,11 +235,11 @@ struct ToolListPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                 Text("\(list.count)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                 Spacer()
             }
@@ -260,7 +260,7 @@ struct ToolListPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -282,17 +282,17 @@ struct ToolListPage: View {
                     Spacer(minLength: 8)
                     if let d = delivered {
                         Image(systemName: d ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(d ? Palette.okText : Palette.failDeep)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.system(.caption2, weight: .semibold))
+                    Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .semibold))
                         .foregroundStyle(Palette.chevron)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
 
                 Text(a.summary)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .lineLimit(open ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
@@ -363,7 +363,7 @@ struct ToolListPage: View {
     private func group(_ title: String, rows: [KV]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -373,11 +373,11 @@ struct ToolListPage: View {
                 ForEach(Array(rows.indices), id: \.self) { i in
                     HStack(spacing: 12) {
                         Text(rows[i].k)
-                            .font(.system(.subheadline))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                             .foregroundStyle(Palette.ink)
                         Spacer(minLength: 8)
                         Text(rows[i].v)
-                            .font(.system(.caption))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                             .foregroundStyle(Palette.dim)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -393,7 +393,7 @@ struct ToolListPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }

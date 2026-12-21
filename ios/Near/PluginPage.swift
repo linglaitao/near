@@ -54,10 +54,10 @@ struct PluginPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "info.circle")
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.inkSoft)
                 Text("iOS 上能做什么")
-                    .font(.system(.subheadline, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
             }
@@ -78,14 +78,14 @@ struct PluginPage: View {
     private func bullet(_ head: String, _ body: String) -> some View {
         HStack(alignment: .top, spacing: 7) {
             Text("·")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dimFaint)
             VStack(alignment: .leading, spacing: 2) {
                 Text(head)
-                    .font(.system(.caption, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                     .foregroundStyle(Palette.inkSoft)
                 Text(body)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -98,11 +98,11 @@ struct PluginPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("引擎里现在这些")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                 Text("\(list.plugins.count)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                 Spacer()
                 if list.loading {
@@ -122,7 +122,7 @@ struct PluginPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -137,13 +137,13 @@ struct PluginPage: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 // 坏了的标红点，没坏的按启停给个灰点
-                Circle()
+                NearPill(round: true)
                     .fill(p.isBroken ? Palette.failDeep
                           : (p.enabled ? Palette.okText : Palette.dimFaint))
                     .frame(width: 6, height: 6)
 
                 Text(p.displayName)
-                    .font(.system(.footnote, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                     .foregroundStyle(p.enabled ? Palette.ink : Palette.dim)
                     .lineLimit(1)
 
@@ -161,14 +161,14 @@ struct PluginPage: View {
                     .disabled(savingId != nil)
                 } else {
                     Text("改不动")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                 }
             }
 
             // 状态一行。**坏了才铺开说原因**，好的只写一句
             Text(p.stateLine)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(p.isBroken ? Palette.failDeep : Palette.dim)
                 .lineLimit(open || p.isBroken ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
@@ -181,7 +181,7 @@ struct PluginPage: View {
                     .truncationMode(.middle)
                 if let d = p.desc, !d.isEmpty {
                     Text(d)
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -242,22 +242,22 @@ struct PluginPage: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .foregroundStyle(Palette.failDeep)
                 Text("清单没读到")
-                    .font(.system(.footnote, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
             }
             Text(text)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 Task { @MainActor in await list.refresh() }
             } label: {
                 Text("再拉一次")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.ink)
             }
             .buttonStyle(.plain)
@@ -271,7 +271,7 @@ struct PluginPage: View {
     private var footer: some View {
         Text("清单来自 pluginManager/listPlugins。启停写的是 profile patch，重启引擎后生效；"
              + "被别的组关掉的插件在这里会显示成停用 —— 那是引擎的有效值，不是配错。")
-            .font(.system(.caption2))
+            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
             .foregroundStyle(Palette.dimFaint)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22)

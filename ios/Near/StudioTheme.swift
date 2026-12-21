@@ -552,7 +552,7 @@ struct ThemeSettingsPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Text("界面主题")
-                    .font(VisualTheme.isStudio ? .studio(16) : .system(.title2, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.title2, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Text("主题只改变外观。会话、角色和引擎设置都会保留。")
                     .font(.system(.footnote)).foregroundStyle(Palette.dim)
@@ -566,7 +566,7 @@ struct ThemeSettingsPage: View {
                             ThemeMiniature(studio: theme == .studio).frame(height: 155).clipped()
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(theme.title).font(VisualTheme.isStudio ? .studio(14) : .system(.body, weight: .semibold))
+                                    Text(theme.title).font(VisualTheme.isStudio ? .studio() : .system(.body, weight: .semibold))
                                     Text(theme == .studio ? "粉彩桌面 · 超天酱 · 实时投屏" : "轻盈留白 · 原生玻璃")
                                         .font(.system(.caption)).foregroundStyle(Palette.dim)
                                 }
@@ -585,12 +585,14 @@ struct ThemeSettingsPage: View {
                     .accessibilityAddTraits(selection == theme.rawValue ? .isSelected : [])
                 }
                 VStack(spacing: 12) {
-                    Toggle("玻璃模糊", isOn: $glassOn).disabled(selection == VisualTheme.studio.rawValue)
+                    if !VisualTheme.isStudio { Toggle("玻璃模糊", isOn: $glassOn) }
                     if selection == VisualTheme.studio.rawValue {
                         Text("直播间使用实色复古窗口，切回 Near 后恢复你的玻璃偏好。")
                             .font(.system(.caption)).foregroundStyle(Palette.dim)
                     }
-                    Toggle("界面动效", isOn: $animOn)
+                    if VisualTheme.isStudio {
+                        HStack { Text("界面动效").font(.studio()); Spacer(); NearSwitch(on: $animOn) }
+                    } else { Toggle("界面动效", isOn: $animOn) }
                 }
                 .font(.system(.callout)).foregroundStyle(Palette.ink)
                 .padding(16).contentCard(radius: 16)

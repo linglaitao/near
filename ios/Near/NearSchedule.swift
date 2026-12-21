@@ -253,7 +253,7 @@ struct SchedulePage: View {
 
             if let err = list.lastError, !err.isEmpty {
                 Text("读不到定时任务：\(err)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.failDeep)
                     .padding(.horizontal, 22)
             }
@@ -266,47 +266,47 @@ struct SchedulePage: View {
     private var createCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("定一个")
-                .font(.system(.footnote, weight: .semibold))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                 .foregroundStyle(Palette.ink)
 
             TextField("名字（例如：每天早上问天气）", text: $title)
-                .font(.system(.footnote))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardSoft))
+                .background(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12).fill(Palette.cardSoft))
 
             TextField("要她做什么", text: $prompt, axis: .vertical)
-                .font(.system(.footnote))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                 .textFieldStyle(.plain)
                 .lineLimit(2...4)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardSoft))
+                .background(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12).fill(Palette.cardSoft))
 
             HStack(spacing: 8) {
                 Text("间隔（分钟）")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .foregroundStyle(Palette.dim)
                 TextField("30", text: $minutes)
-                    .font(.system(.footnote))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.plain)
                     .frame(width: 70)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.cardSoft))
+                    .background(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 10).fill(Palette.cardSoft))
                 Spacer()
                 Toggle("重复", isOn: $repeating)
                     .labelsHidden()
                     .tint(Palette.ink)
                 Text(repeating ? "每隔一次" : "只一次")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
             }
 
             Text("发到当前会话" + (store.sessionId.isEmpty ? "（现在还没有会话）" : " · \(store.sessionId.prefix(16))…"))
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .lineLimit(1)
 
@@ -327,18 +327,18 @@ struct SchedulePage: View {
                 }
             } label: {
                 Text(busy ? "在存…" : "定下来")
-                    .font(.system(.footnote, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Capsule().fill(Palette.ink))
-                    .contentShape(Capsule())
+                    .background(NearPill().fill(Palette.ink))
+                    .contentShape(NearPill())
             }
             .buttonStyle(.plain)
             .disabled(busy)
 
             Text("计时由引擎的 dsh-schedule 管：任务存在引擎里，App 关着也还在；"
                  + "但引擎本身得在跑才会到点送达。更复杂的重复（cron / 每周）你在对话里说一声，让她用 schedule 工具建")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -351,11 +351,11 @@ struct SchedulePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("引擎里这些")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                 Text("\(list.total)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                 Spacer()
                 if list.loading { ProgressView().scaleEffect(0.5).frame(width: 12, height: 12) }
@@ -364,7 +364,7 @@ struct SchedulePage: View {
 
             if list.tasks.isEmpty && !list.loading {
                 Text("还没有定时任务")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
@@ -379,7 +379,7 @@ struct SchedulePage: View {
                     }
                 }
                 .contentCard(radius: 20)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
             }
         }
         .padding(.horizontal, 16)
@@ -388,36 +388,36 @@ struct SchedulePage: View {
     private func taskRow(_ t: NearScheduleTask) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Circle()
+                NearPill(round: true)
                     .fill(t.isActive ? Palette.okText : Palette.dotGray)
                     .frame(width: 7, height: 7)
                 Text(t.title)
-                    .font(.system(.footnote, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 Text(t.statusLine)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
             }
             Text("\(t.timingLine) · \(t.targetLine)")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimSoft)
                 .lineLimit(1)
             if !t.prompt.isEmpty {
                 Text(t.prompt)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                     .lineLimit(2)
             }
             HStack(spacing: 14) {
                 if t.isActive {
                     Button("暂停") { act(t.id, "update", active: false, "已暂停") }
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(Palette.ink)
                 } else if t.status != "ended" {
                     Button("恢复") { act(t.id, "update", active: true, "恢复了") }
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(Palette.ink)
                 }
                 Button("立刻跑一次") {
@@ -426,11 +426,11 @@ struct SchedulePage: View {
                         else { toast("让它跑了") }
                     }
                 }
-                .font(.system(.caption2, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                 .foregroundStyle(Palette.link)
                 Spacer()
                 Button("删掉") { act(t.id, "delete", active: nil, "删掉了") }
-                    .font(.system(.caption2, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                     .foregroundStyle(Palette.failDeep)
             }
             .buttonStyle(.plain)

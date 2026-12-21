@@ -59,18 +59,18 @@ struct EngineSettingsPage: View {
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Circle()
+                NearPill(round: true)
                     .fill(tint)
                     .frame(width: 8, height: 8)
                 Text(engine.phase == .running ? "引擎在跑 · 直接读写它" : "引擎没起来")
-                    .font(.system(.subheadline, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .medium))
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 Button {
                     Task { await settings.refresh() }
                 } label: {
                     Text(settings.loading ? "读取中" : "重读")
-                        .font(.system(.caption, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                         .foregroundStyle(settings.loading ? Palette.dim : Palette.blue)
                 }
                 .disabled(settings.loading)
@@ -92,7 +92,7 @@ struct EngineSettingsPage: View {
             } else if let at = settings.updatedAt {
                 Text("读于 \(Self.clock.string(from: at))" +
                      (settings.writable ? "" : " · 引擎说不可写"))
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.hintGray)
             }
         }
@@ -108,24 +108,24 @@ struct EngineSettingsPage: View {
 
     private func tag(_ text: String, on: Bool) -> some View {
         Text(text)
-            .font(.system(.caption2, weight: .medium))
+            .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
             .foregroundStyle(on ? Palette.okText : Palette.dim)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
-                Capsule().fill(on ? Palette.green.opacity(0.12) : Color(hex: 0x788CAA).opacity(0.10))
+                NearPill().fill(on ? Palette.green.opacity(0.12) : Color(hex: 0x788CAA).opacity(0.10))
             )
     }
 
     private var emptyCard: some View {
         VStack(spacing: 10) {
             Text(settings.loading ? "正在读引擎的设置…" : "还没有读到任何配置域")
-                .font(.system(.subheadline))
+                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                 .foregroundStyle(Palette.ink)
             Text(engine.phase == .running
                  ? "点上面的「重读」再试一次"
                  : "先去「设置 → 引擎」把它启动起来")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dim)
                 .multilineTextAlignment(.center)
         }
@@ -147,7 +147,7 @@ struct EngineSettingsPage: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(SettingsNaming.sectionTitle(for: ns.ns))
-                            .font(.system(.callout, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                             .foregroundStyle(Palette.ink)
                         Text(ns.ns + " · rev \(ns.revision)" + (ns.isLive ? " · 改完立即生效" : " · \(ns.applies)"))
                             .font(.system(.caption2, design: .monospaced))
@@ -159,7 +159,7 @@ struct EngineSettingsPage: View {
                         ProgressView().scaleEffect(0.7)
                     }
                     Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(.caption2, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .semibold))
                         .foregroundStyle(Palette.chevron)
                 }
                 .padding(.horizontal, 16)
@@ -184,7 +184,7 @@ struct EngineSettingsPage: View {
                     .padding(.vertical, 4)
                 } else {
                     Text("这个域的 schema 展开失败，只能看原始 JSON")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .padding(16)
                 }
@@ -198,16 +198,16 @@ struct EngineSettingsPage: View {
                     }
                     Spacer()
                 }
-                .font(.system(.caption, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                 .foregroundStyle(Palette.blue)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 14)
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous).fill(Color.white)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous))
     }
 
     // MARK: 一行字段
@@ -228,24 +228,24 @@ struct EngineSettingsPage: View {
                         .foregroundStyle(Palette.ink)
                     if ns.isUserSet(field.name) {
                         Text("改过")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.blue)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(Palette.blue.opacity(0.10)))
+                            .background(NearPill().fill(Palette.blue.opacity(0.10)))
                     }
                     if isSecret {
                         Text("凭据")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.warn)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(Palette.warn.opacity(0.16)))
+                            .background(NearPill().fill(Palette.warn.opacity(0.16)))
                     }
                 }
                 if let hint = SettingsNaming.hint(for: field.name) ?? extraHint(node) {
                     Text(hint)
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.hintGray)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -269,7 +269,7 @@ struct EngineSettingsPage: View {
         if let secretSet = ns.secretState(field.name), node.meta.role == "secret" || node.kind == .string {
             // 凭据：只能看状态。引擎明确 redact 了值，界面就不许假装能编辑
             Text(secretSet ? "已设置" : "未设置")
-                .font(.system(.subheadline))
+                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                 .foregroundStyle(secretSet ? Palette.okText : Palette.dim)
         } else if let values = node.enumValues {
             // union + 全 const = 枚举
@@ -299,7 +299,7 @@ struct EngineSettingsPage: View {
                     }
                 } label: {
                     Text((current as? String) ?? "未设置")
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                 }
@@ -345,7 +345,7 @@ struct EngineSettingsPage: View {
                     )
                 } label: {
                     Text(shortText(current))
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                 }
@@ -358,7 +358,7 @@ struct EngineSettingsPage: View {
 
             case .object:
                 Text("\(node.fields.count) 项")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .foregroundStyle(Palette.hintGray)
 
             case .dict, .array, .union, .unknown:
@@ -377,7 +377,7 @@ struct EngineSettingsPage: View {
                             mono: false
                         )
                     }
-                    .font(.system(.caption2, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                     .foregroundStyle(Palette.blue)
                 }
             }
@@ -498,7 +498,7 @@ struct EngineSettingsPage: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("schema 解析自检")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 Button(showSelfCheck ? "收起" : "跑一遍") {
@@ -507,7 +507,7 @@ struct EngineSettingsPage: View {
                     }
                     withAnimation(.easeOut(duration: 0.18)) { showSelfCheck.toggle() }
                 }
-                .font(.system(.caption, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                 .foregroundStyle(Palette.blue)
             }
 
@@ -515,16 +515,16 @@ struct EngineSettingsPage: View {
                 if let lines = selfCheck {
                     let failed = lines.filter { !$0.ok }.count
                     Text(failed == 0 ? "\(lines.count) 项全过" : "\(failed) 项没过")
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(failed == 0 ? Palette.okText : Palette.failDeep)
                     ForEach(lines) { line in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
                                 Image(systemName: line.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .font(.system(.caption2))
+                                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                     .foregroundStyle(line.ok ? Palette.green : Palette.fail)
                                 Text(line.title)
-                                    .font(.system(.caption2, weight: .medium))
+                                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                                     .foregroundStyle(Palette.ink)
                             }
                             Text(line.detail)
@@ -536,7 +536,7 @@ struct EngineSettingsPage: View {
                     }
                 } else {
                     Text("读不到 fixture（Resources/fixtures/settings-describe.json 没打进包里）")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.failDeep)
                 }
             }
@@ -600,19 +600,19 @@ private struct FieldEditorSheet: View {
                     .autocorrectionDisabled()
                     .padding(12)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                             .fill(Color(hex: 0xF2F4F7))
                     )
 
                 if let lo = box.lower, let hi = box.upper, hi - lo <= 1_000_000_000 {
                     Text("引擎给的取值范围：\(SettingsJSON.shortNumber(lo)) ~ \(SettingsJSON.shortNumber(hi))")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dim)
                 }
                 if let step = box.step, step > 0 {
                     Text("引擎要求步长 \(SettingsJSON.shortNumber(step))" +
                          (step <= 1 ? "（要整数）" : ""))
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.hintGray)
                 }
 
@@ -723,7 +723,7 @@ struct EngineModelPage: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(currentModelTitle)
-                    .font(.system(.title3, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.title3, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Text(currentModelSubtitle)
                     .font(.system(.caption2, design: .monospaced))
@@ -734,7 +734,7 @@ struct EngineModelPage: View {
                 Task { await settings.refresh() }
             } label: {
                 Text(settings.loading ? "读取中" : "重读")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.blue)
             }
             .disabled(settings.loading)
@@ -755,12 +755,12 @@ struct EngineModelPage: View {
     private var currentCardExtras: some View {
         if let summary = settings.currentModelEntry?.summary, !summary.isEmpty {
             Text(summary)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dim)
         }
         if let desc = settings.currentModelEntry?.description, !desc.isEmpty {
             Text(desc)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.hintGray)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -771,7 +771,7 @@ struct EngineModelPage: View {
     private var catalogCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("引擎支持的模型")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -782,7 +782,7 @@ struct EngineModelPage: View {
                     Text(settings.namespaces.isEmpty
                          ? "还没有读到引擎的模型清单"
                          : "引擎的 llm-deepseek.models 是空的")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .padding(16)
                 } else {
@@ -793,7 +793,7 @@ struct EngineModelPage: View {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(model.name)
-                                        .font(.system(.callout, weight: .medium))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                                         .foregroundStyle(Palette.ink)
                                     Text(model.id + (model.summary.isEmpty ? "" : " · " + model.summary))
                                         .font(.system(.caption2, design: .monospaced))
@@ -815,7 +815,7 @@ struct EngineModelPage: View {
                                     && model.provider == (settings.currentProvider ?? "")
                                 if isCurrent {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(.callout))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                         .foregroundStyle(Palette.green)
                                 } else if busy {
                                     ProgressView().scaleEffect(0.7)
@@ -838,10 +838,10 @@ struct EngineModelPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
 
             Text("清单来自 llm-deepseek.value.models，点一条就是 settings/update(\"agent-default-model\", {\"model\": …})")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.hintGray)
                 .padding(.horizontal, 6)
                 .fixedSize(horizontal: false, vertical: true)
@@ -856,7 +856,7 @@ struct EngineModelPage: View {
         let now = settings.currentReasoningEffort ?? ""
         return VStack(alignment: .leading, spacing: 8) {
             Text("思考深度")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -875,7 +875,7 @@ struct EngineModelPage: View {
             .contentCard(radius: 18)
 
             Text("reasoningEffort 在引擎侧是个自由字符串（不是枚举），所以界面只给这四档；空串就是让引擎自己挑")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.hintGray)
                 .padding(.horizontal, 6)
                 .fixedSize(horizontal: false, vertical: true)
@@ -887,7 +887,7 @@ struct EngineModelPage: View {
     private var channelCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("通道参数（llm-deepseek，只读）")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -902,18 +902,18 @@ struct EngineModelPage: View {
                 readRow("Key 来源", SettingsJSON.stringValue(settings.namespace("llm-deepseek")?.value["apiKeyEnv"]) ?? "—")
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
 
             Button {
                 push("engineconfig")
             } label: {
                 HStack {
                     Text("引擎全部 22 个配置域")
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.ink)
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(.caption, weight: .semibold))
+                    Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                         .foregroundStyle(Palette.chevron)
                 }
                 .padding(16)
@@ -927,7 +927,7 @@ struct EngineModelPage: View {
     private func readRow(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
-                .font(.system(.footnote))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                 .foregroundStyle(Palette.dim)
             Spacer()
             Text(value)

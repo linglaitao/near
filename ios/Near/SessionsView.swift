@@ -163,7 +163,7 @@ struct SessionsView: View {
     private var navBar: some View {
         ZStack {
             Text("会话")
-                .font(.system(.body, weight: .semibold))
+                .font(VisualTheme.isStudio ? .studio() : .system(.body, weight: .semibold))
                 .foregroundStyle(Palette.ink)
 
             HStack {
@@ -171,7 +171,7 @@ struct SessionsView: View {
                     close()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(.callout, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                         .foregroundStyle(Palette.dotGray)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -186,7 +186,7 @@ struct SessionsView: View {
                         withAnimation(Motion.spring(response: 0.16, dampingFraction: 0.86)) { showMenu.toggle() }
                     } label: {
                         Image(systemName: Icon.filter)
-                            .font(.system(.callout, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                             .foregroundStyle(Palette.inkSoft)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -197,7 +197,7 @@ struct SessionsView: View {
                         withAnimation(Motion.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
                     } label: {
                         Image(systemName: Icon.newChat)
-                            .font(.system(.callout, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                             .foregroundStyle(Palette.inkSoft)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -221,10 +221,10 @@ struct SessionsView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
                     Image(systemName: "folder")
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.iconGray)
                     Text(store.currentWorkspace)
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.inkSoft)
                     Spacer()
                 }
@@ -242,7 +242,7 @@ struct SessionsView: View {
 
                 if visibleSessions.isEmpty {
                     Text(search.isEmpty ? "还没有会话，点右上角那个笔新建一个" : "没有匹配的会话")
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.faint)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
@@ -274,12 +274,12 @@ struct SessionsView: View {
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(s.name)
-                                        .font(.system(.callout))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                         .foregroundStyle(Palette.ink)
                                         .lineLimit(1)
                                     if !s.preview.isEmpty {
                                         Text(s.preview)
-                                            .font(.system(.caption))
+                                            .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                                             .foregroundStyle(Palette.dim)
                                             .lineLimit(1)
                                     }
@@ -287,11 +287,11 @@ struct SessionsView: View {
                                 Spacer()
                                 if s.pinned {
                                     Image(systemName: Icon.pin)
-                                        .font(.system(.caption2))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                         .foregroundStyle(Palette.blue.opacity(0.7))
                                 }
                                 Text(s.time)
-                                    .font(.system(.footnote))
+                                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                                     .foregroundStyle(Palette.faint)
                                     .frame(minWidth: 44, alignment: .trailing)
                             }
@@ -324,7 +324,7 @@ struct SessionsView: View {
                             }
                         } label: {
                             Text(showAll ? "收起" : "展开其余 \(visibleSessions.count - Self.collapsedCount) 个")
-                                .font(.system(.callout))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                 .foregroundStyle(Palette.dim)
                                 .padding(.horizontal, 22)
                                 .padding(.vertical, 16)
@@ -343,11 +343,11 @@ struct SessionsView: View {
     private func errorBanner(_ text: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(.footnote))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                 .foregroundStyle(Palette.failSoft)
 
             Text(text)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -357,7 +357,7 @@ struct SessionsView: View {
                 Task { @MainActor in await refreshList() }
             } label: {
                 Text("重试")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.blue)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -368,7 +368,7 @@ struct SessionsView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 14, style: .continuous)
                 .fill(Palette.cardSoft.opacity(0.9))
         )
         .padding(.horizontal, 18)
@@ -379,11 +379,11 @@ struct SessionsView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(.footnote, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                 .foregroundStyle(Palette.placeholder)
 
             TextField("搜会话", text: $search)
-                .font(.system(.callout))
+                .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                 .foregroundStyle(Palette.ink)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
@@ -395,7 +395,7 @@ struct SessionsView: View {
                     search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(.footnote))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                         .foregroundStyle(Palette.faint)
                         .frame(width: 32, height: 32)
                         .contentShape(Rectangle())
@@ -407,7 +407,7 @@ struct SessionsView: View {
         .padding(.trailing, search.isEmpty ? 12 : 4)
         .frame(height: 38)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                 .fill(Palette.cardSoft.opacity(0.9))
         )
         .padding(.horizontal, 18)
@@ -451,14 +451,14 @@ struct SessionsView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: checked ? "checkmark" : "square.dashed")
-                    .font(.system(.caption2, weight: .bold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .bold))
                     .foregroundStyle(checked ? Palette.ink : .clear)
                     .frame(width: 16)
                 Image(systemName: icon)
-                    .font(.system(.body))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.body))
                     .foregroundStyle(Palette.inkSoft)
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 Spacer()
             }
@@ -480,13 +480,13 @@ struct SessionsView: View {
                 }
 
             VStack(spacing: 12) {
-                Capsule()
+                NearPill()
                     .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
                 Text("新会话")
-                    .font(.system(.callout, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                     .padding(.bottom, 2)
 
@@ -502,7 +502,7 @@ struct SessionsView: View {
                     if store.modelCatalog.isEmpty {
                         HStack {
                             Text("引擎没给模型清单，这一项暂时选不了")
-                                .font(.system(.footnote))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
                         }
@@ -527,11 +527,11 @@ struct SessionsView: View {
                     } label: {
                         HStack {
                             Text("自定义渠道")
-                                .font(.system(.callout))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Spacer()
                             Text("未配置")
-                                .font(.system(.subheadline))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                                 .foregroundStyle(Palette.dim)
                         }
                         .padding(.horizontal, 16)
@@ -559,7 +559,7 @@ struct SessionsView: View {
                             if store.workspaces.isEmpty {
                                 HStack {
                                     Text("引擎没给工作区清单，这一项暂时选不了")
-                                        .font(.system(.footnote))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                                         .foregroundStyle(Palette.inkSoft)
                                     Spacer()
                                 }
@@ -587,7 +587,7 @@ struct SessionsView: View {
                             if presets.isEmpty {
                                 HStack {
                                     Text(store.agentPresetError ?? "引擎没给预设清单")
-                                        .font(.system(.footnote))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                                         .foregroundStyle(Palette.inkSoft)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Spacer()
@@ -622,19 +622,19 @@ struct SessionsView: View {
                     // 读不到就照实说「档位未读到」，不冒充
                     HStack(spacing: 12) {
                         Image(systemName: "shield")
-                            .font(.system(.body))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.body))
                             .foregroundStyle(Palette.inkSoft)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(store.currentMode.shortName)
-                                .font(.system(.callout))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                 .foregroundStyle(Palette.inkSoft)
                             Text("新会话的权限档 · 跟引擎默认走")
-                                .font(.system(.caption))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                                 .foregroundStyle(Palette.tagText)
                         }
                         Spacer()
                         Image(systemName: "checkmark")
-                            .font(.system(.footnote, weight: .bold))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .bold))
                             .foregroundStyle(Palette.ink)
                     }
                     .padding(.horizontal, 16)
@@ -666,12 +666,12 @@ struct SessionsView: View {
                     close()
                 } label: {
                     Text("开始")
-                        .font(.system(.callout, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         // 固定 52 在超大字号下会裁掉「开始」两个字的下半截
                         .frame(minHeight: 52)
-                        .background(Capsule().fill(Palette.iconDeep))
+                        .background(NearPill().fill(Palette.iconDeep))
                 }
                 .buttonStyle(RowPressStyle())
                 .padding(.top, 4)
@@ -699,7 +699,7 @@ struct SessionsView: View {
     @ViewBuilder
     private var cardBG: some View {
         if VisualTheme.isStudio { StudioPanel() }
-        else { RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.regularMaterial) }
+        else { RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous).fill(.regularMaterial) }
     }
 
     private func modelRow(_ title: String, sub: String, entry: EngineModelEntry) -> some View {
@@ -711,16 +711,16 @@ struct SessionsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(on ? Palette.blue : Palette.inkSoft)
                     Text(sub)
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.tagText)
                 }
                 Spacer()
                 if on {
                     Image(systemName: "checkmark")
-                        .font(.system(.footnote, weight: .bold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .bold))
                         .foregroundStyle(Palette.blue)
                 }
             }
@@ -738,17 +738,17 @@ struct SessionsView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(.body))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.body))
                     .foregroundStyle(Palette.inkSoft)
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.inkSoft)
                 Spacer()
                 Text(value)
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.dim)
-                Image(systemName: "chevron.right")
-                    .font(.system(.caption, weight: .semibold))
+                Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                     .foregroundStyle(Palette.chevron)
             }
             .padding(.horizontal, 16)
@@ -763,7 +763,7 @@ struct SessionsView: View {
             HStack(spacing: 8) {
                 if on {
                     Image(systemName: "checkmark")
-                        .font(.system(.caption2, weight: .bold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .bold))
                         .foregroundStyle(Palette.blue)
                 }
                 Text(name)

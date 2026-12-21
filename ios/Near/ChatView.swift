@@ -252,6 +252,10 @@ struct ChatView: View {
             // `ignoresSafeArea` 让它铺满全屏，遮罩才能压住输入条
             .overlay {
                 ZStack {
+                    if studioTheme && showJobsSheet {
+                        Color.black.opacity(0.25).onTapGesture { showJobsSheet = false }
+                        jobsSheet.padding(.horizontal, 8).padding(.top, Screen.top + 6).padding(.bottom, 8)
+                    }
                     if showPlus {
                         plusSheet
                     }
@@ -366,7 +370,7 @@ struct ChatView: View {
         }
         // **后台任务名单**（状态行那颗「N 个后台任务运行中」点开）。
         // 整份来自引擎 `job/list` 的 rows 帧 —— 状态只报引擎给的，不自己推
-        .sheet(isPresented: $showJobsSheet) {
+        .sheet(isPresented: Binding(get: { !studioTheme && showJobsSheet }, set: { showJobsSheet = $0 })) {
             jobsSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -587,6 +591,8 @@ struct ChatView: View {
         }
     }
 
+    @State private var jineHidden = false
+    @State private var jineMinimized = false
     @State private var stageClosed = false
     @State private var stageCollapsed = false
     @State private var stageLarge = false
@@ -608,33 +614,31 @@ struct ChatView: View {
                                     minimized: projectionMinimized, collapsed: $stageCollapsed,
                                     large: $stageLarge, closed: $stageClosed)
                             .transformPreference(StudioDock.self) { anchor in
-                                if showPlus || showModePanel || showWorkspacePicker || showRename ||
+                                if showPlus || showJobsSheet || showModePanel || showWorkspacePicker || showRename ||
                                     store.approval != nil || store.userQuestion != nil { anchor = nil }
                             }
                             .frame(height: stageCollapsed ? 42 : max(42, openHeight))
                     }
-                    VStack(spacing: 0) {
-                        jineBar
-                        if store.isEmptySession {
-                            HStack(alignment: .top, spacing: 6) {
-                                StudioArt.ame.frame(width: 28, height: 29)
-                                Text("今天想一起做什么？")
-                                    .font(.studio(12)).foregroundStyle(StudioPalette.ink)
-                                    .padding(9).background(StudioBubble(mine: false))
-                            }.padding(9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        } else {
-                            messageLayer
-                        }
+                    if jineHidden {
+                        Button("恢复 JINE") { jineHidden = false }
+                            .font(.studio()).foregroundStyle(StudioPalette.ink)
+                            .padding(8).background(StudioPanel(fill: StudioPalette.ocean))
+                        Spacer(minLength: 0)
+                    } else {
+                        jineWindow
+                        if jineMinimized { Spacer(minLength: 0) }
                     }
-                    .clipped().modifier(StudioWindow(animateOpening: false))
                 }
                 .padding(.horizontal, 5).padding(.top, Screen.top + 3).padding(.bottom, 4)
-                if showJumpBottom && !showPlus { jumpBottomButton.zIndex(9) }
+                if showJumpBottom && !jineHidden && !jineMinimized && !showPlus { jumpBottomButton.zIndex(9) }
                 approvalLayer.zIndex(30)
                 questionLayer.zIndex(31)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        .onChange(of: inputFocused) { focused in
+            if focused { jineHidden = false; jineMinimized = false }
+        }
     }
 
     private func shortcut(_ title: String, _ glyph: StudioGlyph, _ action: @escaping () -> Void) -> some View {
@@ -651,11 +655,28 @@ struct ChatView: View {
         HStack(spacing: 2) {
             shortcut("任务管理器", .menu) { showJobsSheet = true }
                 .overlay(alignment: .topTrailing) { TaskAlertBadge().allowsHitTesting(false) }
-            shortcut("JINE", .chat) { inputFocused = true }
+            shortcut("JINE", .chat) { jineHidden = false; jineMinimized = false; inputFocused = true }
             shortcut("浏览器", .web, expandProjection)
             shortcut("会话", .folder) { store.showSessions = true }
             shortcut("直播", .heart) { stageClosed = false; stageCollapsed = false; stageLarge = false }
         }
+    }
+
+    private var jineWindow: some View {
+        VStack(spacing: 0) {
+            jineBar
+            if !jineMinimized && store.isEmptySession {
+                HStack(alignment: .top, spacing: 6) {
+                    StudioArt.ame.frame(width: 28, height: 29)
+                    Text("今天想一起做什么？")
+                        .font(.studio(12)).foregroundStyle(StudioPalette.ink)
+                        .padding(9).background(StudioBubble(mine: false))
+                }.padding(9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if !jineMinimized {
+                messageLayer
+            }
+        }
+        .clipped().modifier(StudioWindow(animateOpening: false))
     }
 
     private var jineBar: some View {
@@ -674,10 +695,12 @@ struct ChatView: View {
                     .frame(minWidth: 58, minHeight: 26)
                     .background(StudioPanel(fill: StudioPalette.ocean))
             }.accessibilityLabel("查看上下文用量")
-            Button { store.showSessions = true } label: { StudioKey(glyph: .folder) }
-                .accessibilityLabel("会话列表")
-            Button { openSettings("home") } label: { StudioKey(glyph: .gear) }
-                .accessibilityLabel("设置")
+            Button { inputFocused = false; jineMinimized.toggle() } label: { StudioKey(glyph: .minus) }
+                .accessibilityLabel(jineMinimized ? "恢复聊天" : "最小化聊天")
+            Button { stageClosed.toggle(); jineMinimized = false } label: { StudioKey(glyph: .zoom) }
+                .accessibilityLabel(stageClosed ? "还原聊天" : "最大化聊天")
+            Button { jineHidden = true; jineMinimized = false; inputFocused = false } label: { StudioKey(glyph: .close) }
+                .accessibilityLabel("关闭聊天窗口")
         }
         .buttonStyle(StudioPress()).font(.studio(12)).foregroundStyle(StudioPalette.ink)
         .frame(height: 26).background(StudioPalette.title)
@@ -866,7 +889,7 @@ struct ChatView: View {
         // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
         let shape: AnyShape = isFace
             ? AnyShape(Circle())
-            : AnyShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+            : AnyShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : cardRadius, style: .continuous))
 
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
@@ -883,7 +906,7 @@ struct ChatView: View {
                 // **大形态那块「方块」**：上半屏一张圆角卡片，角色就住在这块里。
                 // 以前是全屏透明立绘、下沿渐变淡出；现在收进方形卡片里（像 Muse /
                 // 苹果的半屏 sheet）：24 边距 + 30 圆角 + 底下一点投影
-                RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : cardRadius, style: .continuous)
                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: cardW, height: cardH)
@@ -931,7 +954,7 @@ struct ChatView: View {
                     } else {
                         // 大形态：跟底下那张卡片同一个圆角方块 —— 角色收在卡片里，
                         // 不再往下渐变淡出（以前是铺满全屏的立绘才要淡出）
-                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                        RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : cardRadius, style: .continuous)
                     }
                 }
             )
@@ -1986,8 +2009,8 @@ struct ChatView: View {
                             .foregroundStyle(Palette.failDeep)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(Palette.failWash))
-                            .contentShape(Capsule())
+                            .background(NearPill().fill(Palette.failWash))
+                            .contentShape(NearPill())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("停掉 \(j.label)")
@@ -2097,9 +2120,9 @@ struct ChatView: View {
                         }
                         .foregroundStyle(Palette.ink)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Capsule().fill(Palette.cardSoft))
-                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                        .contentShape(Capsule())
+                        .background(NearPill().fill(Palette.cardSoft))
+                        .overlay(NearPill().stroke(Palette.line, lineWidth: 1))
+                        .contentShape(NearPill())
                     }
                     .buttonStyle(.plain)
                     .disabled(store.busy)
@@ -2207,9 +2230,9 @@ struct ChatView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: 210, maxHeight: 250)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous)
                                     .stroke(Palette.line, lineWidth: 1)
                             )
                             .shadow(color: Palette.shadow.opacity(0.06), radius: 7, x: 0, y: 4)
@@ -2306,7 +2329,7 @@ struct ChatView: View {
                         .foregroundStyle(t.running ? Palette.dimSoft : Palette.dimFaint)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(Palette.faint)
                         .rotationEffect(.degrees(open ? 90 : 0))
@@ -2449,7 +2472,7 @@ struct ChatView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
+                Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(Palette.faint)
             }
@@ -2556,7 +2579,7 @@ struct ChatView: View {
                         .truncationMode(.middle)
 
                     // 照着鱼袋：右箭头，展开时转 90° 朝下。比上下箭头更轻
-                    Image(systemName: "chevron.right")
+                    Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(Palette.faint)
                         .rotationEffect(.degrees(open ? 90 : 0))
@@ -2640,7 +2663,7 @@ struct ChatView: View {
                     Spacer(minLength: 0)
 
                     if hasDetail {
-                        Image(systemName: "chevron.right")
+                        Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(Palette.faint)
                     }
@@ -2822,7 +2845,7 @@ struct ChatView: View {
             Color.clear.frame(height: H * 0.34)
 
             Text("探索未至之境")
-                .font(.system(.largeTitle, weight: .bold))
+                .font(VisualTheme.isStudio ? .studio() : .system(.largeTitle, weight: .bold))
                 .tracking(0.6)
                 .foregroundStyle(Palette.iconDeep)
 
@@ -2913,10 +2936,10 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
-                        Capsule().fill(.white.opacity(0.55))
+                        NearPill().fill(.white.opacity(0.55))
                     )
                     .overlay(
-                        Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7)
+                        NearPill().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7)
                     )
                     .opacity(store.faceMode ? 0 : 1)
                     .allowsHitTesting(!store.faceMode)
@@ -2959,8 +2982,8 @@ struct ChatView: View {
                             .foregroundStyle(frac >= 0.85 ? Palette.warn : Palette.dimSoft)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(.white.opacity(0.55)))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7))
+                            .background(NearPill().fill(.white.opacity(0.55)))
+                            .overlay(NearPill().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7))
                     }
                     .buttonStyle(GlassPressStyle())
                     .offset(y: 3)
@@ -3116,16 +3139,16 @@ struct ChatView: View {
                                 .font(.system(.caption2, weight: .medium))
                                 .foregroundStyle(Palette.dimSoft)
                                 .lineLimit(1)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
                                 .font(.system(size: 8, weight: .semibold))
                                 .foregroundStyle(Palette.faint)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .frame(minHeight: 28)
-                        .background(Capsule().fill(Palette.cardSoft))
-                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-                        .contentShape(Capsule())
+                        .background(NearPill().fill(Palette.cardSoft))
+                        .overlay(NearPill().stroke(Palette.line, lineWidth: 1))
+                        .contentShape(NearPill())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("查看 \(tasks) 个后台任务")
@@ -3240,7 +3263,7 @@ struct ChatView: View {
                             .foregroundStyle(Palette.failDeep)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(Capsule().fill(Palette.failWash))
+                            .background(NearPill().fill(Palette.failWash))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -3266,7 +3289,7 @@ struct ChatView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Capsule().fill(Palette.inkDeep))
+                        .background(NearPill().fill(Palette.inkDeep))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -3278,7 +3301,7 @@ struct ChatView: View {
             .background {
                 if VisualTheme.isStudio { StudioPanel() }
                 else {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous)
                         .fill(Color.white)
                         .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
                 }
@@ -3652,7 +3675,7 @@ struct ChatView: View {
                                     .resizable()
                                     .scaledToFill()
                                     .frame(width: 30, height: 30)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 7, style: .continuous))
                             } else {
                                 Image(systemName: "doc.text")
                                     .font(.system(.footnote))
@@ -3676,8 +3699,8 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Palette.cardSoft))
-                        .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 0.8))
+                        .background(NearPill().fill(Palette.cardSoft))
+                        .overlay(NearPill().strokeBorder(Palette.line, lineWidth: 0.8))
                     }
                 }
                 .padding(.horizontal, 18)
@@ -3705,7 +3728,7 @@ struct ChatView: View {
                 if studioTheme {
                     StudioTitleBar(title: "附件和会话选项", trailing: "TOOLS")
                 } else {
-                    Capsule()
+                    NearPill()
                     .fill(Palette.knobOff)
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
@@ -3729,6 +3752,7 @@ struct ChatView: View {
 
                 Button {
                     showPlus = false
+                    inputFocused = false
                     showJobsSheet = true
                 } label: {
                     HStack { Text("任务管理器 · 睡醒验收"); TaskAlertBadge() }
@@ -4293,7 +4317,7 @@ struct QuestionCard: View {
         .background {
             if VisualTheme.isStudio { StudioPanel() }
             else {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous)
                     .fill(Color.white)
                     .shadow(color: Palette.shadow.opacity(0.16), radius: 20, x: 0, y: 8)
             }
@@ -4383,7 +4407,7 @@ struct QuestionCard: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(
-                    Capsule().fill(style == .strong ? Palette.inkDeep
+                    NearPill().fill(style == .strong ? Palette.inkDeep
                                      : (style == .danger ? Palette.failWash : Palette.cardSoft))
                 )
                 .contentShape(Rectangle())
@@ -4401,7 +4425,7 @@ struct QuestionCard: View {
                 .foregroundStyle(Palette.failDeep)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .background(Capsule().fill(Palette.failWash))
+                .background(NearPill().fill(Palette.failWash))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -4495,11 +4519,11 @@ struct QuestionCard: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                         .fill(Palette.cardSoft)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                         .stroke(Palette.line, lineWidth: 1)
                 )
         }
@@ -4546,11 +4570,11 @@ struct QuestionCard: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                     .fill(on ? Palette.meTop.opacity(0.16) : Palette.cardSoft)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                     .stroke(on ? Palette.blue.opacity(0.55) : Palette.line, lineWidth: 1)
             )
             .contentShape(Rectangle())
@@ -4574,7 +4598,7 @@ struct QuestionCard: View {
                     .foregroundStyle(Palette.failDeep)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(Palette.failWash))
+                    .background(NearPill().fill(Palette.failWash))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -4588,7 +4612,7 @@ struct QuestionCard: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(canSubmit ? Palette.inkDeep : Palette.knobOff))
+                    .background(NearPill().fill(canSubmit ? Palette.inkDeep : Palette.knobOff))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -5175,12 +5199,12 @@ private struct MarkdownTable: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous)
                 .fill(Palette.cardSoft)
         )
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous)
                 .strokeBorder(Palette.hairline.opacity(0.12), lineWidth: 0.8)
         )
     }
@@ -5220,12 +5244,12 @@ private struct MarkdownTable: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous)
                 .fill(Palette.cardSoft)
         )
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : radius, style: .continuous)
                 .strokeBorder(Palette.hairline.opacity(0.12), lineWidth: 0.8)
         )
     }
@@ -5406,7 +5430,7 @@ private struct ToolInspector: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(danger ? Palette.failSoft.opacity(0.07) : Palette.wash)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous))
 
             if rows.count > 8 {
                 Button {

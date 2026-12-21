@@ -124,10 +124,10 @@ struct SandboxPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.failDeep)
                 Text("打开之前请看清代价")
-                    .font(.system(.subheadline, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
 	                    Spacer(minLength: 0)
             }
@@ -144,24 +144,24 @@ struct SandboxPage: View {
                    "用完立刻换回来；万一中途被杀，下次启动会自动收拾。")
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .background(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous)
             .fill(Palette.failWash))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .overlay(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous)
             .strokeBorder(Palette.failSoft.opacity(0.25), lineWidth: 1))
     }
 
     private func bullet(_ head: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 7) {
             Text("·")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.failMuted)
             VStack(alignment: .leading, spacing: 2) {
                 Text(head)
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(detail)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -188,7 +188,7 @@ struct SandboxPage: View {
                 HStack(spacing: 8) {
                     ProgressView().scaleEffect(0.7)
                     Text("正在量前提…")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                     Spacer(minLength: 0)
                 }
@@ -233,7 +233,7 @@ struct SandboxPage: View {
         ]
         return VStack(alignment: .leading, spacing: 8) {
             Text("前提")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -243,15 +243,15 @@ struct SandboxPage: View {
                     HStack(alignment: .top, spacing: 9) {
                         Image(systemName: rows[i].ok
                               ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(rows[i].ok ? Palette.okText : Palette.failDeep)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rows[i].title)
-                                .font(.system(.caption, weight: .medium))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                                 .foregroundStyle(Palette.ink)
                             Text(rows[i].detail)
-                                .font(.system(.caption2))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                 .foregroundStyle(Palette.dimFaint)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -270,7 +270,7 @@ struct SandboxPage: View {
             Text(r.looksViable
                  ? "前提都在。下面扫不到东西就说明是 iOS 版本层的问题，不是签名。"
                  : "走不通，第一条断在：\(r.blocker)")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(r.looksViable ? Palette.okText : Palette.failDeep)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 6)
@@ -283,14 +283,14 @@ struct SandboxPage: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "folder.badge.gearshape")
-                    .font(.system(.body))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.body))
                     .foregroundStyle(enabled ? Palette.ink : Palette.iconGray)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("允许 AI 读写别的 App 容器")
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.ink)
                     Text(enabled ? "已打开 · AI 能看到下面这些" : "关着 · AI 只能碰 near 自己的东西")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.tagText)
                 }
                 Spacer()
@@ -322,10 +322,10 @@ struct SandboxPage: View {
                 Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                 HStack(spacing: 8) {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.failDeep)
                     Text("这台机器上用不了：\(blockReason)")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.inkSoft)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -337,10 +337,10 @@ struct SandboxPage: View {
                 Divider().overlay(Palette.hairline.opacity(0.12)).padding(.leading, 16)
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.warn)
                     Text(patched)
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.inkSoft)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -362,15 +362,15 @@ struct SandboxPage: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: scanning ? "arrow.triangle.2.circlepath" : "magnifyingglass")
-                        .font(.system(.footnote, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                         .foregroundStyle(Palette.inkSoft)
                     Text(scanning ? "正在扫…" : "重新扫一遍")
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.inkSoft)
                     Spacer()
                     if let scannedAt, !scanning {
                         Text(Self.stamp(scannedAt))
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.dim)
                     }
                 }
@@ -394,18 +394,18 @@ struct SandboxPage: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 10) {
                         Image(systemName: "externaldrive.badge.magnifyingglass")
-                            .font(.system(.footnote, weight: .semibold))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                             .foregroundStyle(Palette.inkSoft)
                         Text(scanning && inodeProgress != nil
                              ? "重建索引：\(Int(((inodeProgress ?? 0) * 100).rounded()))%"
                              : "重建索引（清掉旧游标，从当前容器附近重扫）")
-                            .font(.system(.callout))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                             .foregroundStyle(Palette.inkSoft)
                         Spacer()
                     }
                     Text("给 inode 号问路径，不走容器注册表。慢：千万级 id，"
                          + "几十分钟，手机会热。另外两条都没结果时再按。")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -420,7 +420,7 @@ struct SandboxPage: View {
 
             HStack(alignment: .top, spacing: 8) {
                 Text(statusText)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(scanError == nil ? Palette.inkMuted : Palette.failDeep)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -470,10 +470,10 @@ struct SandboxPage: View {
                 let items = grouped[cls] ?? []
                 HStack(spacing: 8) {
                     Text(cls == 1 ? "用户 App" : "class \(cls)")
-                        .font(.system(.caption, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                         .foregroundStyle(Palette.ink)
                     Text("\(items.count)")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dim)
                     Spacer()
                 }
@@ -484,7 +484,7 @@ struct SandboxPage: View {
                 ForEach(items.prefix(20)) { c in
                     HStack(spacing: 8) {
                         Image(systemName: "shippingbox")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.iconGray)
                         // **有 App 名就显示名字**（2026-12-18：以前只显示 uuid，认不出人）
                         Text(c.appName.isEmpty ? c.name : c.appName)
@@ -499,7 +499,7 @@ struct SandboxPage: View {
                 }
                 if items.count > 20 {
                     Text("还有 \(items.count - 20) 个没列出来（AI 照样能读到全部）")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dim)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)

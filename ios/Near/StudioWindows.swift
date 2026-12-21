@@ -241,7 +241,7 @@ extension View {
         if VisualTheme.isStudio {
             self.background(StudioPanel(fill: StudioPalette.edge))
         } else {
-            self.background(Capsule().fill(Palette.ink.opacity(0.9)))
+            self.background(NearPill().fill(Palette.ink.opacity(0.9)))
         }
     }
 }

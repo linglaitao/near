@@ -80,11 +80,11 @@ struct BrowserFullView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 10, style: .continuous)
                         .fill(Palette.card)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 10, style: .continuous)
                         .strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1)
                 )
                 .onSubmit { Task { @MainActor in await openAddress() } }

@@ -46,9 +46,9 @@ struct BrowserPage: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "rectangle.on.rectangle")
-                            .font(.system(.footnote))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                         Text("在聊天页显示预览小窗")
-                            .font(.system(.footnote, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(Palette.ink)
@@ -62,7 +62,7 @@ struct BrowserPage: View {
 
             Text("这个 WebView 是常驻的：模型在这个会话里打开过的页面会一直留着，"
                  + "登录态和滚动位置都不会丢。元素编号是一次性的 —— 页面一改就作废。")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
@@ -83,10 +83,10 @@ struct BrowserPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "safari")
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.inkSoft)
                 Text("她手上的浏览器")
-                    .font(.system(.subheadline, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
             }
@@ -108,7 +108,7 @@ struct BrowserPage: View {
                 .foregroundStyle(Palette.dimSoft)
                 .frame(width: 118, alignment: .leading)
             Text(text)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -130,7 +130,7 @@ struct BrowserPage: View {
                 Task { @MainActor in await go() }
             } label: {
                 Text("打开")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.ink)
             }
             .buttonStyle(.plain)
@@ -160,9 +160,9 @@ struct BrowserPage: View {
         NearBrowserSurface()
             .frame(height: max(420, Screen.height * 0.6))
             .background(Palette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                     .strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1)
             )
             .padding(.horizontal, 16)
@@ -173,7 +173,7 @@ struct BrowserPage: View {
     private var pageCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(browser.title.isEmpty ? "还没打开页面" : browser.title)
-                .font(.system(.footnote, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(2)
             Text(browser.url.isEmpty ? "—" : browser.url)
@@ -194,11 +194,11 @@ struct BrowserPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("她看到的元素")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                 Text("\(rows.count)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                 Spacer()
                 if reading {
@@ -208,7 +208,7 @@ struct BrowserPage: View {
                     Task { @MainActor in await read() }
                 } label: {
                     Text("重读")
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(Palette.ink)
                 }
                 .buttonStyle(.plain)
@@ -220,7 +220,7 @@ struct BrowserPage: View {
                     Text(browser.url.isEmpty
                          ? "还没打开页面 —— 打开一个才有清单"
                          : "这个页面上没有可点的元素（或者编号脚本还没跑）")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -236,7 +236,7 @@ struct BrowserPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -254,7 +254,7 @@ struct BrowserPage: View {
                 .frame(width: 26, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
                 Text(text.isEmpty ? "（没有文字）" : text)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.inkSoft)
                     .lineLimit(1)
                 Text("\(tag) · \(x),\(y)")

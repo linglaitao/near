@@ -138,6 +138,9 @@ for (const bg of ['paper', 'inset', 'raised', 'accent', 'ocean', 'mine', 'title'
 }
 assert.match(theme, /Button \{ minimized = true \}/)
 assert.match(theme, /Button \{ minimized = false \}/)
+assert.ok(chat.includes('if studioTheme && showJobsSheet'))
+for (const action of ['最小化聊天', '最大化聊天', '关闭聊天窗口', '恢复 JINE']) assert.ok(chat.includes(action))
+assert.ok(read('Near/Theme.swift').includes('if studio { return Path(bounds) }'))
 console.log('Studio contrast and window controls passed')
 
 const projection = theme.slice(theme.indexOf('struct StudioProjection:'), theme.indexOf('struct ThemeSettingsPage:'))

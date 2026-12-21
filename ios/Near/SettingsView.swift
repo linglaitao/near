@@ -105,13 +105,13 @@ struct SettingsView: View {
         .overlay(alignment: .bottom) {
             if let t = toast {
                 Text(t)
-                    .font(.system(.footnote))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background {
                         if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.edge) }
-                        else { Capsule().fill(Color.black.opacity(0.78)) }
+                        else { NearPill().fill(Color.black.opacity(0.78)) }
                     }
                     .padding(.bottom, 120)
                     .transition(.opacity)
@@ -163,7 +163,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(.callout, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .semibold))
                         .foregroundStyle(Palette.inkMuted)
                         // 玻璃必须长在 label 里才收得到按压；垫在背后再 allowsHitTesting(false)
                         // 那种写法点下去一点反应没有，等于死在屏幕上
@@ -335,16 +335,16 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 14) {
                 ZStack {
-                    Circle()
+                    NearPill(round: true)
                         .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 56, height: 56)
-                    Text("🐋").font(.system(.title2))
+                    Text("🐋").font(VisualTheme.isStudio ? .studio() : .system(.title2))
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ov.name)
-                        .font(.system(.body, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.body, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                     // **余额那一行现在是真账。**
                     //
@@ -352,12 +352,12 @@ struct SettingsView: View {
                     // 但钱在账户平台那边有真数（`account/getBalance`）。
                     // 读不到就照实说读不到，**不摆 ¥0.00**（那会让人以为钱没了）
                     Text(balanceLine(fallback: ov.balance))
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                     HStack(spacing: 6) {
-                        Circle().fill(Palette.green).frame(width: 6, height: 6)
+                        NearPill(round: true).fill(Palette.green).frame(width: 6, height: 6)
                         Text(ov.go == "engine" ? engineSummary : ov.engine)
-                            .font(.system(.caption))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                             .foregroundStyle(Palette.okText)
                     }
                     .padding(.top, 2)
@@ -365,8 +365,8 @@ struct SettingsView: View {
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
-                    .font(.system(.footnote, weight: .semibold))
+                Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.chevron)
             }
             .padding(18)
@@ -401,11 +401,11 @@ struct SettingsView: View {
     private func heroCard(_ hero: HeroCard) -> some View {
         VStack(spacing: 14) {
             ZStack {
-                Circle()
+                NearPill(round: true)
                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 150, height: 150)
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
+                    .overlay(NearPill(round: true).strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
                     .shadow(color: Palette.shadow.opacity(0.12), radius: 17, x: 0, y: 12)
                 Text(hero.emoji).font(.system(size: 62))
             }
@@ -419,7 +419,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title = g.title {
                 Text(title)
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                     .padding(.horizontal, 6)
@@ -458,7 +458,7 @@ struct SettingsView: View {
                     } label: {
                         VStack(spacing: 6) {
                             ZStack {
-                                Circle()
+                                NearPill(round: true)
                                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                                     .frame(width: 64, height: 64)
@@ -466,10 +466,10 @@ struct SettingsView: View {
                                     .font(.system(size: 26))
                             }
                             Text(m.name)
-                                .font(.system(.footnote, weight: .medium))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                                 .foregroundStyle(Palette.ink)
                             Text(m.desc)
-                                .font(.system(.caption2))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                 .foregroundStyle(Palette.dim)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
@@ -477,20 +477,20 @@ struct SettingsView: View {
                         .frame(width: 108)
                         .padding(.vertical, 12)
                         .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                                 .fill(m.on ? Palette.blue.opacity(0.05) : Color.white.opacity(0.6))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                                 .strokeBorder(m.on ? Palette.blue : Palette.hairline.opacity(0.18),
                                               lineWidth: 1.5)
                         )
                         .overlay(alignment: .topTrailing) {
                             if m.on {
                                 ZStack {
-                                    Circle().fill(Palette.blue).frame(width: 18, height: 18)
+                                    NearPill(round: true).fill(Palette.blue).frame(width: 18, height: 18)
                                     Image(systemName: "checkmark")
-                                        .font(.system(.caption2, weight: .bold))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .bold))
                                         .foregroundStyle(.white)
                                 }
                                 .padding(6)
@@ -517,11 +517,11 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(rowValue(r))
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                     if VisualTheme.isStudio { StudioIcon(glyph: .folder, size: 12) }
-                    else { Image(systemName: "chevron.right").foregroundStyle(Palette.chevron) }
+                    else { Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right").foregroundStyle(Palette.chevron) }
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -550,11 +550,11 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(store.texts[key] ?? value)
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
                     if VisualTheme.isStudio { StudioIcon(glyph: .folder, size: 12) }
-                    else { Image(systemName: "chevron.right").foregroundStyle(Palette.chevron) }
+                    else { Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right").foregroundStyle(Palette.chevron) }
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -562,7 +562,7 @@ struct SettingsView: View {
         case .readonly(let value):
             rowShell(r) {
                 Text(liveValue(r) ?? (store.texts[r.label] ?? (value.isEmpty ? "—" : value)))
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.dim)
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
@@ -610,7 +610,7 @@ struct SettingsView: View {
             } label: {
                 rowShell(r) {
                     Text(cta)
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.blue)
                 }
             }
@@ -635,7 +635,7 @@ struct SettingsView: View {
                 rowShell(r) {
                     if armedDanger == r.id {
                         Text("再点一次")
-                            .font(.system(.subheadline))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                             .foregroundStyle(Palette.fail)
                     }
                 }
@@ -829,7 +829,7 @@ struct SettingsView: View {
                     .foregroundStyle(r.isDanger ? Palette.fail : Palette.ink)
                 if let d = r.desc {
                     Text(d)
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -860,7 +860,7 @@ struct SettingsView: View {
                     .foregroundStyle(Palette.ink)
                 if let d = r.desc {
                     Text(d)
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -880,12 +880,12 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Text(name)
-                                .font(.system(.subheadline))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                                 .foregroundStyle(binding.wrappedValue == idx
                                                  ? Palette.ink : Palette.inkMuted)
                             Spacer(minLength: 8)
                             Image(systemName: "checkmark")
-                                .font(.system(.caption, weight: .bold))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .bold))
                                 .foregroundStyle(Palette.blue)
                                 .opacity(binding.wrappedValue == idx ? 1 : 0)
                         }

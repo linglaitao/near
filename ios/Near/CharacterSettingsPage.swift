@@ -23,7 +23,7 @@ struct CharacterSettingsPage: View {
             // 预览和「圆圈 / 全身」钉在顶上，滚到哪儿都能切形态看效果
             VStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: previewR,
+                    RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : previewR,
                                      style: isFacePreview ? .circular : .continuous)
                         .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -44,7 +44,7 @@ struct CharacterSettingsPage: View {
                         onError: { _ in }
                     )
                     .frame(width: previewW, height: previewH)
-                    .clipShape(RoundedRectangle(cornerRadius: previewR,
+                    .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : previewR,
                                                 style: isFacePreview ? .circular : .continuous))
                 }
                 .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
@@ -73,7 +73,7 @@ struct CharacterSettingsPage: View {
 
                     HStack(spacing: 12) {
                         Text("默认形态")
-                            .font(.system(.callout))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                             .foregroundStyle(Palette.ink)
                         Spacer()
                         NearSegment(
@@ -116,7 +116,7 @@ struct CharacterSettingsPage: View {
             group("圆脸取景") {
                 VStack(spacing: 0) {
                     Text("上面两根管取景（框住哪一块），下面两根管那个圈本身。都是「圆圈」形态下才看得到效果。")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
@@ -177,7 +177,7 @@ struct CharacterSettingsPage: View {
             }
 
             Text("模型授权：CC BY-NC-SA 4.0 · 上善无形 / ZipZipPipe / 氵六青")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.faint)
                 .multilineTextAlignment(.center)
                 .padding(.top, 4)
@@ -229,17 +229,17 @@ struct CharacterSettingsPage: View {
         } label: {
             VStack(spacing: 6) {
                 ZStack {
-                    Circle()
+                    NearPill(round: true)
                         .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 64, height: 64)
                     Text(emoji).font(.system(size: 27))
                 }
                 Text(id.title)
-                    .font(.system(.footnote, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                     .foregroundStyle(Palette.ink)
                 Text(id.desc)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
@@ -247,19 +247,19 @@ struct CharacterSettingsPage: View {
             .frame(width: 108)
             .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                     .fill(on ? Palette.blue.opacity(0.05) : Color.white.opacity(0.55))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                     .strokeBorder(on ? Palette.blue : Palette.hairline.opacity(0.18), lineWidth: 1.5)
             )
             .overlay(alignment: .topTrailing) {
                 if on {
                     ZStack {
-                        Circle().fill(Palette.blue).frame(width: 18, height: 18)
+                        NearPill(round: true).fill(Palette.blue).frame(width: 18, height: 18)
                         Image(systemName: "checkmark")
-                            .font(.system(.caption2, weight: .bold))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .padding(6)
@@ -275,18 +275,18 @@ struct CharacterSettingsPage: View {
         } label: {
             VStack(spacing: 6) {
                 ZStack {
-                    Circle()
+                    NearPill(round: true)
                         .fill(Palette.wash)
                         .frame(width: 64, height: 64)
                     Image(systemName: "plus")
-                        .font(.system(.title2, weight: .light))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.title2, weight: .light))
                         .foregroundStyle(Palette.placeholder)
                 }
                 Text("添加")
-                    .font(.system(.footnote, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                     .foregroundStyle(Palette.ink)
                 Text("导入 .model3.json")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
@@ -294,11 +294,11 @@ struct CharacterSettingsPage: View {
             .frame(width: 108)
             .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                     .fill(Color.white.opacity(0.55))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                     .strokeBorder(Palette.hairline.opacity(0.18), lineWidth: 1.5)
             )
         }
@@ -310,11 +310,11 @@ struct CharacterSettingsPage: View {
         VStack(spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 Text("\(Int(value.wrappedValue))\(unit)")
-                    .font(.system(.footnote))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                     .foregroundStyle(Palette.dim)
             }
             Slider(value: value, in: range)
@@ -330,11 +330,11 @@ struct CharacterSettingsPage: View {
         VStack(spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 Text(String(format: "%.\(decimals)f%@", value.wrappedValue, unit))
-                    .font(.system(.footnote))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                     .foregroundStyle(Palette.dim)
             }
             Slider(value: value, in: range)
@@ -349,11 +349,11 @@ struct CharacterSettingsPage: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 if let d = desc {
                     Text(d)
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -370,16 +370,16 @@ struct CharacterSettingsPage: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Text(title)
-                    .font(.system(.callout))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 if !value.isEmpty {
                     Text(value)
-                        .font(.system(.subheadline))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                         .foregroundStyle(Palette.dim)
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(.caption, weight: .semibold))
+                Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                     .foregroundStyle(Palette.chevron)
             }
             .padding(.horizontal, 16)
@@ -394,14 +394,14 @@ struct CharacterSettingsPage: View {
                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
 
             content()
                 .contentCard(radius: 20)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
     }
 }

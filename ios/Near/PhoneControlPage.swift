@@ -161,7 +161,7 @@ struct PhoneControlPage: View {
 
             Text("配对是单向换密钥：我们给公钥、设备回一段用共享密钥异或过的 token。"
                  + "整个过程没有明文 key 上过网络，钥匙存在钥匙串里。")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
@@ -184,11 +184,11 @@ struct PhoneControlPage: View {
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Circle()
+                NearPill(round: true)
                     .fill(dotColor)
                     .frame(width: 7, height: 7)
                 Text(statusTitle)
-                    .font(.system(.subheadline, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
                 if case .pairing = pairing.phase {
@@ -197,7 +197,7 @@ struct PhoneControlPage: View {
             }
 
             Text(statusDetail)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -205,7 +205,7 @@ struct PhoneControlPage: View {
             // 那看着跟卡死一模一样
             if case .pairing = pairing.phase, pairing.waitedSeconds > 0 {
                 Text("已经等了 \(pairing.waitedSeconds) 秒 · 去手机上点那个「允许」")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.warn)
             }
 
@@ -214,12 +214,12 @@ struct PhoneControlPage: View {
                     Task { @MainActor in await run { await pairing.probe() } }
                 } label: {
                     Text("再测一次")
-                        .font(.system(.caption, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(Palette.cardSoft))
-                        .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                        .background(NearPill().fill(Palette.cardSoft))
+                        .overlay(NearPill().stroke(Palette.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .disabled(busy)
@@ -229,11 +229,11 @@ struct PhoneControlPage: View {
                         Task { @MainActor in await run { await pairing.pair() } }
                     } label: {
                         Text("配对")
-                            .font(.system(.caption, weight: .semibold))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                             .foregroundStyle(Palette.card)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(Palette.ink))
+                            .background(NearPill().fill(Palette.ink))
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)
@@ -243,12 +243,12 @@ struct PhoneControlPage: View {
                         toast("钥匙删了，要用得重新配对")
                     } label: {
                         Text("删除钥匙")
-                            .font(.system(.caption, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                             .foregroundStyle(Palette.failDeep)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(Palette.cardSoft))
-                            .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+                            .background(NearPill().fill(Palette.cardSoft))
+                            .overlay(NearPill().stroke(Palette.line, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)
@@ -305,7 +305,7 @@ struct PhoneControlPage: View {
     private var hostCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("服务地址")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -322,7 +322,7 @@ struct PhoneControlPage: View {
                     applyHost()
                 } label: {
                     Text("用这个")
-                        .font(.system(.caption, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                         .foregroundStyle(Palette.ink)
                 }
                 .buttonStyle(.plain)
@@ -332,7 +332,7 @@ struct PhoneControlPage: View {
 
             Text("服务跟 App 跑在同一台手机上，所以默认是回环 127.0.0.1:8200。"
                  + "改完点「用这个」会重新探一次。")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .padding(.horizontal, 6)
         }
@@ -350,10 +350,10 @@ struct PhoneControlPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "hand.tap")
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.inkSoft)
                 Text("配对之后她能做到")
-                    .font(.system(.subheadline, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
             }
@@ -375,7 +375,7 @@ struct PhoneControlPage: View {
                 .foregroundStyle(Palette.dimSoft)
                 .frame(width: 118, alignment: .leading)
             Text(text)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

@@ -78,7 +78,7 @@ struct SystemPermissionPage: View {
             ])
 
             Text("没给的那几项，对应的工具会如实回「没权限」——不会假装做成了。")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
@@ -162,7 +162,7 @@ struct SystemPermissionPage: View {
         }()
         return VStack(alignment: .leading, spacing: 8) {
             Text("读写别的 App 容器（实验性）")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -172,15 +172,15 @@ struct SystemPermissionPage: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: rows[i].ok
                               ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(rows[i].ok ? Palette.okText : Palette.failDeep)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rows[i].title)
-                                .font(.system(.subheadline))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                                 .foregroundStyle(Palette.ink)
                             Text(rows[i].detail)
-                                .font(.system(.caption2))
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                 .foregroundStyle(Palette.dimFaint)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .multilineTextAlignment(.leading)
@@ -198,10 +198,10 @@ struct SystemPermissionPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
 
             Text(containerNote)
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
@@ -214,7 +214,7 @@ struct SystemPermissionPage: View {
                  ? "前提都在。点下面的「实测一次」才知道到底通不通 —— 它会真申请一次扩展，"
                     + "并在申请前后各 open 一次目标路径做对比（只看打不打得开，不读不写）。"
                  : "走不通，卡在：\(r.blocker)")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(r.looksViable ? Palette.okText : Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
@@ -244,7 +244,7 @@ struct SystemPermissionPage: View {
                     .autocorrectionDisabled()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 8)
+                    .background(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 8)
                         .fill(Palette.wash))
                 HStack(spacing: 10) {
                     Button {
@@ -262,16 +262,16 @@ struct SystemPermissionPage: View {
                         probeResult = NearWorseQuery.grantAccess(path: p).text
                     } label: {
                         Text("实测一次")
-                            .font(.system(.caption2, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                             .foregroundStyle(Palette.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(Capsule().fill(Palette.wash))
+                            .background(NearPill().fill(Palette.wash))
                     }
                     .buttonStyle(.plain)
                     if let probeResult {
                         Text(probeResult)
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.dim)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -307,7 +307,7 @@ struct SystemPermissionPage: View {
     private func group(_ title: String, items: [Item]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
                 .padding(.horizontal, 6)
@@ -323,7 +323,7 @@ struct SystemPermissionPage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -332,10 +332,10 @@ struct SystemPermissionPage: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(it.title)
-                    .font(.system(.subheadline))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                     .foregroundStyle(Palette.ink)
                 Text(it.detail)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -355,12 +355,12 @@ struct SystemPermissionPage: View {
         switch it.state {
         case .free:
             Text("不需授权")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dimFaint)
 
         case .ok:
             Text("已允许")
-                .font(.system(.caption, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                 .foregroundStyle(Palette.okText)
 
         case .limited, .writeOnly:
@@ -370,7 +370,7 @@ struct SystemPermissionPage: View {
                 openSystemSettings()
             } label: {
                 Text(it.state == .writeOnly ? "只能加不能读" : "仅部分照片")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.warn)
             }
             .buttonStyle(.plain)
@@ -385,13 +385,13 @@ struct SystemPermissionPage: View {
                         ProgressView().scaleEffect(0.5).frame(width: 12, height: 12)
                     }
                     Text(asking == it.key ? "等系统" : "去申请")
-                        .font(.system(.caption, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                 }
                 .foregroundStyle(Palette.ink)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(Color.white.opacity(0.9)))
-                .overlay(Capsule().strokeBorder(Palette.hairline.opacity(0.3), lineWidth: 1))
+                .background(NearPill().fill(Color.white.opacity(0.9)))
+                .overlay(NearPill().strokeBorder(Palette.hairline.opacity(0.3), lineWidth: 1))
             }
             .buttonStyle(RowPressStyle())
             // 一次只问一项：连点会同时弹两个框，系统只处理第一个，第二个静默消失
@@ -402,7 +402,7 @@ struct SystemPermissionPage: View {
                 openSystemSettings()
             } label: {
                 Text("去设置开")
-                    .font(.system(.caption, weight: .semibold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                     .foregroundStyle(Palette.failDeep)
             }
             .buttonStyle(.plain)

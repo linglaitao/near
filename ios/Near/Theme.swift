@@ -542,6 +542,28 @@ extension View {
 // MARK: - 小控件
 
 /// 开关：46×28，绿 #34C759
+// Preserve the Near capsule/circle path and use a square outline on the pixel desktop.
+struct NearPill: InsettableShape {
+    private var amount: CGFloat = 0
+    private var round = false
+    private let studio = VisualTheme.isStudio
+
+    init(round: Bool = false) { self.round = round }
+
+    func inset(by extra: CGFloat) -> Self {
+        var shape = self
+        shape.amount += extra
+        return shape
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let bounds = rect.insetBy(dx: amount, dy: amount)
+        guard bounds.width > 0, bounds.height > 0 else { return Path() }
+        if studio { return Path(bounds) }
+        return round ? Circle().path(in: bounds) : Capsule().path(in: bounds)
+    }
+}
+
 struct NearSwitch: View {
     @Binding var on: Bool
 

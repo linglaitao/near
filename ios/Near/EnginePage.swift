@@ -62,10 +62,10 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 ZStack {
-                    Circle()
+                    NearPill(round: true)
                         .fill(tint.opacity(0.14))
                         .frame(width: 46, height: 46)
-                    Circle()
+                    NearPill(round: true)
                         .fill(tint)
                         .frame(width: 10, height: 10)
                         .shadow(color: tint.opacity(0.7), radius: 6)
@@ -73,10 +73,10 @@ struct EnginePage: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(engine.phase.label)
-                        .font(.system(.body, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.body, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                     Text(subtitle)
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(2)
                 }
@@ -87,7 +87,7 @@ struct EnginePage: View {
                 Divider().overlay(Palette.hairline.opacity(0.14))
                 HStack {
                     Text("接口")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                     Spacer()
                     Text(u)
@@ -100,7 +100,7 @@ struct EnginePage: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -142,7 +142,7 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("解压运行时")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 Text("\(Int(engine.installProgress * 100))%")
@@ -151,8 +151,8 @@ struct EnginePage: View {
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.borderSoft)
-                    Capsule()
+                    NearPill().fill(Palette.borderSoft)
+                    NearPill()
                         .fill(Palette.blue)
                         .frame(width: max(6, g.size.width * engine.installProgress))
                 }
@@ -160,12 +160,12 @@ struct EnginePage: View {
             .frame(height: 6)
 
             Text("上万个小文件，每个都要算一遍 sha256，慢是正常的")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.hintGray)
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -227,7 +227,7 @@ struct EnginePage: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -409,16 +409,16 @@ struct EnginePage: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("重置运行环境")
-                            .font(.system(.subheadline, weight: .medium))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .medium))
                             .foregroundStyle(armedReset ? Palette.failDeep : Palette.fail)
                         Text("删掉 runtime 目录重新解包。引擎设置和目标文件不受影响")
-                            .font(.system(.caption2))
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                             .foregroundStyle(Palette.dimFaint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     Text(armedReset ? "再点一次" : "重置")
-                        .font(.system(.caption, weight: .semibold))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
                         .foregroundStyle(armedReset ? Palette.failDeep : Palette.fail)
                 }
                 .padding(14)
@@ -428,11 +428,11 @@ struct EnginePage: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Palette.fail.opacity(0.04))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .strokeBorder(Palette.fail.opacity(0.16), lineWidth: 1)
         )
     }
@@ -440,17 +440,17 @@ struct EnginePage: View {
     private func row(_ label: String, cta: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         HStack {
             Text(label)
-                .font(.system(.subheadline))
+                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
                 .foregroundStyle(enabled ? Palette.ink : Palette.ink.opacity(0.35))
             Spacer()
             Button(action: action) {
                 Text(cta)
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(enabled ? Palette.blue : Palette.dim.opacity(0.4))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
-                        Capsule().fill(enabled ? Palette.blue.opacity(0.1) : Color.clear)
+                        NearPill().fill(enabled ? Palette.blue.opacity(0.1) : Color.clear)
                     )
             }
             .disabled(!enabled)
@@ -465,10 +465,10 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.fail)
                 Text("起不来的原因")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.failDeep)
             }
             Text(text)
@@ -480,7 +480,7 @@ struct EnginePage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Palette.failWash)
                 .shadow(color: Palette.shadow.opacity(0.05), radius: 10, x: 0, y: 3)
         )
@@ -505,12 +505,12 @@ struct EnginePage: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("对话交给本机引擎")
-                        .font(.system(.callout))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.ink)
                     Text(engine.phase == .running
                          ? "引擎跑着，聊天直接走它，不再出网"
                          : "引擎还没起来，先点上面的「启动」")
-                        .font(.system(.caption))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -521,7 +521,7 @@ struct EnginePage: View {
             .padding(.vertical, 13)
         }
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -530,7 +530,7 @@ struct EnginePage: View {
     private func detail(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
-                .font(.system(.footnote))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                 .foregroundStyle(Palette.dim)
             Spacer()
             Text(value)
@@ -546,15 +546,15 @@ struct EnginePage: View {
     /// 跟引擎的通道：WebSocket + `$events` 流。断着的时候这儿能看见，也能再试一次
     private var connectionCard: some View {
         HStack(spacing: 10) {
-            Circle()
+            NearPill(round: true)
                 .fill(linkTint)
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 3) {
                 Text("通道 · " + store.engineConnection.label)
-                    .font(.system(.subheadline, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .medium))
                     .foregroundStyle(Palette.ink)
                 Text(store.engineConnection.detail)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -563,13 +563,13 @@ struct EnginePage: View {
                 EngineChatService.shared.retryConnect()
                 toast("在重连了")
             }
-            .font(.system(.caption, weight: .medium))
+            .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
             .foregroundStyle(engine.phase == .running ? Palette.blue : Palette.dim.opacity(0.4))
             .disabled(engine.phase != .running)
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -596,7 +596,7 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("没认出来的事件")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 Text("\(store.unknownEvents.count) / \(EngineChatService.unknownEventLimit)")
@@ -607,14 +607,14 @@ struct EnginePage: View {
                         EngineChatService.shared.clearUnknownEvents()
                         toast("清了")
                     }
-                    .font(.system(.caption2, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                     .foregroundStyle(Palette.blue)
                 }
             }
 
             if store.unknownEvents.isEmpty {
                 Text("没有。引擎发过来的帧都认出来了")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.hintGray)
             } else {
                 // 最新的在最上面，只摆 20 条 —— 全摆出来会把这页撑成一堵墙
@@ -642,7 +642,7 @@ struct EnginePage: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -657,7 +657,7 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("分片类型")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 if !store.chunkCounts.isEmpty {
@@ -665,14 +665,14 @@ struct EnginePage: View {
                         EngineChatService.shared.clearChunkCounts()
                         toast("清了")
                     }
-                    .font(.system(.caption2, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                     .foregroundStyle(Palette.blue)
                 }
             }
 
             if store.chunkCounts.isEmpty {
                 Text("这一轮还没收到分片")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.hintGray)
             } else {
                 ForEach(store.chunkCounts.sorted { $0.value > $1.value }, id: \.key) { kv in
@@ -688,7 +688,7 @@ struct EnginePage: View {
                     }
                 }
                 Text(chunkVerdict)
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.hintGray)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
@@ -696,7 +696,7 @@ struct EnginePage: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -732,7 +732,7 @@ struct EnginePage: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("实时链路")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 Text(svc.linkReport)
@@ -744,7 +744,7 @@ struct EnginePage: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )
@@ -760,24 +760,24 @@ struct EnginePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("启动自检")
-                    .font(.system(.caption, weight: .medium))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                     .foregroundStyle(Palette.dim)
                 Spacer()
                 if store.selfCheckFailures.isEmpty {
                     Label("全过", systemImage: "checkmark.circle.fill")
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(Palette.green)
                 } else {
                     Label("\(store.selfCheckFailures.count) 项红",
                           systemImage: "exclamationmark.circle.fill")
-                        .font(.system(.caption2, weight: .medium))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .medium))
                         .foregroundStyle(Palette.warn)
                 }
             }
 
             if store.selfCheckFailures.isEmpty {
                 Text("气泡剥离 / 幂等 / 工具链路 / 未知事件 / 半行缓冲 / 重发去重 / reasoning part —— 七组断言全过")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.hintGray)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -791,7 +791,7 @@ struct EnginePage: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous)
                 .fill(Color.white)
                 .shadow(color: Palette.shadow.opacity(0.07), radius: 12, x: 0, y: 4)
         )

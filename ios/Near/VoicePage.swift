@@ -35,7 +35,7 @@ struct VoicePage: View {
 
             Text("音色是系统给的，装上新的语音（设置 → 辅助功能 → 朗读内容 → 声音）"
                  + "这里就会多一条。选了立刻生效，下一句就用它念。")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
@@ -52,14 +52,14 @@ struct VoicePage: View {
     private var explain: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("现在用哪个")
-                .font(.system(.caption))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
             Text(NearSpeaker.currentVoiceName)
-                .font(.system(.footnote, weight: .medium))
+                .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                 .foregroundStyle(Palette.ink)
             Text("念的时候按 identifier 取 —— 不按下标存，换系统版本不会串到别的音色")
-                .font(.system(.caption2))
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -73,11 +73,11 @@ struct VoicePage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("系统里的中文音色")
-                    .font(.system(.caption))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                     .tracking(0.6)
                     .foregroundStyle(Palette.dim)
                 Text("\(voices.count)")
-                    .font(.system(.caption2))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
                 Spacer()
             }
@@ -86,7 +86,7 @@ struct VoicePage: View {
             VStack(spacing: 0) {
                 if voices.isEmpty {
                     Text("这台机器上没有中文音色 —— 去系统设置里装一个")
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -102,7 +102,7 @@ struct VoicePage: View {
                 }
             }
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
         .padding(.horizontal, 16)
     }
@@ -119,7 +119,7 @@ struct VoicePage: View {
                         .font(.system(.footnote, weight: on ? .semibold : .regular))
                         .foregroundStyle(on ? Palette.ink : Palette.inkSoft)
                     Text(v.language + (v.quality == .enhanced ? " · 增强" : ""))
-                        .font(.system(.caption2))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,7 +129,7 @@ struct VoicePage: View {
 
             if on {
                 Image(systemName: "checkmark")
-                    .font(.system(.caption2, weight: .bold))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2, weight: .bold))
                     .foregroundStyle(Palette.ink)
             }
 
@@ -142,7 +142,7 @@ struct VoicePage: View {
                     ProgressView().scaleEffect(0.5).frame(width: 16, height: 16)
                 } else {
                     Image(systemName: "play.circle")
-                        .font(.system(.body))
+                        .font(VisualTheme.isStudio ? .studio() : .system(.body))
                         .foregroundStyle(Palette.dim)
                 }
             }
