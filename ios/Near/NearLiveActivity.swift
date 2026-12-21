@@ -73,7 +73,8 @@ final class NearLiveActivity {
             }
         }
 
-        let state = NearActivityAttributes.ContentState(key: key, text: text, phase: phase)
+        let state = NearActivityAttributes.ContentState(key: key, text: text, phase: phase,
+                                                         session: name.isEmpty ? "Near" : name)
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
         if key == "running" || key == "waiting" {
             if let a = current as? Activity<NearActivityAttributes> {

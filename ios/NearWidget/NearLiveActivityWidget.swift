@@ -17,7 +17,8 @@ struct NearLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
                         Circle().fill(tint(context.state.key)).frame(width: 8, height: 8)
-                        Text("绫濑桃").font(.system(size: 13, weight: .semibold))
+                        Text(context.state.session.isEmpty ? "Near" : context.state.session)
+                            .font(.system(size: 13, weight: .semibold))
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -50,7 +51,7 @@ struct NearLiveActivityWidget: Widget {
         HStack(spacing: 10) {
             Circle().fill(tint(state.key)).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text("绫濑桃 · \(phaseText(state.phase))")
+                Text("\(state.session.isEmpty ? "Near" : state.session) · \(phaseText(state.phase))")
                     .font(.system(size: 13, weight: .semibold))
                 Text(state.text)
                     .font(.system(size: 12))
