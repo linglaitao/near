@@ -600,8 +600,9 @@ struct ChatView: View {
             ZStack {
                 StudioWallpaper().ignoresSafeArea()
                 VStack(spacing: 6) {
+                    if kbHeight == 0 && available > 340 { studioDesktop }
                     if !stageClosed {
-                        StudioStage(store: store, bridge: bridge, compact: kbHeight > 0,
+                        StudioStage(store: store, compact: kbHeight > 0,
                                     openBrowser: expandProjection,
                                     rename: { renameDraft = store.sessionName; showRename = true },
                                     minimized: projectionMinimized, collapsed: $stageCollapsed,
@@ -634,6 +635,26 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+    }
+
+    private func shortcut(_ title: String, _ glyph: StudioGlyph, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                StudioIcon(glyph: glyph, size: 19).padding(3).background(StudioPanel(fill: StudioPalette.ocean))
+                Text(title).font(.studio()).lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(StudioPalette.ink).padding(.horizontal, 2).background(StudioPalette.title)
+            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(StudioPress())
+    }
+
+    private var studioDesktop: some View {
+        HStack(spacing: 2) {
+            shortcut("任务管理器", .menu) { showJobsSheet = true }
+            shortcut("JINE", .chat) { inputFocused = true }
+            shortcut("浏览器", .web, expandProjection)
+            shortcut("会话", .folder) { store.showSessions = true }
+            shortcut("直播", .heart) { stageClosed = false; stageCollapsed = false; stageLarge = false }
+        }
     }
 
     private var jineBar: some View {
@@ -1864,7 +1885,21 @@ struct ChatView: View {
 
     /// **全部来自引擎 `job/list` 的 rows 帧。** 状态、进度、原因都是引擎给的；
     /// 这里只摆出来，外加一个「停掉」（转手 `job/kill`）。没读到名单就照实说
-    private var jobsSheet: some View {
+    @ViewBuilder private var jobsSheet: some View {
+        if studioTheme {
+            VStack(spacing: 0) {
+                StudioTitleBar(title: "任务管理器", trailing: store.stateText, close: { showJobsSheet = false })
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if jobs.jobs.isEmpty { Text(jobs.streamNote.isEmpty ? "当前会话没有后台任务" : jobs.streamNote) }
+                        ForEach(jobs.jobs) { job in jobRow(job) }
+                    }.padding(8)
+                }
+            }.font(.studio()).foregroundStyle(StudioPalette.ink).modifier(StudioWindow(animateOpening: false))
+        } else { standardJobsSheet }
+    }
+
+    private var standardJobsSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1897,10 +1932,12 @@ struct ChatView: View {
     private func jobRow(_ j: NearJob) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Circle()
+                if studioTheme {
+                    Text(j.statusLine).font(.studio()).padding(4).background(StudioPanel(fill: StudioPalette.ocean))
+                } else { Circle()
                     .fill(j.isLive ? Palette.warn
                           : (j.status == "failed" ? Palette.failDeep : Palette.dotGray))
-                    .frame(width: 7, height: 7)
+                    .frame(width: 7, height: 7) }
                 Text(j.label)
                     .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.ink)

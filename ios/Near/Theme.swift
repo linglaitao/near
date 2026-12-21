@@ -546,6 +546,17 @@ struct NearSwitch: View {
     @Binding var on: Bool
 
     var body: some View {
+        if VisualTheme.isStudio {
+            Button { on.toggle() } label: {
+                Text(on ? "[X] 开" : "[ ] 关").font(.studio()).foregroundStyle(StudioPalette.ink)
+                    .frame(width: 56, height: 26).background(StudioPanel(fill: StudioPalette.silver, recessed: on))
+            }.buttonStyle(StudioPress())
+        } else {
+            standardSwitch
+        }
+    }
+
+    private var standardSwitch: some View {
         ZStack(alignment: on ? .trailing : .leading) {
             Capsule()
                 .fill(on ? Palette.green : Color(hex: 0xD9DDE4))
@@ -575,6 +586,19 @@ struct NearSegment: View {
     @Binding var pick: Int
 
     var body: some View {
+        if VisualTheme.isStudio {
+            HStack(spacing: 1) {
+                ForEach(options.indices, id: \.self) { i in
+                    Button { pick = i } label: {
+                        Text(options[i]).font(.studio()).foregroundStyle(StudioPalette.ink)
+                            .padding(6).background(StudioPanel(fill: i == pick ? StudioPalette.ocean : StudioPalette.silver, recessed: i == pick))
+                    }.buttonStyle(StudioPress())
+                }
+            }
+        } else { standardSegment }
+    }
+
+    private var standardSegment: some View {
         HStack(spacing: 4) {
             ForEach(Array(options.enumerated()), id: \.offset) { idx, name in
                 Text(name)

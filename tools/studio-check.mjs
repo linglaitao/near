@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 const read = path => readFileSync(new URL('../ios/' + path, import.meta.url), 'utf8')
 const theme = read('Near/StudioTheme.swift')
 assert.match(theme, /\?\? \.near/)
-assert.match(theme, /Live2DView\(character: \.big, settings: stageRole/)
+assert.ok(theme.includes('private var character: some View { StudioCast() }'))
 const model = JSON.parse(read('Resources/web/models/big/model.model3.json'))
 for (const file of [model.FileReferences.Moc, ...model.FileReferences.Textures]) {
   assert.ok(existsSync(new URL('../ios/Resources/web/models/big/' + file, import.meta.url)), file)
@@ -113,20 +113,11 @@ for (const [name, hex] of Object.entries({edge:'4D23CD', rim:'90F4E4', title:'F0
   assert.equal(palette[name], hex)
 }
 const cast = read('Near/StudioCast.swift')
-const poses = [...cast.matchAll(/case \w+ = "([^"]+)"/g)].map(m => m[1])
-assert.equal(new Set(poses).size, 25)
-const poseKeys = new Set([...cast.matchAll(/case (\w+) = "/g)].map(m => m[1]))
-// Static portraits only. A persistent state must never advance to another frame or pose.
-for (const key of ['idle', 'think', 'glasses', 'read', 'pray', 'smile', 'worry']) {
-  assert.ok(poseKeys.has(key), key)
-  assert.ok(cast.includes('return .' + key), key)
-}
-assert.match(cast, /CGImageSourceCreateImageAtIndex\(source, 0, nil\)/)
-assert.equal(cast.match(/CGImageSourceCreateImageAtIndex/g)?.length, 1)
-assert.match(cast, /\.task\(id: pose\) \{ \[pose\] in/)
-assert.match(cast, /Task\.sleep\(nanoseconds: 400_000_000\)[\s\S]*StudioStill\.load\(pose\)[\s\S]*guard !Task\.isCancelled[\s\S]*still = image/)
-assert.doesNotMatch(cast, /StudioSequence|CGImageSourceGetCount|TimelineView|Timer\.|\bwhile\b|for \w+ in |repeatForever/)
-console.log('Studio state-driven still portraits passed')
+assert.ok(cast.includes('private static let portrait'))
+assert.ok(cast.includes('CGImageSourceCreateImageAtIndex(source, 0, nil)'))
+assert.doesNotMatch(cast, /@State|TimelineView|StudioPose|Timer|[.]task/)
+assert.ok(cast.includes('forResource: "Kangelidle"'))
+const poses = ['Kangelidle']
 for (const pose of poses) {
   const data = readFileSync(new URL('../ios/Resources/StudioCast/' + pose + '.gif', import.meta.url))
   assert.equal(data.subarray(0,3).toString(), 'GIF')
@@ -134,7 +125,9 @@ for (const pose of poses) {
   assert.equal(data.readUInt16LE(8),227)
 }
 assert.match(read('project.yml'), /path: Resources\/StudioCast\s+type: folder\s+buildPhase: resources/)
-assert.match(theme, /StudioCast\(busy:/)
+for (const label of ['任务管理器','JINE','浏览器','会话','直播']) assert.ok(chat.includes('shortcut("' + label + '"'))
+assert.ok(read('Near/RootView.swift').includes('Text("开始")'))
+assert.ok(theme.includes('0xC0C0C0') && theme.includes('resolveSymbol(id: 1)'))
 assert.match(chat, /StudioBubble\(mine: m\.role == \.me\)/)
 assert.match(theme, /EdgeInsets\(top: 7, leading: 7, bottom: 7, trailing: 7\)/)
 for (const bg of ['paper', 'inset', 'raised', 'accent', 'ocean', 'mine', 'title']) {
@@ -170,7 +163,7 @@ for (const [name, width, height] of [['Room', 348, 227], ['Ame', 28, 29]]) {
   assert.ok(theme.includes('load("' + name + '")'))
 }
 assert.match(theme, /\.padding\(2\).background\(StudioPalette.edge\)\s+\.padding\(4\).background\(StudioPalette.rim\)\s+\.padding\(2\).background\(StudioPalette.edge\)/)
-assert.match(theme, /frame\(width: 27, height: 27\)/)
+assert.match(theme, /frame\(width: 16, height: 16\)/)
 assert.match(theme, /closed = true/)
 assert.match(chat, /Button \{ stageClosed = false \}/)
 console.log('Studio pixel art, borders and restore action passed')

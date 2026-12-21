@@ -54,7 +54,11 @@ struct SettingsView: View {
             AppBackground()
 
             VStack(spacing: 0) {
-                navBar
+                if VisualTheme.isStudio {
+                    StudioTitleBar(title: SettingsData.page(current).title, trailing: "设置", close: {
+                        if stack.count > 1 { stack.removeLast() } else { close() }
+                    }).padding(.top, Screen.top + 4)
+                } else { navBar }
                 content
             }
         }
@@ -294,13 +298,22 @@ struct SettingsView: View {
     }
 
     private func pageBody(_ page: SettingPage) -> some View {
-        VStack(spacing: 18) {
-            if let ov = page.overview {
+        VStack(spacing: VisualTheme.isStudio ? 5 : 18) {
+            if VisualTheme.isStudio, let ov = page.overview {
+                Button { push(ov.go) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(ov.name)
+                        Text(balanceLine(fallback: ov.balance))
+                        Text(ov.go == "engine" ? engineSummary : ov.engine)
+                    }.font(.studio()).foregroundStyle(StudioPalette.ink).padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(StudioPanel(fill: StudioPalette.ocean))
+                }.buttonStyle(StudioPress())
+            } else if let ov = page.overview {
                 overviewCard(ov)
                     .padding(.top, 14)
             }
 
-            if let hero = page.hero {
+            if !VisualTheme.isStudio, let hero = page.hero {
                 heroCard(hero)
                     .padding(.top, 8)
             }
@@ -429,7 +442,7 @@ struct SettingsView: View {
             }
             // 设置组属于内容层，按规矩不上玻璃，用标准材质
             .contentCard(radius: 20)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 20, style: .continuous))
         }
     }
 
@@ -507,9 +520,8 @@ struct SettingsView: View {
                         .font(.system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(.caption, weight: .semibold))
-                        .foregroundStyle(Palette.chevron)
+                    if VisualTheme.isStudio { StudioIcon(glyph: .folder, size: 12) }
+                    else { Image(systemName: "chevron.right").foregroundStyle(Palette.chevron) }
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -541,9 +553,8 @@ struct SettingsView: View {
                         .font(.system(.subheadline))
                         .foregroundStyle(Palette.dim)
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(.caption, weight: .semibold))
-                        .foregroundStyle(Palette.chevron)
+                    if VisualTheme.isStudio { StudioIcon(glyph: .folder, size: 12) }
+                    else { Image(systemName: "chevron.right").foregroundStyle(Palette.chevron) }
                 }
             }
             .buttonStyle(RowPressStyle())
@@ -827,8 +838,8 @@ struct SettingsView: View {
             trailing()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .frame(minHeight: 52)
+        .padding(.vertical, VisualTheme.isStudio ? 4 : 13)
+        .frame(minHeight: VisualTheme.isStudio ? 34 : 52)
         .contentShape(Rectangle())
     }
 

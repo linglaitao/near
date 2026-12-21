@@ -22,6 +22,7 @@ extension Font {
 }
 
 enum StudioPalette {
+    static let silver = Color(hex: 0xC0C0C0)
     static let desktop = Color(hex: 0xEFCFEF)
     static let paper = Color(hex: 0xFDF8FD)
     static let inset = Color(hex: 0xFDF8FD)
@@ -76,17 +77,31 @@ enum StudioArt {
     }
     static let room = load("Room")
     static let ame = load("Ame")
-    static let wave = load(StudioPose.wave.rawValue, ext: "gif")
+
 }
 
 struct StudioWallpaper: View {
     var body: some View {
-        Canvas { ctx, size in
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(StudioPalette.desktop))
-            for row in 0...Int(size.height / 12) {
-                for x in stride(from: (row % 2) * 12, through: Int(size.width), by: 24) {
-                    ctx.fill(Path(CGRect(x: x, y: row * 12, width: 12, height: 12)), with: .color(StudioPalette.paper.opacity(0.55)))
+        TimelineView(.everyMinute) { tick in
+            let night = !(7..<19).contains(Calendar.current.component(.hour, from: tick.date))
+            Canvas { ctx, size in
+                let base = night ? Color(hex: 0x33224F) : StudioPalette.desktop
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(base))
+                for row in 0...Int(size.height / 12) {
+                    for x in stride(from: (row % 2) * 12, through: Int(size.width), by: 24) {
+                        ctx.fill(Path(CGRect(x: x, y: row * 12, width: 12, height: 12)), with: .color(.white.opacity(night ? 0.07 : 0.45)))
+                    }
                 }
+                if let heart = ctx.resolveSymbol(id: 1) {
+                    ctx.opacity = 0.32
+                    for row in 0...Int(size.height / 60) {
+                        for x in stride(from: 18 + row % 2 * 36, through: Int(size.width), by: 72) {
+                            ctx.draw(heart, at: CGPoint(x: x, y: row * 60 + 18))
+                        }
+                    }
+                }
+            } symbols: {
+                StudioIcon(glyph: .heart, size: 16, color: night ? StudioPalette.title : StudioPalette.edge).tag(1)
             }
         }.allowsHitTesting(false)
     }
@@ -187,9 +202,10 @@ struct StudioIcon: View {
 struct StudioKey: View {
     let glyph: StudioGlyph
     var body: some View {
-        StudioIcon(glyph: glyph, size: 20)
-            .frame(width: 27, height: 27)
+        StudioIcon(glyph: glyph, size: 10)
+            .frame(width: 16, height: 16)
             .background(StudioPanel(fill: glyph == .close ? StudioPalette.title : StudioPalette.ocean))
+            .frame(width: 26, height: 26)
             .contentShape(Rectangle())
     }
 }
@@ -216,7 +232,7 @@ struct StudioTitleBar: View {
 
 struct StudioStage: View {
     @ObservedObject var store: AppStore
-    var bridge: Live2DBridge
+
     var compact: Bool
     var openBrowser: () -> Void
     var rename: () -> Void
@@ -344,31 +360,7 @@ struct StudioStage: View {
         return "超天酱  /  等待消息"
     }
 
-    // Stage settings never overwrite the user's Near model or saved position.
-    private var stageRole: CharacterSettings {
-        var role = store.role
-        role.character = .big
-        return role
-    }
-
-    private var character: some View {
-        StudioCast(busy: store.busy, phase: store.stateKey, tool: store.characterPhase == "tool",
-                   browsing: browser.agentBusy) {
-            Live2DView(character: .big, settings: stageRole,
-                   command: store.command, faceMode: false, bridge: bridge,
-                   onReady: { _ in
-                       store.characterReady = true
-                       store.characterError = nil
-                   },
-                   onTap: { _, _ in }, onError: { store.characterError = $0 },
-                   onRecovered: { store.characterError = nil },
-                   onMeta: { motions, expressions in
-                       store.motions = motions
-                       store.expressions = expressions
-                   })
-            .allowsHitTesting(true)
-        }
-    }
+    private var character: some View { StudioCast() }
 }
 
 struct StudioDock: PreferenceKey {
@@ -617,7 +609,7 @@ struct ThemeMiniature: View {
                 HStack(spacing: 5) {
                     VStack(spacing: 0) {
                         StudioTitleBar(title: "LIVE", trailing: "♡")
-                        StudioArt.room.overlay { StudioArt.wave.scaledToFit() }.clipped()
+                        StudioArt.room.overlay { StudioCast() }.clipped()
                     }.modifier(StudioWindow(animateOpening: false))
                     VStack(spacing: 0) {
                         StudioTitleBar(title: "JINE")

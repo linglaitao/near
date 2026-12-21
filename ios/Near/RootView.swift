@@ -218,6 +218,15 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 4) {
+                StudioMenu {
+                    Button("JINE") { tab = .chat }
+                    Button("会话列表") { tab = .chat; store.showSessions = true }
+                    Button("角色设置") { tab = .look }
+                    Button("控制面板") { tab = .more }
+                } label: {
+                    Text("开始").font(.studio()).foregroundStyle(StudioPalette.ink)
+                        .frame(width: 46, height: 34).background(StudioPanel(fill: StudioPalette.silver))
+                }
                 studioTab("JINE", glyph: .chat, target: .chat)
                 studioTab("角色", glyph: .heart, target: .look)
                 studioTab("设置", glyph: .gear, target: .more)
@@ -227,7 +236,7 @@ struct RootView: View {
                     .padding(.horizontal, 6).frame(height: 34).background(StudioPanel(recessed: true))
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(StudioPalette.title)
+            .background(StudioPalette.silver)
             .overlay(alignment: .top) { StudioPalette.pink.frame(height: 2) }
         }
         .overlayPreferenceValue(StudioDock.self) { anchor in
@@ -246,13 +255,13 @@ struct RootView: View {
             Haptics.select()
             tab = target
         } label: {
-            HStack(spacing: 7) {
-                StudioIcon(glyph: glyph)
+            HStack(spacing: 2) {
+                StudioIcon(glyph: glyph, size: 12)
                 Text(title).font(.studio(12))
             }
             .foregroundStyle(StudioPalette.ink)
             .frame(maxWidth: .infinity, minHeight: 34)
-            .background(StudioPanel(fill: tab == target ? StudioPalette.accent : StudioPalette.raised,
+            .background(StudioPanel(fill: tab == target ? StudioPalette.paper : StudioPalette.silver,
                                     recessed: tab == target))
         }
         .buttonStyle(StudioPress())
