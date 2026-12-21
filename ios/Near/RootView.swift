@@ -119,6 +119,13 @@ struct RootView: View {
             BackgroundKeeper.shared.enterForeground()
         }
         // 深链与快捷指令都落在这儿：near://settings/model、near://new、near://engine
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await TaskDesk.shared.refreshAll()
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            }
+        }
         .onOpenURL { url in
             handle(url)
         }

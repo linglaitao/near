@@ -1098,6 +1098,7 @@ enum EngineEventReducerSelfCheck {
         }
 
         // ⓪ `@@EV` 解析器 / 字幕常数（纯字符串，不依赖 fixture，最先跑）
+        failures.append(contentsOf: TaskReportCheck.run())
         failures.append(contentsOf: AttackFeedSelfCheck.run())
 
         guard let realJSON = records("session-page-records.real") else {

@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 
 const CHECKS = [
+  ['任务恢复、验收凭据和分身派发', 'tools/task-desk-check.mjs', null],
   ['Swift 括号平衡', 'tools/swift-balance.mjs', 'ios/Near/AppStore.swift'],
   ['顶层结构配平', 'tools/swift-indent-brace.mjs', null],
   ['两句话挤一行', 'tools/swift-oneline.mjs', null],

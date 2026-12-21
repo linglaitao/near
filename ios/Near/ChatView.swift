@@ -650,6 +650,7 @@ struct ChatView: View {
     private var studioDesktop: some View {
         HStack(spacing: 2) {
             shortcut("任务管理器", .menu) { showJobsSheet = true }
+                .overlay(alignment: .topTrailing) { TaskAlertBadge().allowsHitTesting(false) }
             shortcut("JINE", .chat) { inputFocused = true }
             shortcut("浏览器", .web, expandProjection)
             shortcut("会话", .folder) { store.showSessions = true }
@@ -1885,12 +1886,17 @@ struct ChatView: View {
 
     /// **全部来自引擎 `job/list` 的 rows 帧。** 状态、进度、原因都是引擎给的；
     /// 这里只摆出来，外加一个「停掉」（转手 `job/kill`）。没读到名单就照实说
+    private var taskDesk: some View {
+        TaskDeskView(store: store, hasAttachments: !attachments.isEmpty, close: { showJobsSheet = false })
+    }
+
     @ViewBuilder private var jobsSheet: some View {
         if studioTheme {
             VStack(spacing: 0) {
                 StudioTitleBar(title: "任务管理器", trailing: store.stateText, close: { showJobsSheet = false })
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
+                        taskDesk
                         if jobs.jobs.isEmpty { Text(jobs.streamNote.isEmpty ? "当前会话没有后台任务" : jobs.streamNote) }
                         ForEach(jobs.jobs) { job in jobRow(job) }
                     }.padding(8)
@@ -1903,6 +1909,7 @@ struct ChatView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    taskDesk
                     if jobs.jobs.isEmpty {
                         Text(jobs.streamNote.isEmpty
                              ? "当前会话没有后台任务"
@@ -1945,7 +1952,7 @@ struct ChatView: View {
                 Spacer(minLength: 8)
                 if j.isLive {
                     ProgressView().scaleEffect(0.5).frame(width: 14, height: 14)
-                } else {
+                } else if !studioTheme {
                     Text(j.statusLine)
                         .font(.system(.caption2, weight: .medium))
                         .foregroundStyle(j.status == "failed" ? Palette.failDeep : Palette.dim)
@@ -3719,6 +3726,13 @@ struct ChatView: View {
                     }
                 }
                 .padding(.horizontal, 16)
+
+                Button {
+                    showPlus = false
+                    showJobsSheet = true
+                } label: {
+                    HStack { Text("任务管理器 · 睡醒验收"); TaskAlertBadge() }
+                }.frame(maxWidth: .infinity, minHeight: 32)
 
                 // 模型：点一下就地展开选，不往设置页跳。
                 // 以前点它直接切到「设置 → 模型」—— 一个浮层里的行把人送去别的页面，
