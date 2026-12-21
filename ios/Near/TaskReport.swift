@@ -46,6 +46,7 @@ struct TaskReport {
         guard output.utf8.count <= 32768,
               let receipt = try? JSONDecoder().decode(Evidence.self, from: Data(output.utf8)),
               let index = Self.stages.firstIndex(of: receipt.stage),
+              receipt.revision.count <= 1024, receipt.artifact.count <= 1024,
               !receipt.revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !receipt.artifact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if receipt.stage == "build" { buildSequence = seq }

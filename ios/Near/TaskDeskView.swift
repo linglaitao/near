@@ -65,6 +65,8 @@ struct TaskDeskView: View {
         .padding(9)
         .background { if VisualTheme.isStudio { StudioPanel(recessed: true) } }
         .task(id: store.sessionId) {
+            note = ""
+            brief = ""
             let item = desk.bookmarks.first { $0.id == store.sessionId }
             next = item?.next ?? ""
             keyword = item?.keyword ?? ""
@@ -122,11 +124,14 @@ struct TaskDeskView: View {
                     }
                 }
                 if item.id == store.sessionId && (report.accepted || !report.problem.isEmpty) {
+                    Button("从本轮结果提取草稿") {
+                        note = String(report.answer.prefix(1200))
+                    }.disabled(!note.isEmpty || report.answer.isEmpty)
                     TextField(report.accepted ? "可复用的步骤" : "原因和修法", text: $note, axis: .vertical)
                     Button("保存到本机经验库") {
                         desk.remember(item.id, note: note)
                         note = ""
-                    }.disabled(note.isEmpty)
+                    }.disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else { Text("未读到历史，请检查引擎后刷新") }
             HStack {

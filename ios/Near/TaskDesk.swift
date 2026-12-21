@@ -76,7 +76,10 @@ final class TaskDesk: ObservableObject {
             copy.bookmarks.insert(Bookmark(id: id, parent: nil, role: "主任务",
                 next: String(next.prefix(1200)), keyword: String(keyword.prefix(80))), at: 0)
         }
-        if save(copy) { Task { await refresh(id) } }
+        if save(copy) {
+            reports[id] = nil
+            Task { await refresh(id) }
+        }
     }
 
     func remove(_ id: String) {
@@ -93,12 +96,17 @@ final class TaskDesk: ObservableObject {
     }
 
     func remember(_ id: String, note: String) {
-        guard let report = reports[id], !note.isEmpty else { return }
+        guard let report = reports[id], !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let title: String
         if report.accepted { title = "技能步骤" }
         else if !report.problem.isEmpty { title = "失败复盘" }
         else { return }
-        let body = report.problem.isEmpty ? note : report.problem + "\n原因和修法：" + note
+        let stages = report.proofs.enumerated().map { index, proof in
+            "\(index + 1). \(proof.stage) · 核对 \(proof.artifact)"
+        }.joined(separator: "\n")
+        let body = report.accepted
+            ? note + "\n\n## 验证步骤\n\n" + stages
+            : report.problem + "\n原因和修法：" + note
         var copy = archive
         copy.lessons.insert(Lesson(id: UUID(), source: id, title: title, body: String(body.prefix(2000))), at: 0)
         save(copy)
@@ -127,6 +135,8 @@ final class TaskDesk: ObservableObject {
                 let page = try await EngineHistory.shared.load(sessionId: id, beforeSeq: before, limit: 50)
                 try Task.checkCancellation()
                 events += page.records.compactMap { EngineSessionEvent(record: $0) }
+                if before == nil, reports[id]?.sequence == item.cursor,
+                   events.compactMap(\.seq).max() == item.cursor { return }
                 guard page.hasMore, let oldest = page.oldestSeq, oldest < (before ?? Int.max) else { break }
                 if events.contains(where: { $0.type == "turn/start" }) && (item.cursor < 0 || oldest <= item.cursor) { break }
                 before = oldest
