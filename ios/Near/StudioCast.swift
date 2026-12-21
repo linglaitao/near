@@ -34,41 +34,14 @@ enum StudioPose: String, CaseIterable {
     }
 }
 
-private enum StudioSequence: Equatable {
-    case idle, thinking, working, browsing, waiting, completed, failed
+private struct StudioStill: @unchecked Sendable {
+    let image: CGImage
 
-    var poses: [StudioPose] {
-        switch self {
-        case .idle: return [.idle, .look, .smile, .cheer, .idle, .rest, .smile]
-        case .thinking: return [.think, .look, .glasses, .read, .think, .pray]
-        case .working: return [.talk, .explain, .glasses, .point, .read, .play]
-        case .browsing: return [.phone, .read, .point, .glasses, .look]
-        case .waiting: return [.pray, .look, .idle, .peace]
-        case .completed: return [.cheer, .peace, .award, .kiss, .smile]
-        case .failed: return [.worry, .sad, .cry, .pray, .look]
-        }
-    }
-}
-
-private struct StudioClip: @unchecked Sendable {
-    let frames: [CGImage]
-    let delays: [UInt64]
-
-    static func load(_ pose: StudioPose) -> Self? {
-        guard let url = pose.url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        var images: [CGImage] = []
-        var times: [UInt64] = []
-        for i in 0..<CGImageSourceGetCount(source) {
-            guard !Task.isCancelled,
-                  let image = CGImageSourceCreateImageAtIndex(source, i, nil) else { return nil }
-            let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [String: Any]
-            let gif = props?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
-            let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime as String] as? NSNumber)
-                ?? (gif?[kCGImagePropertyGIFDelayTime as String] as? NSNumber)
-            times.append(UInt64(max(0.02, delay?.doubleValue ?? 0.1) * 1_000_000_000))
-            images.append(image)
-        }
-        return images.isEmpty ? nil : Self(frames: images, delays: times)
+    nonisolated static func load(_ pose: StudioPose) async -> Self? {
+        guard let url = pose.url,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return Self(image: image)
     }
 }
 
@@ -78,42 +51,26 @@ struct StudioCast<Fallback: View>: View {
     let tool: Bool
     let browsing: Bool
     @ViewBuilder var fallback: () -> Fallback
-    @Environment(\.accessibilityReduceMotion) private var reduce
-    @Environment(\.scenePhase) private var scene
-    @AppStorage("near.animOn") private var animate = true
-    @State private var frame: CGImage?
+    @State private var still: StudioStill?
     @State private var unavailable = false
-    @State private var wasBusy = false
-    @State private var requested: StudioSequence = .idle
+    @State private var completed = false
 
-    private var activity: StudioSequence {
-        if phase == "fail" { return .failed }
-        if phase == "waiting" { return .waiting }
-        if browsing { return .browsing }
-        if busy { return tool ? .working : .thinking }
+    private var pose: StudioPose {
+        if phase == "fail" { return .worry }
+        if phase == "waiting" { return .pray }
+        if browsing { return .read }
+        if busy && tool { return .glasses }
+        if busy { return .think }
+        if completed && phase == "idle" { return .smile }
         return .idle
-    }
-
-    private struct Signal: Equatable {
-        let state: StudioSequence
-        let busy: Bool
-    }
-
-    private enum Playback: Equatable {
-        case paused, still(StudioSequence), moving
-    }
-
-    private var playback: Playback {
-        guard scene == .active else { return .paused }
-        return reduce || !animate ? .still(activity) : .moving
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             if unavailable {
                 fallback()
-            } else if let frame {
-                Image(decorative: frame, scale: 1, orientation: .up)
+            } else if let still {
+                Image(decorative: still.image, scale: 1, orientation: .up)
                     .resizable().interpolation(.none).scaledToFit()
                     .accessibilityHidden(false).accessibilityLabel("超天酱")
             } else {
@@ -121,65 +78,19 @@ struct StudioCast<Fallback: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .onChange(of: Signal(state: activity, busy: busy)) { next in
-            if wasBusy && !next.busy && phase == "idle" && playback == .moving {
-                requested = .completed
-            } else {
-                requested = next.state
-            }
-            wasBusy = next.busy
+        .onChange(of: busy) { active in
+            completed = !active && phase == "idle"
         }
-        .task(id: playback) {
+        .task(id: pose) { [pose] in
+            // Keep the last still through brief tool/browser transitions.
+            if still != nil {
+                do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+            }
             guard !Task.isCancelled else { return }
-            wasBusy = busy
-            requested = activity
-            switch playback {
-            case .paused: return
-            case .still(let state): await play(state, still: true)
-            case .moving: await play(activity, still: false)
-            }
-        }
-    }
-
-    // Coalesce rapid engine events. Read the latest state only after the
-    // current GIF has displayed its final frame for the full encoded delay.
-    @MainActor
-    private func play(_ initial: StudioSequence, still: Bool) async {
-        var sequence = initial
-        var last: StudioPose?
-        while !Task.isCancelled {
-            var played = false
-            for pose in sequence.poses {
-                guard !Task.isCancelled else { return }
-                if pose == last { continue }
-                let decode = Task.detached(priority: .userInitiated) { StudioClip.load(pose) }
-                let result = await withTaskCancellationHandler(operation: { await decode.value },
-                                                               onCancel: { decode.cancel() })
-                guard !Task.isCancelled else { return }
-                guard let clip = result else { continue }
-                unavailable = false
-                played = true
-                last = pose
-                for i in clip.frames.indices {
-                    guard !Task.isCancelled else { return }
-                    frame = clip.frames[i]
-                    guard !still else { return }
-                    do { try await Task.sleep(nanoseconds: clip.delays[i]) } catch { return }
-                }
-                if requested != sequence { break }
-            }
-
-            if requested != sequence {
-                sequence = requested
-            } else if !played {
-                // A damaged queue must never loop a single surviving clip.
-                unavailable = last == nil
-                return
-            } else if sequence == .completed {
-                // Completion is a transient event; the engine is already idle.
-                requested = .idle
-                sequence = .idle
-            }
+            let image = await StudioStill.load(pose)
+            guard !Task.isCancelled else { return }
+            if let image { still = image }
+            unavailable = still == nil
         }
     }
 }

@@ -100,18 +100,17 @@ const cast = read('Near/StudioCast.swift')
 const poses = [...cast.matchAll(/case \w+ = "([^"]+)"/g)].map(m => m[1])
 assert.equal(new Set(poses).size, 25)
 const poseKeys = new Set([...cast.matchAll(/case (\w+) = "/g)].map(m => m[1]))
-const playlists = new Map([...cast.matchAll(/case \.(\w+): return \[([^\]]+)\]/g)]
-  .map(([, state, list]) => [state, list.split(',').map(item => item.trim().slice(1))]))
-for (const state of ['idle', 'thinking', 'working', 'browsing', 'waiting', 'completed', 'failed']) {
-  const list = playlists.get(state)
-  assert.ok(list?.length >= 2, state)
-  for (const [i, key] of list.entries()) {
-    assert.ok(poseKeys.has(key), state + '/' + key)
-    assert.notEqual(key, list[(i + 1) % list.length], state + ' repeats ' + key)
-  }
+// Static portraits only. A persistent state must never advance to another frame or pose.
+for (const key of ['idle', 'think', 'glasses', 'read', 'pray', 'smile', 'worry']) {
+  assert.ok(poseKeys.has(key), key)
+  assert.ok(cast.includes('return .' + key), key)
 }
-assert.match(cast, /for pose in sequence\.poses[\s\S]*for i in clip\.frames\.indices[\s\S]*Task\.sleep\(nanoseconds: clip\.delays\[i\]\)[\s\S]*if requested != sequence/)
-assert.doesNotMatch(cast, /% clip\.frames\.count/)
+assert.match(cast, /CGImageSourceCreateImageAtIndex\(source, 0, nil\)/)
+assert.equal(cast.match(/CGImageSourceCreateImageAtIndex/g)?.length, 1)
+assert.match(cast, /\.task\(id: pose\) \{ \[pose\] in/)
+assert.match(cast, /Task\.sleep\(nanoseconds: 400_000_000\)[\s\S]*StudioStill\.load\(pose\)[\s\S]*guard !Task\.isCancelled[\s\S]*still = image/)
+assert.doesNotMatch(cast, /StudioSequence|CGImageSourceGetCount|TimelineView|Timer\.|\bwhile\b|for \w+ in |repeatForever/)
+console.log('Studio state-driven still portraits passed')
 for (const pose of poses) {
   const data = readFileSync(new URL('../ios/Resources/StudioCast/' + pose + '.gif', import.meta.url))
   assert.equal(data.subarray(0,3).toString(), 'GIF')
