@@ -3275,23 +3275,6 @@ struct ChatView: View {
         !store.busy && store.engineConnection.blocksSending
     }
 
-    private func studioAttachmentButton(_ title: String, picker: Binding<Bool>) -> some View {
-        Button {
-            Haptics.select()
-            inputFocused = false
-            picker.wrappedValue = true
-        } label: {
-            Text(title)
-                .font(.studio(12)).foregroundStyle(StudioPalette.ink)
-                .frame(width: 40, height: 40)
-                .background(StudioPanel(fill: StudioPalette.ocean))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(StudioPress())
-        .accessibilityLabel("添加" + title)
-    }
-
     private var inputBar: some View {
         // 选择器先写入 attachments，按发送时图片才转入 pendingImages。
         let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3347,11 +3330,6 @@ struct ChatView: View {
             .buttonStyle(GlassPressStyle())
             .contentShape(Rectangle())
             .accessibilityLabel(showPlus ? "关闭附件面板" : "附件和会话选项")
-
-            if studioTheme {
-                studioAttachmentButton("图片", picker: $showPhotoPicker)
-                studioAttachmentButton("文件", picker: $showFilePicker)
-            }
 
             // 多行自适应：最多五行，再多就在里面滚。
             //
