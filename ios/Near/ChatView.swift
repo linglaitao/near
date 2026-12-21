@@ -2969,7 +2969,8 @@ struct ChatView: View {
     // MARK: - 输入条
 
     private var composer: some View {
-        VStack(spacing: 0) {
+        let hidden = !studioTheme && store.chromeHidden
+        return VStack(spacing: 0) {
             attachmentStrip
             // **「状态条」那个开关真生效。**
             //
@@ -2999,9 +3000,9 @@ struct ChatView: View {
         // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
         // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
         // 自己再撑满的话整块会被算成全屏
-        .offset(y: store.chromeHidden ? 140 : 0)
-        .opacity(store.chromeHidden ? 0 : 1)
-        .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: store.chromeHidden)
+        .offset(y: hidden ? 140 : 0)
+        .opacity(hidden ? 0 : 1)
+        .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: hidden)
         .animation(.easeOut(duration: 0.2), value: kbHeight > 0)
     }
 
@@ -3274,9 +3275,28 @@ struct ChatView: View {
         !store.busy && store.engineConnection.blocksSending
     }
 
-    /// 输入条本体。左右两个按钮同尺寸、居中对齐，不然一个高一个矮看着是歪的
+    private func studioAttachmentButton(_ title: String, picker: Binding<Bool>) -> some View {
+        Button {
+            Haptics.select()
+            inputFocused = false
+            picker.wrappedValue = true
+        } label: {
+            Text(title)
+                .font(.studio(12)).foregroundStyle(StudioPalette.ink)
+                .frame(width: 40, height: 40)
+                .background(StudioPanel(fill: StudioPalette.ocean))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(StudioPress())
+        .accessibilityLabel("添加" + title)
+    }
+
     private var inputBar: some View {
-        HStack(alignment: .center, spacing: studioTheme ? 4 : 10) {
+        // 选择器先写入 attachments，按发送时图片才转入 pendingImages。
+        let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty || !store.pendingImages.isEmpty
+        return HStack(alignment: .center, spacing: studioTheme ? 2 : 10) {
             Button {
                 // **这个是开关，不是「只开」。**
                 //
@@ -3326,6 +3346,12 @@ struct ChatView: View {
             }
             .buttonStyle(GlassPressStyle())
             .contentShape(Rectangle())
+            .accessibilityLabel(showPlus ? "关闭附件面板" : "附件和会话选项")
+
+            if studioTheme {
+                studioAttachmentButton("图片", picker: $showPhotoPicker)
+                studioAttachmentButton("文件", picker: $showFilePicker)
+            }
 
             // 多行自适应：最多五行，再多就在里面滚。
             //
@@ -3349,18 +3375,12 @@ struct ChatView: View {
                 //
                 // 以前 `busy` 一律变成「停止」—— 于是想插话的人只能先掐掉整轮
                 // 再重说。现在：框里有字就是「插话」，框里空着才是「停止」。
-                // 判据只看输入框有没有东西，不看别的 —— 这样点下去会做什么
-                // 永远跟屏幕上写着的一致
                 if store.busy {
-                    let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || !store.pendingImages.isEmpty
                     if hasDraft { sendWithAttachments() } else { store.cancel() }
                 } else {
                     sendWithAttachments()
                 }
             } label: {
-                let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || !store.pendingImages.isEmpty
                 // 忙、且框里有字：这颗键是「插一句」，换成箭头；忙且空着才是停止
                 let showsSend = !store.busy || hasDraft
                 ZStack {
@@ -3399,8 +3419,6 @@ struct ChatView: View {
             // 盲操作就是纯猜
             .accessibilityLabel({
                 if !store.busy { return "发送" }
-                let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || !store.pendingImages.isEmpty
                 return hasDraft ? "插一句进当前这轮" : "停止这一轮"
             }())
         }
@@ -3632,6 +3650,7 @@ struct ChatView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(GlassPressStyle())
+                            .accessibilityLabel("移除附件 " + a.name)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)

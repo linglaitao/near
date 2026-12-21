@@ -16,6 +16,18 @@ assert.match(read('project.yml'), /path: Resources\/StudioFonts\s+type: folder\s
 const name = theme.match(/\.custom\("([^"]+)"/)[1]
 assert.ok(data.includes(Buffer.from(name, 'utf16le').swap16()), 'PostScript name')
 const chat = read('Near/ChatView.swift')
+const composer = chat.slice(chat.indexOf('private var composer:'), chat.indexOf('private var plusSheet:'))
+assert.match(composer, /let hidden = !studioTheme && store\.chromeHidden/)
+assert.match(composer, /attachmentStrip[\s\S]*inputBar/)
+assert.match(composer, /if studioTheme \{\s*studioAttachmentButton\("图片", picker: \$showPhotoPicker\)\s*studioAttachmentButton\("文件", picker: \$showFilePicker\)/)
+assert.match(composer, /inputFocused = false\s*picker\.wrappedValue = true/)
+assert.match(chat, /\.photosPicker\(isPresented: \$showPhotoPicker, selection: \$photoItem/)
+assert.match(chat, /\.fileImporter\(\s*isPresented: \$showFilePicker,[\s\S]*handleFileResult\(result\)/)
+assert.match(composer, /let hasDraft = [^\n]+\s*\|\| !attachments\.isEmpty \|\| !store\.pendingImages\.isEmpty/)
+assert.match(composer, /if hasDraft \{ sendWithAttachments\(\) \} else \{ store\.cancel\(\) \}/)
+assert.match(composer, /ForEach\(attachments\)[\s\S]*Image\(uiImage: img\)[\s\S]*Text\(a\.name\)[\s\S]*attachments\.removeAll/)
+assert.match(composer, /store\.pendingImages = pics\.compactMap[\s\S]*docs\.map \{ \$0\.promptBlock \}[\s\S]*store\.send\(\)/)
+console.log('Studio attachment shortcuts, preview and shared send path passed')
 assert.match(chat, /return Self\.plainRows\(store\.items\.filter/)
 assert.match(chat, /if m\.origin == \.local \{\s+Text\(m\.createdAt, style: \.time\)/)
 
