@@ -620,7 +620,7 @@ struct ThemeMiniature: View {
                 HStack(spacing: 5) {
                     VStack(spacing: 0) {
                         StudioTitleBar(title: "LIVE", trailing: "♡")
-                        StudioArt.room.overlay { StudioCast() }.clipped()
+                        StudioArt.room.overlay { StudioCast(activity: .idle) }.clipped()
                     }.modifier(StudioWindow(animateOpening: false))
                     VStack(spacing: 0) {
                         StudioTitleBar(title: "JINE")

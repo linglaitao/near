@@ -52,7 +52,7 @@ struct StudioBoot: View {
             VStack(spacing: 0) {
                 StudioTitleBar(title: "NEAR.EXE", trailing: "START")
                 StudioArt.room.aspectRatio(348.0 / 227, contentMode: .fit)
-                    .overlay { StudioCast() }
+                    .overlay { StudioCast(activity: .idle) }
                 HStack {
                     Text("心动直播间")
                     Spacer()
