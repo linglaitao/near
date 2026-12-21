@@ -47,8 +47,9 @@ const rules = {
   jobsStore: (s) => s.includes('final class NearJobs') && s.includes('func apply(_ rows')
     && s.includes('func kill(') && s.includes('runningCount'),
   jobsKillRpc: (s) => s.includes('"job/kill"') && s.includes('"request": ["sessionId": sessionId, "jobId": jobId]'),
-  jobsWiredUI: (s) => s.includes('@ObservedObject private var jobs = NearJobs.shared')
-    && s.includes('showJobsSheet = true') && s.includes('private var jobsSheet: some View')
+    jobsWiredUI: (s) => s.includes('@ObservedObject private var jobs = NearJobs.shared')
+      && s.includes('showJobsSheet = true') && (s.includes('private var jobsSheet: some View')
+        || s.includes('private func studioTasks(_ id: String?)') || s.includes('private var standardJobsSheet: some View'))
     && s.includes('jobs.kill('),
   jobsNotPhantom: (s) => s.includes('let tasks = max(store.backgroundTasks, jobs.runningCount)'),
 

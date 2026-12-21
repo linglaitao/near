@@ -54,7 +54,6 @@ struct ChatView: View {
 
     @ObservedObject var store: AppStore
     var openSettings: (String) -> Void
-    var projectionMinimized: Binding<Bool> = .constant(false)
     var expandProjection: () -> Void = {}
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
@@ -253,10 +252,6 @@ struct ChatView: View {
             // `ignoresSafeArea` 让它铺满全屏，遮罩才能压住输入条
             .overlay {
                 ZStack {
-                    if studioTheme && showJobsSheet {
-                        Color.black.opacity(0.25).onTapGesture { showJobsSheet = false }
-                        jobsSheet.padding(.horizontal, 8).padding(.top, Screen.top + 6).padding(.bottom, 8)
-                    }
                     if showPlus {
                         plusSheet
                     }
@@ -372,7 +367,7 @@ struct ChatView: View {
         // **后台任务名单**（状态行那颗「N 个后台任务运行中」点开）。
         // 整份来自引擎 `job/list` 的 rows 帧 —— 状态只报引擎给的，不自己推
         .sheet(isPresented: Binding(get: { !studioTheme && showJobsSheet }, set: { showJobsSheet = $0 })) {
-            jobsSheet
+            standardJobsSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -594,46 +589,36 @@ struct ChatView: View {
 
     @State private var jineHidden = false
     @State private var jineMinimized = false
-    @State private var stageClosed = false
-    @State private var stageCollapsed = false
-    @State private var stageLarge = false
+    @State private var chatZoom = false
 
     private var studioPageContent: some View {
         GeometryReader { desktop in
             let desktopOnly = isLandscape && studioTheme
-            let available = desktop.size.height - Screen.top
-            let normal = min(354, desktop.size.width * 0.65 + 48, available * 0.52)
-            let expanded = min(available * 0.72, available - 116)
-            let openHeight = kbHeight > 0 ? min(132, available - 132) : (stageLarge ? expanded : normal)
+            let available = max(0, desktop.size.height - Screen.top)
+            let fill = desktopOnly || jineHidden || jineMinimized
+            let normal = min(desktop.size.width * 3 / 5, max(0, available - 75))
             ZStack {
                 StudioWallpaper().ignoresSafeArea()
-                VStack(spacing: 6) {
-                    if desktopOnly || (kbHeight == 0 && available > 340) { studioDesktop }
-                    if !stageClosed {
-                        StudioStage(store: store, compact: kbHeight > 0,
-                                    openBrowser: expandProjection,
-                                    rename: { renameDraft = store.sessionName; showRename = true },
-                                    minimized: projectionMinimized, collapsed: $stageCollapsed,
-                                    large: $stageLarge, closed: $stageClosed)
-                            .transformPreference(StudioDock.self) { anchor in
-                                if showPlus || showJobsSheet || showModePanel || showWorkspacePicker || showRename ||
-                                    store.approval != nil || store.userQuestion != nil { anchor = nil }
-                            }
-                            .frame(height: stageCollapsed ? 42 : max(42, openHeight))
+                VStack(spacing: 0) {
+                    StudioDesktop(store: store, showTasks: $showJobsSheet, settings: openSettings,
+                                  rename: { renameDraft = store.sessionName; showRename = true },
+                                  browse: expandProjection) { id in
+                        studioTasks(id)
                     }
+                    .frame(height: desktopOnly ? available : fill ? max(0, available - 32) : chatZoom ? 0 : normal)
+                    .clipped()
                     if desktopOnly {
                         Spacer(minLength: 0)
                     } else if jineHidden {
                         Button("恢复 JINE") { jineHidden = false }
                             .font(.studio()).foregroundStyle(StudioPalette.ink)
                             .padding(8).background(StudioPanel(fill: StudioPalette.ocean))
-                        Spacer(minLength: 0)
                     } else {
                         jineWindow
                         if jineMinimized { Spacer(minLength: 0) }
                     }
                 }
-                .padding(.horizontal, 5).padding(.top, Screen.top + 3).padding(.bottom, 4)
+                .padding(.top, Screen.top)
                 if !desktopOnly {
                     if showJumpBottom && !jineHidden && !jineMinimized && !showPlus { jumpBottomButton.zIndex(9) }
                     approvalLayer.zIndex(30)
@@ -648,7 +633,9 @@ struct ChatView: View {
             if focused { jineHidden = false; jineMinimized = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-            let landscape = UIDevice.current.orientation.isLandscape
+            let orientation = UIDevice.current.orientation
+            guard orientation.isPortrait || orientation.isLandscape else { return }
+            let landscape = orientation.isLandscape
             guard landscape != isLandscape else { return }
             Screen.refresh()
             isLandscape = landscape
@@ -659,27 +646,6 @@ struct ChatView: View {
                 showModePanel = false
                 showWorkspacePicker = false
             }
-        }
-    }
-
-    private func shortcut(_ title: String, _ glyph: StudioGlyph, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                StudioIcon(glyph: glyph, size: 19).padding(3).background(StudioPanel(fill: StudioPalette.ocean))
-                Text(title).font(.studio()).lineLimit(1).minimumScaleFactor(0.8)
-                    .foregroundStyle(StudioPalette.ink).padding(.horizontal, 2).background(StudioPalette.title)
-            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(StudioPress())
-    }
-
-    private var studioDesktop: some View {
-        HStack(spacing: 2) {
-            shortcut("任务管理器", .menu) { showJobsSheet = true }
-                .overlay(alignment: .topTrailing) { TaskAlertBadge().allowsHitTesting(false) }
-            shortcut("JINE", .chat) { jineHidden = false; jineMinimized = false; inputFocused = true }
-            shortcut("浏览器", .web, expandProjection)
-            shortcut("会话", .folder) { store.showSessions = true }
-            shortcut("直播", .heart) { stageClosed = false; stageCollapsed = false; stageLarge = false }
         }
     }
 
@@ -704,23 +670,17 @@ struct ChatView: View {
         HStack(spacing: 4) {
             StudioIcon(glyph: .chat, size: 12).padding(.leading, 7)
             Text("JINE")
-            if stageClosed {
-                Button { stageClosed = false } label: {
-                    Text("打开直播").padding(.horizontal, 5).frame(height: 26)
-                        .background(StudioPanel(fill: StudioPalette.accent))
-                }
-            }
             Spacer(minLength: 0)
             Button { showUsageSheet = true } label: {
                 Text(store.usageFraction.map { "CTX \(Int(($0 * 100).rounded()))%" } ?? "CTX —")
                     .frame(minWidth: 58, minHeight: 26)
                     .background(StudioPanel(fill: StudioPalette.ocean))
             }.accessibilityLabel("查看上下文用量")
-            Button { inputFocused = false; jineMinimized.toggle() } label: { StudioKey(glyph: .minus) }
+            Button { inputFocused = false; chatZoom = false; jineMinimized.toggle() } label: { StudioKey(glyph: .minus) }
                 .accessibilityLabel(jineMinimized ? "恢复聊天" : "最小化聊天")
-            Button { stageClosed.toggle(); jineMinimized = false } label: { StudioKey(glyph: .zoom) }
-                .accessibilityLabel(stageClosed ? "还原聊天" : "最大化聊天")
-            Button { jineHidden = true; jineMinimized = false; inputFocused = false } label: { StudioKey(glyph: .close) }
+            Button { chatZoom.toggle(); jineMinimized = false } label: { StudioKey(glyph: .zoom) }
+                .accessibilityLabel(chatZoom ? "还原聊天" : "最大化聊天")
+            Button { chatZoom = false; jineHidden = true; jineMinimized = false; inputFocused = false } label: { StudioKey(glyph: .close) }
                 .accessibilityLabel("关闭聊天窗口")
         }
         .buttonStyle(StudioPress()).font(.studio(12)).foregroundStyle(StudioPalette.ink)
@@ -1934,19 +1894,19 @@ struct ChatView: View {
         TaskDeskView(store: store, hasAttachments: !attachments.isEmpty, close: { showJobsSheet = false })
     }
 
-    @ViewBuilder private var jobsSheet: some View {
-        if studioTheme {
-            VStack(spacing: 0) {
-                StudioTitleBar(title: "任务管理器", trailing: store.stateText, close: { showJobsSheet = false })
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        taskDesk
-                        if jobs.jobs.isEmpty { Text(jobs.streamNote.isEmpty ? "当前会话没有后台任务" : jobs.streamNote) }
-                        ForEach(jobs.jobs) { job in jobRow(job) }
-                    }.padding(8)
+    private func studioTasks(_ id: String?) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                if let id {
+                    if let job = jobs.jobs.first(where: { $0.id == id }) { jobRow(job) }
+                    else { Text("当前会话已没有这项任务") }
+                } else {
+                    taskDesk
+                    if jobs.jobs.isEmpty { Text(jobs.streamNote.isEmpty ? "当前会话没有后台任务" : jobs.streamNote) }
+                    ForEach(jobs.jobs) { job in jobRow(job) }
                 }
-            }.font(.studio()).foregroundStyle(StudioPalette.ink).modifier(StudioWindow(animateOpening: false))
-        } else { standardJobsSheet }
+            }.padding(8)
+        }
     }
 
     private var standardJobsSheet: some View {

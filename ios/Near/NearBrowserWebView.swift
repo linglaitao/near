@@ -319,7 +319,7 @@ private struct StudioPointer: View {
     var body: some View {
         GeometryReader { geo in
             if let target {
-                let unit = 2 / max(0.01, scale)
+                let unit = (16.0 / 17) / max(0.01, scale)
                 let x = target.x * geo.size.width
                 let y = target.y * geo.size.height
                 Canvas { context, _ in

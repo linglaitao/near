@@ -82,27 +82,20 @@ enum StudioArt {
 
 struct StudioWallpaper: View {
     var body: some View {
-        TimelineView(.everyMinute) { tick in
-            let night = !(7..<19).contains(Calendar.current.component(.hour, from: tick.date))
-            Canvas { ctx, size in
-                let base = night ? Color(hex: 0x33224F) : StudioPalette.desktop
-                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(base))
-                for row in 0...Int(size.height / 12) {
-                    for x in stride(from: (row % 2) * 12, through: Int(size.width), by: 24) {
-                        ctx.fill(Path(CGRect(x: x, y: row * 12, width: 12, height: 12)), with: .color(.white.opacity(night ? 0.07 : 0.45)))
+        Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+                Gradient(colors: [Color(hex: 0xFFE7F7), Color(hex: 0xE2DDFF)]),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            var stitch = Path()
+            for row in 0...Int(size.height / 24) {
+                for col in -1...Int(size.width / 32) {
+                    let x = col * 32 + row % 2 * 16
+                    for i in 0..<4 {
+                        stitch.addRect(CGRect(x: x + i * 4, y: row * 24 + abs(i - 2) * 4, width: 5, height: 3))
                     }
                 }
-                if let heart = ctx.resolveSymbol(id: 1) {
-                    ctx.opacity = 0.32
-                    for row in 0...Int(size.height / 60) {
-                        for x in stride(from: 18 + row % 2 * 36, through: Int(size.width), by: 72) {
-                            ctx.draw(heart, at: CGPoint(x: x, y: row * 60 + 18))
-                        }
-                    }
-                }
-            } symbols: {
-                StudioIcon(glyph: .heart, size: 16, color: night ? StudioPalette.title : StudioPalette.edge).tag(1)
             }
+            ctx.fill(stitch, with: .color(StudioPalette.ocean.opacity(0.65)))
         }.allowsHitTesting(false)
     }
 }
@@ -115,10 +108,8 @@ struct StudioWindow: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background(StudioPalette.paper)
-            .padding(2).background(StudioPalette.edge)
-            .padding(4).background(StudioPalette.rim)
-            .padding(2).background(StudioPalette.edge)
-            .background(StudioPalette.edge.opacity(0.45).offset(x: 3, y: 3))
+            .padding(2).background(StudioPanel(fill: StudioPalette.rim))
+            .background(StudioPalette.edge.opacity(0.28).offset(x: 2, y: 2))
             .scaleEffect(reduce ? 1 : step)
             .task(id: reduce) {
                 step = 1
@@ -143,9 +134,9 @@ struct StudioPanel: View {
                 Rectangle().fill(recessed ? Color.white : shade)
                     .overlay {
                         Rectangle().fill(recessed ? shade : Color.white)
-                            .padding([.trailing, .bottom], 2)
+                            .padding([.trailing, .bottom], 1)
                     }
-                    .overlay { Rectangle().fill(fill).padding(2) }
+                    .overlay { Rectangle().fill(fill).padding(1) }
                     .padding(1)
             }
             .overlay(Rectangle().strokeBorder(edge, lineWidth: 1))
@@ -166,6 +157,8 @@ struct StudioPress: ButtonStyle {
 }
 
 enum StudioGlyph: String {
+    case note = "03f/03f/031/031/031/031/1f1/3f1/3e1/001"
+    case restore = "3ff/3ff/201/ff9/809/80f/808/808/ff8"
     case heart = "39c/7fe/fff/fff/7fe/3fc/1f8/0f0/060"
     case close = "e07/f0f/79e/3fc/1f8/0f0/1f8/3fc/79e/f0f/e07"
     case zoom = "fff/fff/fff/c03/c03/c03/c03/c03/c03/c03/fff"
@@ -233,89 +226,10 @@ struct StudioTitleBar: View {
 struct StudioStage: View {
     @ObservedObject var store: AppStore
 
-    var compact: Bool
-    var openBrowser: () -> Void
-    var rename: () -> Void
-
     @ObservedObject private var browser = NearBrowser.shared
-    @AppStorage("near.studio.browserLayout") private var layout = "docked"
-    @Binding var minimized: Bool
     @AppStorage("near.studio.activity") private var activity = true
 
-    private var visible: Bool { browser.hasPage && browser.previewShown && !minimized }
-    private var floating: Bool { layout == "floating" }
-
-    @Binding var collapsed: Bool
-    @Binding var large: Bool
-    @Binding var closed: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Button(action: rename) {
-                    HStack(spacing: 6) {
-                        StudioIcon(glyph: .heart, size: 8).padding(.leading, 9)
-                        Text("LIVE").fixedSize()
-                        Text(store.sessionName).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }.frame(height: 26).contentShape(Rectangle())
-                }.accessibilityHint("修改会话名")
-                if minimized && browser.hasPage && browser.previewShown {
-                    Button { minimized = false } label: { StudioKey(glyph: .web) }
-                        .accessibilityLabel("恢复投屏")
-                }
-                StudioMenu {
-                    Button(activity ? "隐藏工作弹幕" : "显示工作弹幕") { activity.toggle() }
-                    Button("打开浏览器", action: openBrowser)
-                    Button("右侧投屏") { project("docked") }
-                    Button("可拖动浮窗") { project("floating") }
-                } label: { StudioKey(glyph: .menu) }
-                .accessibilityLabel("直播与投屏选项")
-                Button { collapsed.toggle(); large = false } label: { StudioKey(glyph: .minus) }
-                    .accessibilityLabel(collapsed ? "恢复直播" : "最小化直播")
-                Button { large.toggle(); collapsed = false } label: { StudioKey(glyph: .zoom) }
-                    .accessibilityLabel(large ? "还原直播" : "放大直播")
-                Button { closed = true; large = false; collapsed = false } label: { StudioKey(glyph: .close) }
-                    .accessibilityLabel("关闭直播画面")
-            }
-            .frame(height: 26).background(StudioPalette.title)
-            if !collapsed {
-                GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        scene
-                        if visible && !floating && geo.size.height >= 108 {
-                            Color.clear.frame(width: StudioProjection.dockWidth(geo.size.width))
-                        }
-                    }
-                }
-                .anchorPreference(key: StudioDock.self, value: .bounds) { $0 }
-                if !compact {
-                    HStack(spacing: 5) {
-                        StudioIcon(glyph: .heart, size: 12, color: store.busy ? StudioPalette.down : StudioPalette.edge)
-                        Text(status).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button(action: openBrowser) {
-                            HStack(spacing: 5) {
-                                StudioIcon(glyph: .web, size: 12)
-                                Text("浏览器")
-                            }.padding(.horizontal, 7).frame(height: 24).background(StudioPanel(fill: StudioPalette.ocean))
-                        }
-                    }.padding(.leading, 5).background(StudioPalette.title)
-                }
-            }
-        }
-        .foregroundStyle(StudioPalette.ink).font(.studio(12)).buttonStyle(StudioPress())
-        .modifier(StudioWindow(animateOpening: false))
-        .onChange(of: browser.previewShown) { _ in minimized = false }
-        .onChange(of: layout) { _ in browser.applyPointerTheme() }
-    }
-
-    private func project(_ mode: String) {
-        layout = mode
-        minimized = false
-        collapsed = false
-        if browser.hasPage { browser.showPreview() } else { openBrowser() }
-    }
+    var body: some View { scene }
 
     private var scene: some View {
         GeometryReader { proxy in
@@ -326,14 +240,12 @@ struct StudioStage: View {
                     .frame(width: size.width, height: size.height)
                     .clipped()
                 if store.showCharacter {
-                    // The GIF canvas contains clear side margins. Keep hair and hands inside the viewport.
-                    character.frame(width: min(size.width * 1.24, size.height * 1.64),
-                                    height: size.height * 1.06)
+                    character.frame(width: size.width, height: size.height, alignment: .bottom)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .bottom)
             .overlay(alignment: .topLeading) {
-                if !compact && size.width >= 240 {
+                if size.width >= 240 {
                     Text(store.busy ? "● ON AIR" : "♡ LIVE")
                         .font(.studio(12)).foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 3)
@@ -341,7 +253,7 @@ struct StudioStage: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if activity && !compact && size.width >= 280 {
+                if activity && size.width >= 280 {
                     StudioActivityBanner(phase: store.stateKey, busy: store.busy,
                                          tool: store.characterPhase == "tool", browsing: browser.agentBusy)
                         .padding(5).allowsHitTesting(false)
@@ -349,15 +261,6 @@ struct StudioStage: View {
             }
             .clipped()
         }
-    }
-
-    private var status: String {
-        if !store.showCharacter { return "角色已隐藏 · 可在角色设置开启" }
-
-        if store.stateKey == "waiting" || store.stateKey == "fail" { return store.stateText }
-        if browser.agentBusy { return "浏览器 · " + (browser.agentAction ?? "操作中") }
-        if store.busy { return store.characterPhase == "tool" ? "正在工作…" : "正在思考…" }
-        return "超天酱  /  等待消息"
     }
 
     private var character: some View {
@@ -370,186 +273,6 @@ struct StudioStage: View {
         if browser.agentBusy || (store.busy && store.characterPhase == "tool") { return .working }
         return store.busy ? .thinking : .idle
     }
-}
-
-struct StudioDock: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        if let next = nextValue() { value = next }
-    }
-}
-
-/// One browser host for both layouts. The stage only reports a docking rectangle.
-struct StudioProjection: View {
-    var dock: Anchor<CGRect>?
-    @Binding var minimized: Bool
-    @Binding var expanded: Bool
-    @ObservedObject private var browser = NearBrowser.shared
-    @AppStorage("near.studio.browserLayout") private var layout = "docked"
-    @State private var fraction = CGPoint(x: 0.94, y: 0.23)
-    @GestureState private var translation = CGSize.zero
-    @State private var customSize: CGSize?
-    @GestureState private var resize = Resize()
-
-    private struct Resize {
-        var edges: Edge.Set = []
-        var delta: CGSize = .zero
-
-        func frame(from base: CGRect, in bounds: CGSize) -> CGRect {
-            var frame = base
-            if edges.contains(.leading) {
-                frame.origin.x = max(0, min(base.maxX - 210, base.minX + delta.width))
-                frame.size.width = base.maxX - frame.minX
-            } else if edges.contains(.trailing) {
-                frame.size.width = min(bounds.width - base.minX, max(210, base.width + delta.width))
-            }
-            if edges.contains(.top) {
-                frame.origin.y = max(0, min(base.maxY - 160, base.minY + delta.height))
-                frame.size.height = base.maxY - frame.minY
-            } else if edges.contains(.bottom) {
-                frame.size.height = min(bounds.height - base.minY, max(160, base.height + delta.height))
-            }
-            return frame
-        }
-    }
-
-    private static let handles: [Edge.Set] = [
-        .top, .bottom, .leading, .trailing,
-        [.top, .leading], [.top, .trailing], [.bottom, .leading], [.bottom, .trailing]
-    ]
-
-    private func resizeHandles(base: CGRect, bounds: CGSize) -> some View {
-        GeometryReader { geo in
-            ForEach(Self.handles.indices, id: \.self) { index in
-                let edges = Self.handles[index]
-                let horizontal = !edges.intersection(.horizontal).isEmpty
-                let vertical = !edges.intersection(.vertical).isEmpty
-                let corner = horizontal && vertical
-                // Keep the center of the title bar buttons clear of the corner grips.
-                let w: CGFloat = corner ? 16 : horizontal ? 12 : max(0, geo.size.width - 32)
-                let h: CGFloat = corner ? 16 : vertical ? 12 : max(0, geo.size.height - 32)
-                Color.clear.frame(width: w, height: h)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                        .updating($resize) { value, state, _ in
-                            state = Resize(edges: edges, delta: value.translation)
-                        }
-                        .onEnded { value in
-                            let end = Resize(edges: edges, delta: value.translation)
-                                .frame(from: base, in: bounds)
-                            customSize = end.size
-                            if bounds.width > end.width { fraction.x = end.minX / (bounds.width - end.width) }
-                            if bounds.height > end.height { fraction.y = end.minY / (bounds.height - end.height) }
-                        })
-                    .position(x: edges.contains(.leading) ? w / 2 : edges.contains(.trailing) ? geo.size.width - w / 2 : geo.size.width / 2,
-                              y: edges.contains(.top) ? h / 2 : edges.contains(.bottom) ? geo.size.height - h / 2 : geo.size.height / 2)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    static func dockWidth(_ width: CGFloat) -> CGFloat {
-        min(width, 260, max(146, width * 0.44))
-    }
-
-    private var floating: Bool { layout == "floating" }
-    private func openBrowser() { expanded = true }
-
-    private func origin(_ travel: CGSize, delta: CGSize) -> CGPoint {
-        CGPoint(x: min(travel.width, max(0, fraction.x * travel.width + delta.width)),
-                y: min(travel.height, max(0, fraction.y * travel.height + delta.height)))
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            if let dock, browser.hasPage && browser.previewShown && !minimized && !expanded {
-                let stage = geo[dock]
-                let bounds = geo.size
-                let width = min(bounds.width, max(210, customSize?.width ?? min(360, bounds.width * 0.62)))
-                let height = min(bounds.height, max(160, customSize?.height ?? min(bounds.height * 0.65, 420, width * 1.35)))
-                let pane = floating ? CGSize(width: width, height: height)
-                    : CGSize(width: Self.dockWidth(stage.width), height: stage.height)
-                let travel = CGSize(width: max(0, bounds.width - pane.width),
-                                    height: max(0, bounds.height - pane.height))
-                let base = CGRect(origin: origin(travel, delta: translation), size: pane)
-                let frame = floating ? resize.frame(from: base, in: bounds)
-                    : CGRect(origin: CGPoint(x: stage.maxX - pane.width, y: stage.minY), size: pane)
-                if floating || stage.height >= 108 {
-                    browserWindow(travel: travel, pane: frame.size)
-                        .frame(width: frame.width, height: frame.height)
-                        .overlay {
-                            if floating { resizeHandles(base: base, bounds: bounds) }
-                        }
-                        .offset(x: frame.minX, y: frame.minY)
-                        .animation(nil, value: frame)
-                }
-            }
-        }
-    }
-
-    private func browserWindow(travel: CGSize, pane: CGSize) -> some View {
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                HStack(spacing: 5) {
-                    StudioIcon(glyph: .web, size: 12)
-                    if pane.width >= 200 {
-                        Text("BROWSER").font(.studio(12))
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, minHeight: 26)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                    .updating($translation) { value, state, transaction in
-                        transaction.disablesAnimations = true
-                        if floating { state = value.translation }
-                    }
-                    .onEnded { value in
-                        guard floating else { return }
-                        let end = origin(travel, delta: value.translation)
-                        if travel.width > 0 { fraction.x = end.x / travel.width }
-                        if travel.height > 0 { fraction.y = end.y / travel.height }
-                    })
-                Button { minimized = true } label: { StudioKey(glyph: .minus) }
-                    .accessibilityLabel("最小化投屏")
-                Button(action: openBrowser) { StudioKey(glyph: .zoom) }
-                    .accessibilityLabel("最大化投屏")
-                Button { browser.dismissPreview() } label: { StudioKey(glyph: .close) }
-                    .accessibilityLabel("隐藏浏览器，保留页面")
-            }
-            .frame(height: 26)
-            .foregroundStyle(StudioPalette.ink)
-            .padding(.leading, 7)
-            .background(StudioPalette.title)
-            GeometryReader { box in
-                // Lay out a phone-width viewport, then fit the whole visible page into the panel.
-                let scale = min(1, max(0.01, box.size.width / 390))
-                NearBrowserSurface(previewScale: scale)
-                    .frame(width: max(1, box.size.width / scale), height: max(1, box.size.height / scale))
-                    .scaleEffect(scale, anchor: .topLeading)
-            }
-            .clipped()
-            .background(Color.white)
-            if pane.height >= 160 {
-                Button { layout = floating ? "docked" : "floating" } label: {
-                    HStack(spacing: 3) {
-                        Text(browser.title.isEmpty ? browser.url : browser.title).lineLimit(1)
-                        Spacer(minLength: 0)
-                        StudioIcon(glyph: .zoom, size: 12)
-                    }
-                    .font(.studio(12))
-                    .foregroundStyle(StudioPalette.ink)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 26)
-                    .background(StudioPanel(fill: StudioPalette.title))
-                }
-                .accessibilityLabel(floating ? "切换到右侧投屏" : "切换到可拖动浮窗")
-            }
-        }
-        .buttonStyle(StudioPress())
-        .modifier(StudioWindow(animateOpening: false))
-    }
-
 }
 
 struct ThemeSettingsPage: View {

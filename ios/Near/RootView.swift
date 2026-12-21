@@ -9,7 +9,6 @@ struct RootView: View {
 
     @StateObject private var store = AppStore()
     @State private var tab: AppTab = .chat
-    @State private var projectionMinimized = false
     @State private var projectionExpanded = false
     @State private var showStudioBoot = VisualTheme.isStudio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -212,7 +211,7 @@ struct RootView: View {
             Group {
                 switch tab {
                 case .chat, .her:
-                    ChatView(store: store, openSettings: openSettings, projectionMinimized: $projectionMinimized,
+                    ChatView(store: store, openSettings: openSettings,
                              expandProjection: { projectionExpanded = true })
                 case .look:
                     SettingsView(store: store, entry: store.settingsEntry[.look] ?? "character",
@@ -225,30 +224,6 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 4) {
-                StudioMenu {
-                    Button("JINE") { tab = .chat }
-                    Button("会话列表") { tab = .chat; store.showSessions = true }
-                    Button("角色设置") { tab = .look }
-                    Button("控制面板") { tab = .more }
-                } label: {
-                    Text("开始").font(.studio()).foregroundStyle(StudioPalette.ink)
-                        .frame(width: 46, height: 34).background(StudioPanel(fill: StudioPalette.silver))
-                }
-                studioTab("JINE", glyph: .chat, target: .chat)
-                studioTab("角色", glyph: .heart, target: .look)
-                studioTab("设置", glyph: .gear, target: .more)
-                TimelineView(.everyMinute) { tick in
-                    Text(tick.date, style: .time).font(.studio(12)).foregroundStyle(StudioPalette.ink)
-                }
-                    .padding(.horizontal, 6).frame(height: 34).background(StudioPanel(recessed: true))
-            }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(StudioPalette.silver)
-            .overlay(alignment: .top) { StudioPalette.pink.frame(height: 2) }
-        }
-        .overlayPreferenceValue(StudioDock.self) { anchor in
-            StudioProjection(dock: anchor, minimized: $projectionMinimized, expanded: $projectionExpanded)
         }
         .fullScreenCover(isPresented: $projectionExpanded) {
             BrowserFullView(close: { projectionExpanded = false })
@@ -256,24 +231,6 @@ struct RootView: View {
         .background(StudioWallpaper().ignoresSafeArea())
         .tint(StudioPalette.cyan)
         .font(.studio())
-    }
-
-    private func studioTab(_ title: String, glyph: StudioGlyph, target: AppTab) -> some View {
-        Button {
-            Haptics.select()
-            tab = target
-        } label: {
-            HStack(spacing: 2) {
-                StudioIcon(glyph: glyph, size: 12)
-                Text(title).font(.studio(12))
-            }
-            .foregroundStyle(StudioPalette.ink)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background(StudioPanel(fill: tab == target ? StudioPalette.paper : StudioPalette.silver,
-                                    recessed: tab == target))
-        }
-        .buttonStyle(StudioPress())
-        .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 
     private var baseTabs: some View {

@@ -466,14 +466,14 @@ final class NearBrowser: NSObject, ObservableObject {
             var retro = window.__nearRetroPointer === true;
             // Pixel arrow tip aligns with the actual target coordinate.
             ptr.style.borderRadius = retro ? '0' : '50%';
-            ptr.style.width = retro ? '22px' : '28px';
-            ptr.style.height = retro ? '30px' : '28px';
+            ptr.style.width = retro ? '12px' : '28px';
+            ptr.style.height = retro ? '16px' : '28px';
             // A dark stepped silhouette stays visible on white pages and keeps the hot spot at (0,0).
             ptr.style.background = retro ? '#403354' : 'rgba(20,24,29,.82)';
             ptr.style.clipPath = retro ? 'polygon(0 0,0 80%,10% 80%,10% 73%,20% 73%,20% 66%,30% 66%,30% 80%,40% 80%,40% 93%,50% 93%,50% 100%,70% 100%,70% 86%,60% 86%,60% 73%,50% 73%,50% 60%,90% 60%,90% 53%,80% 53%,80% 46%,70% 46%,70% 40%,60% 40%,60% 33%,50% 33%,50% 26%,40% 26%,40% 20%,30% 20%,30% 13%,20% 13%,20% 6%,10% 6%,10% 0)' : 'none';
             if (!ptr.firstChild) {
               var face = document.createElement('div');
-              face.style.cssText = 'position:absolute;inset:4px 6px 4px 2px;pointer-events:none';
+              face.style.cssText = 'position:absolute;inset:2px 3px 2px 1px;pointer-events:none';
               ptr.appendChild(face);
             }
             ptr.firstChild.style.display = retro ? 'block' : 'none';

@@ -34,7 +34,7 @@ enum NearSystemAbilities {
             deviceStatus,
             photoLatest,
             notify,
-            openURL,
+            openURL, runShortcut,
             vision
         ] + NearMusicAbilities.all
     }
@@ -347,6 +347,41 @@ enum NearSystemAbilities {
             } else {
                 done("系统没接这个链接（\(u.absoluteString)）—— 可能是没装能处理它的 App", true)
             }
+        }
+    }
+
+    static let runShortcut = NearAbility(
+        name: "run_shortcut",
+        summary: "按用户指定的确切名称，在快捷指令 App 中启动已安装的快捷指令，可选传入文本。"
+            + "只在用户明确要求执行该快捷指令时调用。iOS 可能切到快捷指令 App。",
+        params: [
+            NearParam("name", summary: "用户指定的快捷指令名称", required: true),
+            NearParam("text", summary: "传给快捷指令的文本输入", required: false)
+        ]
+    ) { a, done in
+        guard let name = a.str("name"), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            done("请提供快捷指令的确切名称", true); return
+        }
+        var components = URLComponents()
+        components.scheme = "shortcuts"
+        components.host = "run-shortcut"
+        var query = [URLQueryItem(name: "name", value: name)]
+        if let text = a.str("text") {
+            query.append(URLQueryItem(name: "input", value: "text"))
+            query.append(URLQueryItem(name: "text", value: text))
+        }
+        components.queryItems = query
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { done("无法生成快捷指令链接", true); return }
+        Task { @MainActor in
+            guard UIApplication.shared.applicationState == .active else {
+                done("请把 Near 切到前台后重试", true); return
+            }
+            let accepted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                UIApplication.shared.open(url, options: [:]) { continuation.resume(returning: $0) }
+            }
+            done(accepted ? "已交给快捷指令 App，执行结果请在系统界面确认"
+                          : "系统未接收启动请求，请检查快捷指令 App", !accepted)
         }
     }
 
