@@ -103,6 +103,7 @@ struct ChatView: View {
 
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
+    @State private var isLandscape = UIDevice.current.orientation.isLandscape
     /// 上一帧的滚动位置 + 「主人还在不在底部」。**故意不是 `@State`。**
     ///
     /// 它只用来算增量（`y - last`）和判「要不要跟着流式滚到底」，
@@ -599,6 +600,7 @@ struct ChatView: View {
 
     private var studioPageContent: some View {
         GeometryReader { desktop in
+            let desktopOnly = isLandscape && studioTheme
             let available = desktop.size.height - Screen.top
             let normal = min(354, desktop.size.width * 0.65 + 48, available * 0.52)
             let expanded = min(available * 0.72, available - 116)
@@ -606,7 +608,7 @@ struct ChatView: View {
             ZStack {
                 StudioWallpaper().ignoresSafeArea()
                 VStack(spacing: 6) {
-                    if kbHeight == 0 && available > 340 { studioDesktop }
+                    if desktopOnly || (kbHeight == 0 && available > 340) { studioDesktop }
                     if !stageClosed {
                         StudioStage(store: store, compact: kbHeight > 0,
                                     openBrowser: expandProjection,
@@ -619,7 +621,9 @@ struct ChatView: View {
                             }
                             .frame(height: stageCollapsed ? 42 : max(42, openHeight))
                     }
-                    if jineHidden {
+                    if desktopOnly {
+                        Spacer(minLength: 0)
+                    } else if jineHidden {
                         Button("恢复 JINE") { jineHidden = false }
                             .font(.studio()).foregroundStyle(StudioPalette.ink)
                             .padding(8).background(StudioPanel(fill: StudioPalette.ocean))
@@ -630,14 +634,31 @@ struct ChatView: View {
                     }
                 }
                 .padding(.horizontal, 5).padding(.top, Screen.top + 3).padding(.bottom, 4)
-                if showJumpBottom && !jineHidden && !jineMinimized && !showPlus { jumpBottomButton.zIndex(9) }
-                approvalLayer.zIndex(30)
-                questionLayer.zIndex(31)
+                if !desktopOnly {
+                    if showJumpBottom && !jineHidden && !jineMinimized && !showPlus { jumpBottomButton.zIndex(9) }
+                    approvalLayer.zIndex(30)
+                    questionLayer.zIndex(31)
+                }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isLandscape || !studioTheme { composer }
+        }
         .onChange(of: inputFocused) { focused in
             if focused { jineHidden = false; jineMinimized = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            let landscape = UIDevice.current.orientation.isLandscape
+            guard landscape != isLandscape else { return }
+            Screen.refresh()
+            isLandscape = landscape
+            if landscape && studioTheme {
+                inputFocused = false
+                showPlus = false
+                showJobsSheet = false
+                showModePanel = false
+                showWorkspacePicker = false
+            }
         }
     }
 
@@ -3741,11 +3762,11 @@ struct ChatView: View {
                     }
                     sheetTile(icon: Icon.photo, name: "照片") {
                         showPlus = false
-                        showPhotoPicker = true
+                        DispatchQueue.main.async { showPhotoPicker = true }
                     }
                     sheetTile(icon: Icon.file, name: "文件") {
                         showPlus = false
-                        showFilePicker = true
+                        DispatchQueue.main.async { showFilePicker = true }
                     }
                 }
                 .padding(.horizontal, 16)
