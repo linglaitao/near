@@ -29,5 +29,5 @@ enum NearVoiceConfig {
     static func setURL(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: urlKey) }
     static func setModel(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: modelKey) }
     static func setVoice(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: voiceKey) }
-    static func setAPIKey(_ s: String) { Keychain.shared.set(s, forKey: keychainKey) }
+    static func setAPIKey(_ s: String) { Keychain.shared.set(s, for: keychainKey) }
 }
