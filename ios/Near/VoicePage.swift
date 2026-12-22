@@ -24,6 +24,12 @@ struct VoicePage: View {
     /// 正在试听的那条（防连点、也让按钮有个反应）
     @State private var playing: String?
 
+    // 语音模型（OpenAI 兼容 /audio/speech）配置
+    @State private var apiURL = ""
+    @State private var apiKey = ""
+    @State private var apiModel = ""
+    @State private var apiVoice = ""
+
     @State private var speaker = AVSpeechSynthesizer()
 
     var body: some View {
@@ -31,6 +37,7 @@ struct VoicePage: View {
             Color.clear.frame(height: 8)
 
             explain
+            apiCard
             listCard
 
             Text("音色是系统给的，装上新的语音（设置 → 辅助功能 → 朗读内容 → 声音）"
@@ -46,6 +53,69 @@ struct VoicePage: View {
             // 缓存一份就会看到过期的列表
             voices = NearSpeaker.chineseVoices
             selected = UserDefaults.standard.string(forKey: NearSpeaker.voiceKey) ?? ""
+            apiURL = NearVoiceConfig.url
+            apiKey = NearVoiceConfig.apiKey
+            apiModel = NearVoiceConfig.model
+            apiVoice = NearVoiceConfig.voice
+        }
+    }
+
+    private func saveAPI() {
+        NearVoiceConfig.setURL(apiURL)
+        NearVoiceConfig.setAPIKey(apiKey)
+        NearVoiceConfig.setModel(apiModel)
+        NearVoiceConfig.setVoice(apiVoice)
+    }
+
+    /// 语音模型卡片：OpenAI 兼容 /audio/speech。地址空着就用下面那堆系统音色
+    private var apiCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("语音模型（OpenAI 兼容 /audio/speech）")
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
+                .tracking(0.6)
+                .foregroundStyle(Palette.dim)
+            field("接口地址", "https://…/v1/audio/speech", $apiURL)
+            field("API Key", "sk-…", $apiKey)
+            field("模型", "例如 tts-1 / cosyvoice-v1", $apiModel)
+            field("音色", "例如 alloy / 中文女声", $apiVoice)
+            HStack(spacing: 10) {
+                Button("保存") {
+                    saveAPI()
+                    toast(NearVoiceConfig.isConfigured ? "存好了，之后朗读走语音模型" : "存好了，地址空着 —— 还是用系统音色")
+                }
+                .buttonStyle(.bordered)
+                Button("试听") {
+                    saveAPI()
+                    _ = NearSpeaker.shared.say("你好主人，我是这个音色。")
+                    toast(NearVoiceConfig.isConfigured ? "发去语音模型了…" : "这条还是系统音色")
+                }
+                .buttonStyle(.bordered)
+            }
+            Text("接口地址空着就退回下面那堆系统音色。配了就会 POST {model, voice, input} 拿音频回来播，"
+                 + "失败会退回系统朗读。Key 存在 Keychain 里。")
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
+                .foregroundStyle(Palette.dimFaint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentCard(radius: 20)
+        .padding(.horizontal, 16)
+    }
+
+    private func field(_ label: String, _ hint: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
+                .foregroundStyle(Palette.dim)
+            TextField(hint, text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.system(.footnote))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(NearPill().fill(Palette.cardSoft))
+                .overlay(NearPill().stroke(Palette.line, lineWidth: 1))
         }
     }
 

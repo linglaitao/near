@@ -324,11 +324,14 @@ enum NearNetwork {
 ///
 /// `AVSpeechSynthesizer` 得被持有到读完 —— 局部变量一释放声音就断，
 /// 所以挂单例。新的覆盖旧的：模型连说三句不该排队念
-final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate {
+final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
 
     static let shared = NearSpeaker()
 
     private let synth = AVSpeechSynthesizer()
+    /// 走语音模型（/audio/speech）时回来的音频交给它播
+    private var apiPlayer: AVAudioPlayer?
+    private var apiTask: URLSessionDataTask?
     private override init() {
         super.init()
         synth.delegate = self
@@ -345,6 +348,14 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)") }
+    }
+
+    // 模型 TTS 的音频播完 → 合嘴
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async {
+            if self.apiPlayer === player { self.apiPlayer = nil }
+            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
+        }
     }
 
     /// 朗读开关 / 语速（`设置 → 通用 → 朗读`）。走 UserDefaults：
@@ -411,21 +422,84 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     /// 真的开说。**返回说不说得出来**（关了就是 false，别让调用方以为说了）
+    ///
+    /// 配了语音模型（`设置 → 朗读 → 语音模型`，见 `NearVoiceConfig`）就先走模型：
+    /// POST `/audio/speech` 拿回音频 → AVAudioPlayer 播；没配才退回系统 AVSpeechSynthesizer。
     @discardableResult
     func say(_ text: String) -> Bool {
         guard Self.isEnabled else { return false }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        apiTask?.cancel()
+        apiTask = nil
+        apiPlayer?.stop()
+        apiPlayer = nil
+        if NearVoiceConfig.isConfigured {
+            speakViaModel(text)
+            return true
+        }
+        speakSystem(text)
+        return true
+    }
+
+    private func activateSession() {
         // 后台朗读：切到 playback 并激活音频会话。Info.plist 里 UIBackgroundModes 有 audio，
         // 后台任务跑完时也能念出来，进程也跟着活着
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers, .duckOthers])
         try? session.setActive(true)
+    }
+
+    private func speakSystem(_ text: String) {
+        activateSession()
         let u = AVSpeechUtterance(string: text)
         u.voice = Self.currentVoice
         u.rate = Self.rate
         synth.speak(u)
-        return true
     }
 
-    var isSpeaking: Bool { synth.isSpeaking }
+    /// 语音模型 TTS（OpenAI 兼容 `/audio/speech`）：
+    /// `{"model","voice","input"}` → 回音频字节 → AVAudioPlayer。
+    /// 请求失败别装死 —— 退回系统朗读，别一声不出
+    private func speakViaModel(_ text: String) {
+        guard let url = URL(string: NearVoiceConfig.url) else { speakSystem(text); return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !NearVoiceConfig.apiKey.isEmpty {
+            req.setValue("Bearer \(NearVoiceConfig.apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        var body: [String: Any] = ["input": text, "response_format": "mp3"]
+        if !NearVoiceConfig.model.isEmpty { body["model"] = NearVoiceConfig.model }
+        if !NearVoiceConfig.voice.isEmpty { body["voice"] = NearVoiceConfig.voice }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let self else { return }
+            let ok = (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+            guard ok, let data, !data.isEmpty else {
+                DispatchQueue.main.async { self.speakSystem(text) }
+                return
+            }
+            DispatchQueue.main.async { self.playModelAudio(data, text: text) }
+        }
+        apiTask = task
+        task.resume()
+    }
+
+    private func playModelAudio(_ data: Data, text: String) {
+        activateSession()
+        do {
+            let p = try AVAudioPlayer(data: data)
+            p.delegate = self
+            p.prepareToPlay()
+            p.play()
+            apiPlayer = p
+            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
+        } catch {
+            // 回来的不是它能认的音频（比如 json 错误 / 别的格式）：退回系统朗读
+            speakSystem(text)
+        }
+    }
+
+    var isSpeaking: Bool { synth.isSpeaking || (apiPlayer?.isPlaying ?? false) }
 }

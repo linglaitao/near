@@ -577,7 +577,10 @@ enum SettingsData {
                                                     options: ["慢", "标准", "快"], pick: 1),
                        desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准"),
             // 音色是真能选的：列表装不进静态行，走子页
-            SettingRow(label: "音色", kind: .sub(go: "voice"), value: "")
+            SettingRow(label: "音色", kind: .sub(go: "voice"), value: ""),
+            SettingRow(label: "语音模型", kind: .sub(go: "voice"),
+                       desc: "配了就走 OpenAI 兼容的 /audio/speech 语音模型（地址 / Key / 模型 / 音色）；空着用系统音色",
+                       value: "")
         ]),
         SettingGroup(rows: [
             SettingRow(label: "口型联动", kind: .readonly(value: "已接"),

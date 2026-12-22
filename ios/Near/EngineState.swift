@@ -567,15 +567,18 @@ final class EngineHTTPClient {
     private var authedBase: String?
     /// 自己留一份 cookie header：`HTTPCookieStorage` 里查不到时兜底
     private var cachedCookie = ""
+    /// 自己一只 cookie 罐（不用共享的 `HTTPCookieStorage.shared`）：
+    /// 共享罐按域名存、不分端口 —— 引擎每换一次端口就多一张 `dsh-auth-<hash>`，
+    /// 攒多了全被拼进 Cookie 头，超过 Node 的 16KB 上限就回 HTTP 431（client error）。
+    /// 自己一只罐，每次握手前清空，手里永远只有当前这一张
+    private let jar = HTTPCookieStorage()
 
     init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30
         cfg.waitsForConnectivity = false
-        // 跟 EngineChatService 共用同一份 cookie 存储。两边都往里写、各存各的
-        // header，不会打架：cookie 名里带 authority 哈希，不同端口互不覆盖
-        cfg.httpCookieStorage = HTTPCookieStorage.shared
+        cfg.httpCookieStorage = jar
         cfg.httpShouldSetCookies = true
         cfg.httpCookieAcceptPolicy = .always
         session = URLSession(configuration: cfg)
@@ -608,6 +611,10 @@ final class EngineHTTPClient {
     private func authorize(base: String, token: String, force: Bool) async throws {
         if !force, authedBase == base, !cookieHeader(base: base).isEmpty { return }
 
+        // 每次握手前清空自己的罐：旧端口留下的 cookie 一张都不留
+        if let old = jar.cookies { for c in old { jar.deleteCookie(c) } }
+        cachedCookie = ""
+
         guard var comps = URLComponents(string: base) else {
             throw EngineStateFailure("引擎地址不是合法 URL：\(base)")
         }
@@ -626,8 +633,17 @@ final class EngineHTTPClient {
         // 这一趟要的只是响应头上那张 HttpOnly cookie
         let (_, resp) = try await session.data(for: req)
 
+        // 这一趟的响应头要是直接带了 Set-Cookie，就拿它（省得去罐里翻）
+        if let http = resp as? HTTPURLResponse,
+           let raw = http.value(forHTTPHeaderField: "Set-Cookie"),
+           let pair = EngineChatService.firstCookiePair(raw), !pair.isEmpty {
+            cachedCookie = pair
+            authedBase = base
+            return
+        }
+
         if cookieHeader(base: base).isEmpty, let http = resp as? HTTPURLResponse {
-            // 兜一层：cookie 没自动进共享存储时，自己从 Set-Cookie 拆出来塞进去
+            // 兜一层：cookie 没自动进罐时，自己从 Set-Cookie 拆出来塞进去
             storeCookies(from: http, url: url)
         }
 
@@ -645,20 +661,21 @@ final class EngineHTTPClient {
             guard (field as? String)?.lowercased() == "set-cookie",
                   let text = value as? String else { continue }
             for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": text], for: url) {
-                HTTPCookieStorage.shared.setCookie(cookie)
+                jar.setCookie(cookie)
             }
         }
     }
 
-    /// 先查共享存储（cookie 会续期，以存储里的为准），查不到用自己那份
+    /// 自己这份（`cachedCookie`）优先；没有才去罐里翻
     private func cookieHeader(base: String) -> String {
+        if !cachedCookie.isEmpty { return cachedCookie }
         if let url = URL(string: base) {
-            let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+            let cookies = jar.cookies(for: url) ?? []
             if !cookies.isEmpty {
                 return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
             }
         }
-        return cachedCookie
+        return ""
     }
 
     // MARK: 一元调用
