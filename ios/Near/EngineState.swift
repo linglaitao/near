@@ -565,23 +565,27 @@ final class EngineHTTPClient {
     private let session: URLSession
     /// 已经握过手的引擎地址。引擎重启换了端口，这个就对不上了，得重握
     private var authedBase: String?
-    /// 自己留一份 cookie header：`HTTPCookieStorage` 里查不到时兜底
+    /// 当前这一张 cookie，就一对 `name=value`。
+    ///
+    /// **不走 `HTTPCookieStorage` 了**：
+    ///   · 共享那只按域名存、不分端口 —— 引擎每换一次端口就多一张 `dsh-auth-<hash>`，
+    ///     攒多了全被拼进 Cookie 头，超过 Node 的 16KB 上限 → HTTP 431（client error）
+    ///   · 自己 new 一只又抓不到 302 上的 Set-Cookie（跳过去那条 404 没有）→ 握手 401
+    ///
+    /// 现在照 `EngineChatService` 的做法，用 RedirectBlocker 把 302 拦下来，
+    /// 直接从响应头里取这一对，只带它
     private var cachedCookie = ""
-    /// 自己一只 cookie 罐（不用共享的 `HTTPCookieStorage.shared`）：
-    /// 共享罐按域名存、不分端口 —— 引擎每换一次端口就多一张 `dsh-auth-<hash>`，
-    /// 攒多了全被拼进 Cookie 头，超过 Node 的 16KB 上限就回 HTTP 431（client error）。
-    /// 自己一只罐，每次握手前清空，手里永远只有当前这一张
-    private let jar = HTTPCookieStorage()
 
     init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30
         cfg.waitsForConnectivity = false
-        cfg.httpCookieStorage = jar
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieAcceptPolicy = .always
-        session = URLSession(configuration: cfg)
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        session = URLSession(configuration: cfg,
+                             delegate: EngineStateRedirectBlocker.shared,
+                             delegateQueue: nil)
     }
 
     func call(base: String, token: String, endpoint: String, args: [String: Any]) async throws -> Reply {
@@ -609,11 +613,7 @@ final class EngineHTTPClient {
     // MARK: 认证
 
     private func authorize(base: String, token: String, force: Bool) async throws {
-        if !force, authedBase == base, !cookieHeader(base: base).isEmpty { return }
-
-        // 每次握手前清空自己的罐：旧端口留下的 cookie 一张都不留
-        if let old = jar.cookies { for c in old { jar.deleteCookie(c) } }
-        cachedCookie = ""
+        if !force, authedBase == base, !cachedCookie.isEmpty { return }
 
         guard var comps = URLComponents(string: base) else {
             throw EngineStateFailure("引擎地址不是合法 URL：\(base)")
@@ -629,54 +629,24 @@ final class EngineHTTPClient {
 
         var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        // 302 会自动跟到 ./api/remote.mux（跟过去 404 也无所谓）——
-        // 这一趟要的只是响应头上那张 HttpOnly cookie
+        // RedirectBlocker 拦着不跟那条 302 —— 跟上 ./api/remote.mux 是 404、没有 Set-Cookie
         let (_, resp) = try await session.data(for: req)
+        let http = resp as? HTTPURLResponse
 
-        // 这一趟的响应头要是直接带了 Set-Cookie，就拿它（省得去罐里翻）
-        if let http = resp as? HTTPURLResponse,
-           let raw = http.value(forHTTPHeaderField: "Set-Cookie"),
+        // 302 的响应头里就有 Set-Cookie，直接取这一对
+        if let raw = http?.value(forHTTPHeaderField: "Set-Cookie"),
            let pair = EngineChatService.firstCookiePair(raw), !pair.isEmpty {
             cachedCookie = pair
             authedBase = base
             return
         }
 
-        if cookieHeader(base: base).isEmpty, let http = resp as? HTTPURLResponse {
-            // 兜一层：cookie 没自动进罐时，自己从 Set-Cookie 拆出来塞进去
-            storeCookies(from: http, url: url)
-        }
-
-        let header = cookieHeader(base: base)
-        guard !header.isEmpty else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw EngineStateFailure("握手没拿到会话 cookie（引擎回了 HTTP \(code)），token 可能是旧的")
-        }
-        authedBase = base
-        cachedCookie = header
+        let code = http?.statusCode ?? -1
+        throw EngineStateFailure("握手没拿到会话 cookie（引擎回了 HTTP \(code)），token 可能是旧的")
     }
 
-    private func storeCookies(from http: HTTPURLResponse, url: URL) {
-        for (field, value) in http.allHeaderFields {
-            guard (field as? String)?.lowercased() == "set-cookie",
-                  let text = value as? String else { continue }
-            for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": text], for: url) {
-                jar.setCookie(cookie)
-            }
-        }
-    }
-
-    /// 自己这份（`cachedCookie`）优先；没有才去罐里翻
-    private func cookieHeader(base: String) -> String {
-        if !cachedCookie.isEmpty { return cachedCookie }
-        if let url = URL(string: base) {
-            let cookies = jar.cookies(for: url) ?? []
-            if !cookies.isEmpty {
-                return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-            }
-        }
-        return ""
-    }
+    /// 手里只这一张
+    private func cookieHeader(base: String) -> String { cachedCookie }
 
     // MARK: 一元调用
 
@@ -789,4 +759,20 @@ enum EngineStateFailure: LocalizedError {
     }
 
     var errorDescription: String? { message }
+}
+
+/// 拦住 `/connect` 那条 302 的跳转（跟过去是 404，Set-Cookie 只在 302 上）
+private final class EngineStateRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+
+    static let shared = EngineStateRedirectBlocker()
+
+    private override init() { super.init() }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
 }

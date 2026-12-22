@@ -5,41 +5,89 @@ import Speech
 /// 麦克风语音输入：点一下开始听（中文），说完把整句交回 `onDone`。
 ///
 /// 走系统 `SFSpeechRecognizer`：这台机器支持端上识别就优先端上（不走网），
-/// 不支持才用系统的识别服务。授权没给时在 `partial` 里说一声。
+/// 不支持才用系统的识别服务。授权没给时在 `partial` 里说一声，不崩。
+///
+/// 两种用法：
+///   · `listen(onDone:)`          —— 听一句，说完回调一次就停（麦克风按钮）
+///   · `listenContinuous(onDone:)` —— 连发：说完一句 → 回调 → 接着听下一句，直到 `stop()`
 final class NearEar: ObservableObject {
 
     static let shared = NearEar()
 
     @Published private(set) var isListening = false
     @Published private(set) var partial = ""
+    /// 连发模式开着没（连着听的，一句接一句发给 AI 执行）
+    @Published private(set) var continuous = false
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var onDone: ((String) -> Void)?
+    private var callback: ((String) -> Void)?
+    /// 装了 tap 没有 —— 没装过就 `removeTap` 会去碰 `inputNode`，那一下在没起音频会话时能炸
+    private var tapped = false
+    /// 每开一轮 +1；异步授权回来时对不上就丢掉（连点、点了又停时别插进来）
+    private var gen = 0
 
     private init() {}
 
-    /// 点一下开始听；说完（isFinal）把整句交回 `onDone`。
+    // MARK: - 开听
+
+    /// 听一句（说完自动停）
     func listen(onDone: @escaping (String) -> Void) {
-        self.onDone = onDone
+        if isListening { tearDown() }
+        continuous = false
+        callback = onDone
+        beginFlow()
+    }
+
+    /// 连发：一句说完 → 交给 `onDone` → 接着听下一句
+    func listenContinuous(onDone: @escaping (String) -> Void) {
+        if isListening { tearDown() }
+        continuous = true
+        callback = onDone
+        beginFlow()
+    }
+
+    func stop() {
+        continuous = false
+        callback = nil
+        tearDown()
+    }
+
+    private func fail(_ msg: String) {
+        DispatchQueue.main.async {
+            self.partial = msg
+            self.continuous = false
+            self.callback = nil
+            self.isListening = false
+        }
+    }
+
+    private func beginFlow() {
+        gen += 1
+        let my = gen
         isListening = true
         partial = ""
+
         SFSpeechRecognizer.requestAuthorization { [weak self] st in
             guard let self else { return }
             guard st == .authorized else {
-                DispatchQueue.main.async {
-                    self.partial = "语音识别没授权（设置 → 隐私 → 语音识别）"
-                    self.isListening = false
-                }
+                self.fail("语音识别没授权（设置 → 隐私 → 语音识别）")
                 return
             }
-            AVAudioSession.sharedInstance().requestRecordPermission { ok in
+            let askRecord: (@escaping (Bool) -> Void) -> Void = { cb in
+                if #available(iOS 17.0, *) {
+                    AVAudioApplication.requestRecordPermission(completionHandler: cb)
+                } else {
+                    AVAudioSession.sharedInstance().requestRecordPermission(cb)
+                }
+            }
+            askRecord { ok in
                 DispatchQueue.main.async {
+                    guard self.gen == my else { return }   // 这轮已经被停掉了
                     guard ok else {
-                        self.partial = "麦克风没授权（设置 → 隐私 → 麦克风）"
-                        self.isListening = false
+                        self.fail("麦克风没授权（设置 → 隐私 → 麦克风）")
                         return
                     }
                     self.begin()
@@ -62,10 +110,16 @@ final class NearEar: ObservableObject {
             request = req
 
             let input = engine.inputNode
+            let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+                fail("麦克风格式不对，开不了")
+                return
+            }
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
                 req.append(buffer)
             }
+            tapped = true
             engine.prepare()
             try engine.start()
 
@@ -76,24 +130,32 @@ final class NearEar: ObservableObject {
                     DispatchQueue.main.async { self.partial = t }
                     if result.isFinal { DispatchQueue.main.async { self.finish(t) } }
                 }
-                if error != nil { DispatchQueue.main.async { self.stop() } }
+                if error != nil { DispatchQueue.main.async { self.finish(nil) } }
             }
         } catch {
-            partial = "开不了麦克风：\(error.localizedDescription)"
-            stop()
+            fail("开不了麦克风：\(error.localizedDescription)")
         }
     }
 
-    private func finish(_ text: String) {
-        let cb = onDone
-        onDone = nil
-        stop()
-        if !text.isEmpty { cb?(text) }
+    /// 一句说完（或识别出错）：停引擎，交结果；连发模式接着开下一轮
+    private func finish(_ text: String?) {
+        tearDown()
+        let cb = callback
+        if let text, !text.isEmpty { cb?(text) }
+        guard continuous, let cb else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.continuous else { return }
+            self.listenContinuous(onDone: cb)
+        }
     }
 
-    func stop() {
+    private func tearDown() {
+        gen += 1
         if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        if tapped {
+            engine.inputNode.removeTap(onBus: 0)
+            tapped = false
+        }
         request?.endAudio()
         task?.cancel()
         task = nil

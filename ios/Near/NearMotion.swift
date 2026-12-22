@@ -89,7 +89,8 @@ final class NearMotion: NSObject {
 
         // **倾角**：重力向量在屏幕 x（左右）/ y（上下）上各剩多少。
         // 竖着拿时 gravity ≈ (0, -1, 0)：往右歪 x 变正；往后仰 y 往 0 靠
-        let tx = max(-1, min(1, m.gravity.x * 2.6))
+        // **左右要反一下**（主人 12-23）：往右歪视线要往左偏，x 取负；上下照旧
+        let tx = max(-1, min(1, -m.gravity.x * 2.6))
         let ty = max(-1, min(1, (m.gravity.y + 1) * 2.2))
         if now - lastSent >= 0.05,                       // 20Hz
            abs(tx - lastTX) > 0.015 || abs(ty - lastTY) > 0.015 {   // 没动就不发

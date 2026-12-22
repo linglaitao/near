@@ -3790,6 +3790,26 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 16)
 
+                // 连发语音指令：一直听着，一句说完就发给 AI 去执行，接着听下一句
+                Button {
+                    showPlus = false
+                    if ear.isListening {
+                        ear.stop()
+                    } else {
+                        ear.listenContinuous { text in
+                            store.input = text
+                            DispatchQueue.main.async { sendWithAttachments() }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: (ear.isListening && ear.continuous) ? "mic.fill" : "waveform")
+                        Text((ear.isListening && ear.continuous) ? "连发语音指令 · 正在听（点一下停）"
+                                                                 : "连发语音指令（常听，说完就执行）")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                }
+
                 Button {
                     showPlus = false
                     inputFocused = false
@@ -4763,22 +4783,44 @@ struct SelectionText: View {
     let text: String
 
     var body: some View {
-        Text(attributed)
-            .font(.body)
-            .lineSpacing(6)
-            .foregroundStyle(Palette.ink)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        NativeSelectableText(text: text)
+    }
+}
+
+/// 真·可选文本：`UITextView` 关滚动，高度按内容算（`sizeThatFits`）。
+///
+/// SwiftUI `Text` 的 `.textSelection(.enabled)` 在真机上长按选不动（主人 12-23），
+/// 换成系统原生 UITextView 的选择菜单（长按 → 选择 / 全选 / 拷贝）
+struct NativeSelectableText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.font = UIFont.preferredFont(forTextStyle: .body)
+        tv.adjustsFontForContentSizeCategory = true
+        tv.textColor = UIColor(Palette.ink)
+        tv.text = text
+        return tv
     }
 
-    private var attributed: AttributedString {
-        if let rich = try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return rich
+    func updateUIView(_ tv: UITextView, context: Context) {
+        if tv.text != text {
+            tv.text = text
+            tv.invalidateIntrinsicContentSize()
         }
-        return AttributedString(text)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let w = proposal.width ?? (UIScreen.main.bounds.width - 32)
+        guard w > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+        return CGSize(width: w, height: ceil(size.height))
     }
 }
 
