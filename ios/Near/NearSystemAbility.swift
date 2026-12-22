@@ -324,12 +324,28 @@ enum NearNetwork {
 ///
 /// `AVSpeechSynthesizer` 得被持有到读完 —— 局部变量一释放声音就断，
 /// 所以挂单例。新的覆盖旧的：模型连说三句不该排队念
-final class NearSpeaker {
+final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate {
 
     static let shared = NearSpeaker()
 
     private let synth = AVSpeechSynthesizer()
-    private init() {}
+    private override init() {
+        super.init()
+        synth.delegate = self
+    }
+
+    // 口型联动：朗读开始/结束 → 通知 Live2D 张嘴 / 合嘴
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)") }
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)") }
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)") }
+    }
 
     /// 朗读开关 / 语速（`设置 → 通用 → 朗读`）。走 UserDefaults：
     /// `NearSpeaker` 不是 `@MainActor`，读不了 `AppStore` 的 `@Published`
@@ -399,6 +415,11 @@ final class NearSpeaker {
     func say(_ text: String) -> Bool {
         guard Self.isEnabled else { return false }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        // 后台朗读：切到 playback 并激活音频会话。Info.plist 里 UIBackgroundModes 有 audio，
+        // 后台任务跑完时也能念出来，进程也跟着活着
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers, .duckOthers])
+        try? session.setActive(true)
         let u = AVSpeechUtterance(string: text)
         u.voice = Self.currentVoice
         u.rate = Self.rate

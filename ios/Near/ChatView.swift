@@ -1149,6 +1149,8 @@ struct ChatView: View {
     private enum ChatRow: Identifiable {
         case msg(ChatMessage)
         case tools(ToolGroup)
+        /// 系统提示行（上下文压缩等）—— 居中一行小字
+        case note(ChatNote)
         /// **一整轮的「工作」收成一行**（照 fish-pocket 的 `AssistantTurnView`）。
         ///
         /// 一轮 = 一条用户消息之后、下一条用户消息之前的所有东西：
@@ -1168,6 +1170,7 @@ struct ChatView: View {
             case .msg(let m): return m.id.uuidString + "-m"
             case .tools(let g): return g.id.uuidString + "-g"
             case .turn(let t): return t.id.uuidString + "-t"
+            case .note(let n): return n.id.uuidString + "-n"
             }
         }
     }
@@ -1234,6 +1237,13 @@ struct ChatView: View {
         var segments: [[ChatItem]] = []
         var cur: [ChatItem] = []
         for item in store.items {
+            // 系统提示行（上下文压缩）自己成段，不卷进哪一轮的工作步骤里
+            if case .note = item {
+                if !cur.isEmpty { segments.append(cur) }
+                cur = []
+                segments.append([item])
+                continue
+            }
             if case .msg(let m) = item, m.role == .me {
                 if !cur.isEmpty { segments.append(cur) }
                 cur = []
@@ -1264,6 +1274,7 @@ struct ChatView: View {
                 switch item {
                 case .tool: return true
                 case .msg(let m): return m.role == .her && !m.thinking.isEmpty
+                case .note: return false
                 }
             }
 
@@ -1305,6 +1316,8 @@ struct ChatView: View {
                         flushTools()
                         steps.append(.text(m.id, m.text))
                     }
+                case .note:
+                    continue
                 }
             }
             flushTools()
@@ -1351,10 +1364,28 @@ struct ChatView: View {
                 out.append(.msg(m))
             case .tool(let t):
                 bucket.append(t)
+            case .note(let n):
+                flush()
+                out.append(.note(n))
             }
         }
         flush()
         return out
+    }
+
+    /// 系统提示行（上下文压缩等）：居中一行小字，挂在消息下面
+    private func noteRowView(_ n: ChatNote) -> some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(Palette.hairline).frame(height: 1)
+            Text(n.text)
+                .font(.system(.caption2))
+                .foregroundStyle(Palette.dim)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Rectangle().fill(Palette.hairline).frame(height: 1)
+        }
+        .padding(.vertical, 4)
+        .accessibilityLabel(n.text)
     }
 
     /// 两条之间留多大空：同一个人连着发的靠紧，换人拉开，
@@ -1427,6 +1458,8 @@ struct ChatView: View {
                                     toolGroupView(g)
                                 case .turn(let t):
                                     turnView(t)
+                                case .note(let n):
+                                    noteRowView(n)
                                 }
                             }
                             .padding(.top, gap(at: idx, in: renderRows))

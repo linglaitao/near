@@ -235,13 +235,21 @@ struct ToolLine: Identifiable, Equatable {
 enum ChatItem: Identifiable {
     case msg(ChatMessage)
     case tool(ToolLine)
+    /// 系统提示行（上下文压缩这类）—— 挂在消息下面，一行小字，不算对话
+    case note(ChatNote)
 
     var id: UUID {
         switch self {
         case .msg(let m): return m.id
         case .tool(let t): return t.id
+        case .note(let n): return n.id
         }
     }
+}
+
+struct ChatNote: Identifiable, Equatable {
+    var id = UUID()
+    var text: String
 }
 
 // MARK: - 会话

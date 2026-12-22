@@ -1709,7 +1709,11 @@ final class AppStore: ObservableObject {
         runState = state
 
         let blocking = state.isRunning || state.blocksInput
-        if busy != blocking { busy = blocking }
+        if busy != blocking {
+            busy = blocking
+            // 后台保活：有活在跑（或等审批）就开静音音频，跑完就停
+            BackgroundKeeper.shared.setBusy(blocking)
+        }
 
         let key: String
         let text: String
@@ -2352,6 +2356,11 @@ final class AppStore: ObservableObject {
             Notifier.shared.failed("这轮没答完，进来看看")
         } else if let last = lastAssistantText(), !last.isEmpty {
             Notifier.shared.reply(session: sessionName, preview: last)
+            // 后台语音：人不在屏幕前时把这一轮回答念出来（AVSpeechSynthesizer）。
+            // 音频会话已在 NearSpeaker.say 里切到 playback，后台也出得了声
+            if !AppVisibility.isForeground {
+                NearSpeaker.shared.say(last)
+            }
         }
     }
 

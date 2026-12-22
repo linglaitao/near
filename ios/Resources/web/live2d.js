@@ -1075,6 +1075,8 @@
     var nz = 0, nzTarget = 0, nzNext = 0;
     var glanceTX = 0, glanceTY = 0, glanceUntil = 0, nextGlance = performance.now() + 3000;
     var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
+  // TTS 朗读时也张嘴：原生那边在 NearSpeaker 开始/结束朗读时推 tts(true/false)
+  var ttsTalking = false;
     var lastZ = 0;
     /// 物理跑完之后要补写的那批参数（物理把它们当输出覆盖了）
     var physEcho = null;
@@ -1137,7 +1139,7 @@
       // 以前只在第一个字来的时候喊一声 word()，之后嘴一动不动 ——
       // 一张脸动、嘴不动，是最容易看出来「是假的」的地方
       var sinceWord = now - lastWordAt;
-      var talking = sinceWord < 1600;
+      var talking = sinceWord < 1600 || ttsTalking;
       var mouthTo = talking ? (0.28 + Math.abs(Math.sin(t * 8.5)) * 0.55) : 0;
       mouthOpen += (mouthTo - mouthOpen) * (talking ? 0.4 : 0.18);
       for (var li = 0; li < lipIds.length; li++) setP(lipIds[li], mouthOpen);
@@ -1470,6 +1472,8 @@
 
   /* ---------- 对外接口 ---------- */
   var api = {
+    // TTS 口型联动：朗读时张嘴（原生在 NearSpeaker 开始/结束念时调）
+    tts: function (on) { ttsTalking = !!on; return true; },
     emotion: function (tag) { return setEmotion(tag); },
     expression: function (name) { return setExpr(name); },
     state: function (name) { setState(name || "idle"); return true; },

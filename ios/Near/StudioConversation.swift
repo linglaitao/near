@@ -29,6 +29,8 @@ struct StudioConversation: View {
                                     Text([tool.command, tool.result, tool.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
                                         .textSelection(.enabled)
                                 }
+                            case .note(let note):
+                                Text(note.text).font(.caption).foregroundStyle(StudioPalette.muted)
                             }
                         }
                         Color.clear.frame(height: 1).id("end")

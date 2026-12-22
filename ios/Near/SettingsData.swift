@@ -580,8 +580,9 @@ enum SettingsData {
             SettingRow(label: "音色", kind: .sub(go: "voice"), value: "")
         ]),
         SettingGroup(rows: [
-            SettingRow(label: "口型联动", kind: .readonly(value: "还没做"),
-                       desc: "现在朗读只是出声，不驱动 Live2D 的嘴部参数", value: "还没做")
+            SettingRow(label: "口型联动", kind: .readonly(value: "已接"),
+                       desc: "朗读时 Live2D 张嘴（NearSpeaker 的 delegate 推 dshNear.tts），后台朗读一样会动",
+                       value: "已接")
         ])
     ])
 
@@ -632,12 +633,13 @@ enum SettingsData {
     /// 事实是**这条路走不通**，页面该把这件事说清
     static let bgPage = SettingPage(title: "后台运行", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "保活开关", kind: .readonly(value: "iOS 不给"),
-                       desc: "iOS 不允许普通 App 长期驻后台 —— 要离开时只争取到约 30 秒收尾时间"
-                           + "（BackgroundKeeper），好让正在写的会话落完盘。这不是开关，是系统给多少算多少",
-                       value: "iOS 不给"),
-            SettingRow(label: "预计耗电", kind: .readonly(value: "不收尾就不耗"),
-                       desc: "那 30 秒是系统窗口，超时会被回收，不会拖着耗电", value: "不收尾就不耗")
+            SettingRow(label: "后台保活", kind: .readonly(value: "有活才保"),
+                       desc: "有任务在跑（或等审批）时，App 用后台音频（静音循环，Info.plist 的 audio 后台模式）"
+                           + "让自己不被 iOS 挂起 —— 切到别的 App 也能继续收进度，跑完还能把回答念出来。"
+                           + "活干完立刻停，不白耗电",
+                       value: "有活才保"),
+            SettingRow(label: "预计耗电", kind: .readonly(value: "有活在跑才耗"),
+                       desc: "只在一轮任务进行时开着静音播放器，闲下来马上关", value: "有活在跑才耗")
         ])
     ])
 
