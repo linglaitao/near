@@ -62,6 +62,18 @@ final class NearEar: ObservableObject {
         tearDown()
     }
 
+    /// 这句说完了（再点一下麦克风）：叫识别收尾。
+    /// 等 `isFinal` 最多 1.5 秒，超时就用已经听到的那句 —— 别让人干等
+    func endUtterance() {
+        guard isListening else { return }
+        request?.endAudio()
+        let my = gen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.gen == my, self.isListening else { return }
+            self.finish(self.partial)
+        }
+    }
+
     private func fail(_ msg: String) {
         DispatchQueue.main.async {
             self.notice = msg
@@ -113,7 +125,9 @@ final class NearEar: ObservableObject {
 
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.shouldReportPartialResults = true
-            if recognizer?.supportsOnDeviceRecognition == true { req.requiresOnDeviceRecognition = true }
+            // **不走端上识别**：端上模型一开就吃 CPU（主人说一开语音整机卡）。
+            // 交给系统服务（跟鱼袋一样走云），手机上轻得多
+            req.requiresOnDeviceRecognition = false
             request = req
 
             let input = engine.inputNode
@@ -123,7 +137,7 @@ final class NearEar: ObservableObject {
                 return
             }
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
+            input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { buffer, _ in
                 req.append(buffer)
             }
             tapped = true

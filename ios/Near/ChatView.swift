@@ -3434,11 +3434,12 @@ struct ChatView: View {
                 .padding(.horizontal, studioTheme ? 7 : 0)
                 .background { if studioTheme { StudioPanel(recessed: true) } }
 
-            // 语音输入：点一下开始听（中文），说完自动填字并发送
+            // 语音输入：点一下开听（中文），**再点一下 = 这句说完了 → 收尾并发送**
+            // 连发模式下再点是停掉
             Button {
                 Haptics.select()
                 if ear.isListening {
-                    ear.stop()
+                    if ear.continuous { ear.stop() } else { ear.endUtterance() }
                 } else {
                     ear.listen { text in
                         store.input = text
@@ -3453,7 +3454,7 @@ struct ChatView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle())
-            .accessibilityLabel(ear.isListening ? "停止听" : "语音输入")
+            .accessibilityLabel(ear.isListening ? "说完了，发送" : "语音输入")
 
             Button {
                 // **忙的时候这颗按钮一分为二。**
