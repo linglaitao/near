@@ -610,19 +610,19 @@ enum SettingsData {
     ///   ③ 实时识别要 `AVAudioEngine` 那条 tap 一路喂进去
     static let sttPage = SettingPage(title: "语音输入", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "语音输入", kind: .readonly(value: "还没做"),
-                       desc: "输入条现在只有打字，没有麦克风。要做的话得先加两个权限说明"
-                           + "（语音识别 / 麦克风），Info.plist 里现在一条都没有",
-                       value: "还没做"),
-            SettingRow(label: "松手发送", kind: .readonly(value: "跟着上面"),
-                       desc: "没有录音就没有「松手发送」这一步", value: "跟着上面")
+            SettingRow(label: "语音输入", kind: .readonly(value: "已接"),
+                       desc: "输入条右边的麦克风：点一下开听（中文，支持端上识别就端上），"
+                           + "说完自动填进输入框并发出去。权限说明（语音识别 / 麦克风）已加进 Info.plist",
+                       value: "已接"),
+            SettingRow(label: "松手发送", kind: .readonly(value: "说完自动发"),
+                       desc: "识别出完整一句（isFinal）就填字并发送；再点一下麦克风可随时收", value: "说完自动发")
         ])
     ])
 
     static let langPage = SettingPage(title: "语言", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "语音语言", kind: .readonly(value: "跟语音输入一起"),
-                       desc: "语音输入还没做，这条等它", value: "跟语音输入一起"),
+            SettingRow(label: "语音语言", kind: .readonly(value: "中文（zh-CN）"),
+                       desc: "语音输入用中文识别", value: "中文（zh-CN）"),
             // 引擎那边确实有个 locale 域，但它管的是引擎自己输出什么语言，不是 App 界面
             SettingRow(label: "引擎语言", kind: .sub(go: "engineconfig"), value: "locale.preference")
         ])
@@ -636,13 +636,14 @@ enum SettingsData {
     /// 事实是**这条路走不通**，页面该把这件事说清
     static let bgPage = SettingPage(title: "后台运行", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "后台保活", kind: .readonly(value: "有活才保"),
-                       desc: "有任务在跑（或等审批）时，App 用后台音频（静音循环，Info.plist 的 audio 后台模式）"
-                           + "让自己不被 iOS 挂起 —— 切到别的 App 也能继续收进度，跑完还能把回答念出来。"
-                           + "活干完立刻停，不白耗电",
-                       value: "有活才保"),
-            SettingRow(label: "预计耗电", kind: .readonly(value: "有活在跑才耗"),
-                       desc: "只在一轮任务进行时开着静音播放器，闲下来马上关", value: "有活在跑才耗")
+            SettingRow(label: "后台保活", kind: .readonly(value: "24 小时常开"),
+                       desc: "照鱼袋那套：Info.plist 的 audio 后台模式 + 后台循环播 1 秒静音 WAV，"
+                           + "iOS 就不挂起进程 —— 切出去多久都不断。默认常开（near.bg.always），"
+                           + "关掉就回到「有活才保」",
+                       value: "24 小时常开"),
+            SettingRow(label: "预计耗电", kind: .readonly(value: "常开那路会耗"),
+                       desc: "静音循环音量 0，但音频会话一直占着，一晚大约一截电；"
+                           + "嫌耗电就走「有活才保」", value: "常开那路会耗")
         ])
     ])
 

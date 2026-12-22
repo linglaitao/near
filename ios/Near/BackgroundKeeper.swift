@@ -56,9 +56,17 @@ final class BackgroundKeeper {
 
     // MARK: - 静音保活
 
+    /// 24 小时常开（默认开）：`设置 → 后台运行`。关掉就只在有活跑着时保活
+    static let alwaysKey = "near.bg.always"
+    static var alwaysOn: Bool {
+        let d = UserDefaults.standard
+        if d.object(forKey: alwaysKey) == nil { return true }
+        return d.bool(forKey: alwaysKey)
+    }
+
     private func syncSilent() {
         let inBackground = UIApplication.shared.applicationState != .active
-        if busy && inBackground { startSilent() } else { stopSilent() }
+        if (busy || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
     }
 
     private func startSilent() {

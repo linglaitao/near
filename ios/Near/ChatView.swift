@@ -60,6 +60,8 @@ struct ChatView: View {
     @ObservedObject private var engine = NearEngine.shared
     /// 后台任务名单（`job/list` 流推来的整份）。状态行那颗胶囊和任务页都读它
     @ObservedObject private var jobs = NearJobs.shared
+    /// 语音输入（麦克风）
+    @ObservedObject private var ear = NearEar.shared
     /// 点小窗 → 展开内置浏览器那一页。
     ///
     /// **不再在这里观察 `NearBrowser`**：小窗每 2 秒拍一张页面快照、写一次
@@ -445,7 +447,10 @@ struct ChatView: View {
         }
         .fileImporter(
             isPresented: $showFilePicker,
-            allowedContentTypes: [.plainText, .json, .sourceCode, .pdf, .image, .data],
+            // **`.item` 才是「所有文件都能选」。** 以前给的是 [.plainText, .json,
+            // .sourceCode, .pdf, .image, .data]，在真机上整个选择器里文件全是灰的、
+            // 一个都点不了。`.data` 是抽象根类型，筛选器并不当它放行
+            allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in
             handleFileResult(result)
@@ -3428,6 +3433,27 @@ struct ChatView: View {
                 .padding(.vertical, studioTheme ? 9 : 4)
                 .padding(.horizontal, studioTheme ? 7 : 0)
                 .background { if studioTheme { StudioPanel(recessed: true) } }
+
+            // 语音输入：点一下开始听（中文），说完自动填字并发送
+            Button {
+                Haptics.select()
+                if ear.isListening {
+                    ear.stop()
+                } else {
+                    ear.listen { text in
+                        store.input = text
+                        DispatchQueue.main.async { sendWithAttachments() }
+                    }
+                }
+            } label: {
+                Image(systemName: ear.isListening ? "mic.fill" : "mic")
+                    .font(.system(.callout, weight: .medium))
+                    .foregroundStyle(ear.isListening ? Palette.fail : Palette.iconGray)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(GlassPressStyle())
+            .accessibilityLabel(ear.isListening ? "停止听" : "语音输入")
 
             Button {
                 // **忙的时候这颗按钮一分为二。**

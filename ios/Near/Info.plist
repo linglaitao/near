@@ -73,6 +73,10 @@
 	<string>Near uses the local network to reach the on-device engine and to run network checks you ask for. Without it the engine will not work.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo to send to Near</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Voice input: tap the mic and speak; Near turns it into text.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Voice input: turn what you say into text for Near.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pick a photo to send to Near</string>
 	<key>NSCalendarsUsageDescription</key>
