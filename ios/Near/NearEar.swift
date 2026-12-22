@@ -15,9 +15,16 @@ final class NearEar: ObservableObject {
     static let shared = NearEar()
 
     @Published private(set) var isListening = false
-    @Published private(set) var partial = ""
+    /// 出错时（没授权 / 开不了麦克风）给一句提示；界面拿它弹 toast
+    @Published var notice: String?
     /// 连发模式开着没（连着听的，一句接一句发给 AI 执行）
     @Published private(set) var continuous = false
+
+    /// 当前这一句听到一半的字。
+    ///
+    /// **不 @Published**：部分结果一秒来十几次，`ChatView` 又整个观察着 `ear` ——
+    /// 每来一次就把整页（含 `rows` 的 O(items) 重算）刷一遍 → 一开语音就卡
+    private(set) var partial = ""
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private let engine = AVAudioEngine()
@@ -57,7 +64,7 @@ final class NearEar: ObservableObject {
 
     private func fail(_ msg: String) {
         DispatchQueue.main.async {
-            self.partial = msg
+            self.notice = msg
             self.continuous = false
             self.callback = nil
             self.isListening = false
@@ -127,7 +134,7 @@ final class NearEar: ObservableObject {
                 guard let self else { return }
                 if let result {
                     let t = result.bestTranscription.formattedString
-                    DispatchQueue.main.async { self.partial = t }
+                    self.partial = t
                     if result.isFinal { DispatchQueue.main.async { self.finish(t) } }
                 }
                 if error != nil { DispatchQueue.main.async { self.finish(nil) } }

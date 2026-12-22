@@ -3518,6 +3518,10 @@ struct ChatView: View {
                          veil: 0, border: true)
                 .allowsHitTesting(false)
         )
+        // 语音那边出的错（没授权 / 开不了麦克风）弹一句 toast
+        .onChange(of: ear.notice) { v in
+            if let v { toastText = v; ear.notice = nil }
+        }
     }
 
     // MARK: - 工作区选择
