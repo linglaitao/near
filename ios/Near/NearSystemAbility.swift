@@ -462,15 +462,32 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     /// 请求失败别装死 —— 退回系统朗读，别一声不出
     private func speakViaModel(_ text: String) {
         guard let url = URL(string: NearVoiceConfig.url) else { speakSystem(text); return }
+        let kind = NearVoiceConfig.kind
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !NearVoiceConfig.apiKey.isEmpty {
             req.setValue("Bearer \(NearVoiceConfig.apiKey)", forHTTPHeaderField: "Authorization")
         }
-        var body: [String: Any] = ["input": text, "response_format": "mp3"]
-        if !NearVoiceConfig.model.isEmpty { body["model"] = NearVoiceConfig.model }
-        if !NearVoiceConfig.voice.isEmpty { body["voice"] = NearVoiceConfig.voice }
+        var body: [String: Any]
+        if kind == "minimax" {
+            // MiniMax 同步语音合成 /v1/t2a_v2：回包 data.audio 是 hex 编码的 mp3
+            body = [
+                "model": NearVoiceConfig.model.isEmpty ? "speech-2.8-hd" : NearVoiceConfig.model,
+                "text": text,
+                "stream": false,
+                "voice_setting": [
+                    "voice_id": NearVoiceConfig.voice.isEmpty ? "nearling01" : NearVoiceConfig.voice,
+                    "speed": 1, "vol": 1, "pitch": 0
+                ],
+                "audio_setting": ["sample_rate": 32000, "bitrate": 128000, "format": "mp3", "channel": 1],
+                "output_format": "hex"
+            ]
+        } else {
+            body = ["input": text, "response_format": "mp3"]
+            if !NearVoiceConfig.model.isEmpty { body["model"] = NearVoiceConfig.model }
+            if !NearVoiceConfig.voice.isEmpty { body["voice"] = NearVoiceConfig.voice }
+        }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
@@ -480,10 +497,43 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
                 DispatchQueue.main.async { self.speakSystem(text) }
                 return
             }
+            if kind == "minimax" {
+                guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let dd = j["data"] as? [String: Any],
+                      let hex = dd["audio"] as? String,
+                      let raw = Self.hexData(hex) else {
+                    DispatchQueue.main.async { self.speakSystem(text) }
+                    return
+                }
+                DispatchQueue.main.async { self.playModelAudio(raw, text: text) }
+                return
+            }
             DispatchQueue.main.async { self.playModelAudio(data, text: text) }
         }
         apiTask = task
         task.resume()
+    }
+
+    /// 把 MiniMax 回的 hex 音频解成字节
+    private static func hexData(_ hex: String) -> Data? {
+        let bytes = Array(hex.utf8)
+        guard bytes.count >= 2, bytes.count % 2 == 0 else { return nil }
+        var out = Data(capacity: bytes.count / 2)
+        func val(_ c: UInt8) -> UInt8? {
+            switch c {
+            case 48...57: return c - 48
+            case 65...70: return c - 55
+            case 97...102: return c - 87
+            default: return nil
+            }
+        }
+        var i = 0
+        while i < bytes.count {
+            guard let hi = val(bytes[i]), let lo = val(bytes[i + 1]) else { return nil }
+            out.append((hi << 4) | lo)
+            i += 2
+        }
+        return out
     }
 
     private func playModelAudio(_ data: Data, text: String) {

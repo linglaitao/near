@@ -11,6 +11,8 @@ enum NearVoiceConfig {
     static let urlKey = "near.tts.api.url"
     static let modelKey = "near.tts.api.model"
     static let voiceKey = "near.tts.api.voice"
+    /// 接口类型：openai（OpenAI 兼容 /audio/speech，默认）| minimax（/v1/t2a_v2）
+    static let kindKey = "near.tts.api.kind"
     /// Keychain 里的账号名
     static let keychainKey = "near.tts.api.key"
 
@@ -23,11 +25,15 @@ enum NearVoiceConfig {
     static var voice: String { str(voiceKey) }
     static var apiKey: String { (Keychain.shared.get(keychainKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// 只认这两个；其它一律当 openai
+    static var kind: String { str(kindKey).lowercased() == "minimax" ? "minimax" : "openai" }
+
     /// 配了接口地址就当它要走模型
     static var isConfigured: Bool { !url.isEmpty }
 
     static func setURL(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: urlKey) }
     static func setModel(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: modelKey) }
     static func setVoice(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: voiceKey) }
+    static func setKind(_ s: String) { UserDefaults.standard.set(s.lowercased() == "minimax" ? "minimax" : "openai", forKey: kindKey) }
     static func setAPIKey(_ s: String) { Keychain.shared.set(s, for: keychainKey) }
 }

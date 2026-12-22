@@ -29,6 +29,7 @@ struct VoicePage: View {
     @State private var apiKey = ""
     @State private var apiModel = ""
     @State private var apiVoice = ""
+    @State private var apiKind = "openai"   // openai | minimax
 
     @State private var speaker = AVSpeechSynthesizer()
 
@@ -57,6 +58,7 @@ struct VoicePage: View {
             apiKey = NearVoiceConfig.apiKey
             apiModel = NearVoiceConfig.model
             apiVoice = NearVoiceConfig.voice
+            apiKind = NearVoiceConfig.kind
         }
     }
 
@@ -65,6 +67,7 @@ struct VoicePage: View {
         NearVoiceConfig.setAPIKey(apiKey)
         NearVoiceConfig.setModel(apiModel)
         NearVoiceConfig.setVoice(apiVoice)
+        NearVoiceConfig.setKind(apiKind)
     }
 
     /// 语音模型卡片：OpenAI 兼容 /audio/speech。地址空着就用下面那堆系统音色
@@ -74,10 +77,15 @@ struct VoicePage: View {
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
-            field("接口地址", "https://…/v1/audio/speech", $apiURL)
+            Picker("接口类型", selection: $apiKind) {
+                Text("OpenAI 兼容").tag("openai")
+                Text("MiniMax").tag("minimax")
+            }
+            .pickerStyle(.segmented)
+            field("接口地址", apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech", $apiURL)
             field("API Key", "sk-…", $apiKey)
-            field("模型", "例如 tts-1 / cosyvoice-v1", $apiModel)
-            field("音色", "例如 alloy / 中文女声", $apiVoice)
+            field("模型", apiKind == "minimax" ? "speech-2.8-hd" : "例如 tts-1 / cosyvoice-v1", $apiModel)
+            field("音色", apiKind == "minimax" ? "voice_id，例如 nearling01" : "例如 alloy / 中文女声", $apiVoice)
             HStack(spacing: 10) {
                 Button("保存") {
                     saveAPI()
@@ -91,8 +99,9 @@ struct VoicePage: View {
                 }
                 .buttonStyle(.bordered)
             }
-            Text("接口地址空着就退回下面那堆系统音色。配了就会 POST {model, voice, input} 拿音频回来播，"
-                 + "失败会退回系统朗读。Key 存在 Keychain 里。")
+            Text("地址空着就退回下面那堆系统音色。OpenAI 兼容：POST {model, voice, input} 拿音频；"
+                 + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）。"
+                 + "失败都会退回系统朗读。Key 存在 Keychain 里。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
