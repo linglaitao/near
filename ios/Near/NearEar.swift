@@ -37,6 +37,8 @@ final class NearEar: ObservableObject {
     private var finishing = false
     private var finalText = ""
     private var liveText = ""
+    /// task-started 之前攒着的音频（Kimi 复审：不能丢，不然第一句开头几个字会被吃掉）
+    private var pending = Data()
     private var callback: ((String) -> Void)?
     private var onPartial: ((String) -> Void)?
     private var tapped = false
@@ -100,6 +102,7 @@ final class NearEar: ObservableObject {
         finalText = ""
         liveText = ""
         finishing = false
+        pending = Data()
 
         let askRecord: (@escaping (Bool) -> Void) -> Void = { cb in
             if #available(iOS 17.0, *) {
@@ -121,7 +124,7 @@ final class NearEar: ObservableObject {
     }
 
     private func begin() {
-        guard !engine.isRunning else { return }
+        if engine.isRunning { stopCapture() }   // 别卡死：上一次没停干净就先停
         guard !NearVoiceConfig.apiKey.isEmpty else {
             fail("语音识别要先在「语音模型」里填伶鹊 API Key")
             return
@@ -195,8 +198,14 @@ final class NearEar: ObservableObject {
         guard out.frameLength > 0, let ch = out.int16ChannelData else { return }
         let chunk = Data(bytes: ch[0], count: Int(out.frameLength) * MemoryLayout<Int16>.size)
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.started, let ws = self.ws else { return }
-            ws.send(.data(chunk)) { _ in }
+            guard let self, !self.finishing else { return }
+            self.pending.append(chunk)
+            // task-started 之前不发；收到后按 3200 字节（100ms）一帧往外送
+            if self.started, self.pending.count >= 3200 {
+                let d = self.pending
+                self.pending = Data()
+                self.ws?.send(.data(d)) { _ in }
+            }
         }
     }
 
@@ -238,6 +247,12 @@ final class NearEar: ObservableObject {
                 guard let self, self.tid == myTid else { return }
                 switch result {
                 case .failure:
+                    // 握手被拒（Key 无效 / 没开 ASR 权益）时拿到的是 HTTP 401/403
+                    if let http = ws.response as? HTTPURLResponse,
+                       http.statusCode == 401 || http.statusCode == 403 {
+                        self.fail("伶鹊 Key 无效或没开通语音识别（HTTP \(http.statusCode)）")
+                        return
+                    }
                     if self.finishing || !self.finalText.isEmpty {
                         self.finish(self.finalText + self.liveText)
                     } else {
@@ -249,7 +264,14 @@ final class NearEar: ObservableObject {
                        let h = o["header"] as? [String: Any],
                        let ev = h["event"] as? String {
                         if ev == "task-started" {
-                            self.started = true
+                            if !self.finishing {
+                                self.started = true
+                                if !self.pending.isEmpty {
+                                    let d = self.pending
+                                    self.pending = Data()
+                                    self.ws?.send(.data(d)) { _ in }
+                                }
+                            }
                         } else if ev == "result-generated" {
                             if let p = o["payload"] as? [String: Any],
                                let out = p["output"] as? [String: Any],
@@ -260,12 +282,16 @@ final class NearEar: ObservableObject {
                                     self.finalText += t
                                     self.liveText = ""
                                     self.pushPartial()
-                                    if self.continuous {
-                                        // 连发：一句终了就交出去（finish 里会续听）
-                                        self.finish(self.finalText)
+                                    if self.continuous, !t.isEmpty {
+                                        // 连发：这句交出去，**不断线**（同一个任务继续听）
+                                        let text = self.finalText
+                                        self.finalText = ""
+                                        self.callback?(text)
                                         return
-                                    } else if !self.finishing {
-                                        self.endUtterance()
+                                    }
+                                    // 单发：不自动收尾 —— 等用户再点一下（Kimi 复审：0.8s 停顿不该截断）
+                                    if !self.continuous, t.isEmpty, !self.finishing {
+                                        // 空句（噪音）就忽略，继续听
                                     }
                                 } else {
                                     self.liveText = t
@@ -325,6 +351,9 @@ final class NearEar: ObservableObject {
         stopCapture()
         ws?.cancel(with: .normalClosure, reason: nil)
         ws = nil
+        pending = Data()
+        // 录完把会话放掉（不然一直挂在 .playAndRecord，跟 TTS / 静音保活互踩）
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         if isListening { isListening = false }
     }
 }
