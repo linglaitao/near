@@ -80,12 +80,22 @@ struct VoicePage: View {
             Picker("接口类型", selection: $apiKind) {
                 Text("OpenAI 兼容").tag("openai")
                 Text("MiniMax").tag("minimax")
+                Text("伶鹊").tag("lingque")
             }
             .pickerStyle(.segmented)
-            field("接口地址", apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech", $apiURL)
+            field("接口地址",
+                  apiKind == "lingque" ? "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
+                  : (apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech"),
+                  $apiURL)
             field("API Key", "sk-…", $apiKey)
-            field("模型", apiKind == "minimax" ? "speech-2.8-hd" : "例如 tts-1 / cosyvoice-v1", $apiModel)
-            field("音色", apiKind == "minimax" ? "voice_id，例如 nearling01" : "例如 alloy / 中文女声", $apiVoice)
+            field("模型",
+                  apiKind == "lingque" ? "伶鹊不用填（由音色决定）"
+                  : (apiKind == "minimax" ? "speech-2.8-hd" : "例如 tts-1 / cosyvoice-v1"),
+                  $apiModel)
+            field("音色",
+                  apiKind == "lingque" ? "平台音色 ID（UUID）"
+                  : (apiKind == "minimax" ? "voice_id，例如 nearling01" : "例如 alloy / 中文女声"),
+                  $apiVoice)
             HStack(spacing: 10) {
                 Button("保存") {
                     saveAPI()
@@ -100,7 +110,8 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
             }
             Text("地址空着就退回下面那堆系统音色。OpenAI 兼容：POST {model, voice, input} 拿音频；"
-                 + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）。"
+                 + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）；"
+                 + "伶鹊：WebSocket /api-ws/v1/inference（run-task → task-started → continue-task → finish-task，音频走二进制帧）。"
                  + "失败都会退回系统朗读。Key 存在 Keychain 里。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)

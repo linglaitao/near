@@ -25,8 +25,13 @@ enum NearVoiceConfig {
     static var voice: String { str(voiceKey) }
     static var apiKey: String { (Keychain.shared.get(keychainKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// 只认这两个；其它一律当 openai
-    static var kind: String { str(kindKey).lowercased() == "minimax" ? "minimax" : "openai" }
+    /// 认三个：openai（/audio/speech）| minimax（/v1/t2a_v2）| lingque（伶鹊 WebSocket 合成）；其它一律当 openai
+    static var kind: String {
+        let v = str(kindKey).lowercased()
+        if v == "minimax" { return "minimax" }
+        if v == "lingque" { return "lingque" }
+        return "openai"
+    }
 
     /// 配了接口地址就当它要走模型
     static var isConfigured: Bool { !url.isEmpty }
@@ -34,6 +39,9 @@ enum NearVoiceConfig {
     static func setURL(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: urlKey) }
     static func setModel(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: modelKey) }
     static func setVoice(_ s: String) { UserDefaults.standard.set(s.trimmingCharacters(in: .whitespacesAndNewlines), forKey: voiceKey) }
-    static func setKind(_ s: String) { UserDefaults.standard.set(s.lowercased() == "minimax" ? "minimax" : "openai", forKey: kindKey) }
+    static func setKind(_ s: String) {
+        let v = s.lowercased()
+        UserDefaults.standard.set((v == "minimax" || v == "lingque") ? v : "openai", forKey: kindKey)
+    }
     static func setAPIKey(_ s: String) { Keychain.shared.set(s, for: keychainKey) }
 }
