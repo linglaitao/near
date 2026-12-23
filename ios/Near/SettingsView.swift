@@ -261,6 +261,12 @@ struct SettingsView: View {
                     VoicePage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
                 }
+            } else if current == "shortcut" {
+                // **快捷指令会话**：挑一条会话给 Ask Near 快捷指令 / Siri 用
+                ScrollView(.vertical, showsIndicators: false) {
+                    ShortcutSessionPage(toast: showToast)
+                        .padding(.bottom, 190 + Screen.bottom)
+                }
             } else if current == "sandbox" {
                 // **读写别的 App 容器。** 这页必须自己管状态：
                 // 开关是本地 UserDefaults（是个「允许」而不是引擎值），

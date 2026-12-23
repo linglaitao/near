@@ -1,41 +1,45 @@
 import Foundation
 import AVFoundation
-import Speech
 
-/// 麦克风语音输入：点一下开始听（中文），说完了（再点一下）把整句交回 `onDone`。
+/// 语音输入：走 **伶鹊（阿里云 Voice Studio）实时语音识别 WebSocket**。
 ///
-/// 走系统 `SFSpeechRecognizer`，`requiresOnDeviceRecognition = false`（识别在苹果那边做，
-/// 手机上省 CPU）。授权没给时在 `notice` 里说一声，不崩。
+/// 为什么不用 SFSpeech：这台真机上苹果的识别服务一直回错（「没听清（识别服务报错）」），
+/// 国内也不稳。伶鹊的 ASR 和 TTS 用同一把 API Key（`NearVoiceConfig.apiKey`）。
 ///
-/// 两种用法：
-///   · `listen(onPartial:onDone:)`          —— 听一句
-///   · `listenContinuous(onPartial:onDone:)` —— 连发：一句说完 → 回调 → 接着听下一句
+/// 协议（wss://convai-platform.aliyuncs.com/api-ws/v1/convai-asr/inference）：
+///   run-task（task_group audio / task asr / function recognition /
+///             model Qwen-Audio-ASR-VoicePica / parameters{format pcm, sample_rate 16000,
+///             language_hints [zh], max_sentence_silence 800} / input {}）→
+///   task-started → 发 BINARY 16k PCM16 音频帧 → result-generated（sentence_end=true 定稿）→
+///   finish-task（payload.input {}）→ task-finished
 ///
-/// **识别回调里的所有状态都切回主线程再碰**（Kimi 审查：后台线程写 String 是真实 crash 源）。
+/// **所有状态只在主线程碰**（WS 回调统一 DispatchQueue.main）。
 final class NearEar: ObservableObject {
 
     static let shared = NearEar()
 
     @Published private(set) var isListening = false
-    /// 出错时（没授权 / 开不了麦克风）给一句提示；界面拿它弹 toast
+    /// 出错时给一句提示；界面拿它弹 toast
     @Published var notice: String?
     /// 连发模式开着没（连着听的，一句接一句发给 AI 执行）
     @Published private(set) var continuous = false
 
-    /// 当前这一句听到一半的字。**不 @Published**（一秒十几次会把 ChatView 刷爆）
+    /// 听到一半的字。**不 @Published**（一秒十几次会把 ChatView 刷爆）
     private(set) var partial = ""
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+    private let asrURL = "wss://convai-platform.aliyuncs.com/api-ws/v1/convai-asr/inference"
     private let engine = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
+    private var converter: AVAudioConverter?
+    private var targetFormat: AVAudioFormat?
+    private var ws: URLSessionWebSocketTask?
+    private var tid = ""
+    private var started = false
+    private var finishing = false
+    private var finalText = ""
+    private var liveText = ""
     private var callback: ((String) -> Void)?
     private var onPartial: ((String) -> Void)?
-    /// 装了 tap 没有 —— 没装过就 `removeTap` 会去碰 `inputNode`，那一下在没起音频会话时能炸
     private var tapped = false
-    /// `endAudio()` 只能调一次（SFSpeech 的 endAudio 不幂等）
-    private var endAudioSent = false
-    /// 每开一轮 +1；异步授权 / 识别回调对不上就丢掉（连点、停了又开时别插进来）
     private var gen = 0
 
     private init() {}
@@ -65,18 +69,17 @@ final class NearEar: ObservableObject {
         tearDown()
     }
 
-    /// 这句说完了（再点一下麦克风）：**先停引擎、摘 tap**（不然 tap 还往已 endAudio 的
-    /// request 里 append，SFSpeech 会抛 ObjC 异常直接崩 —— Kimi 审查第一条），
-    /// 再 `endAudio()`；等 `isFinal` 最多 1.5 秒，超时用已经听到的那句
+    /// 说完了（再点一下麦克风 / 一句话自然结束）：停采音、发 finish-task，
+    /// 等 `task-finished` 最多 3 秒
     func endUtterance() {
-        guard isListening, !endAudioSent else { return }
+        guard isListening, !finishing else { return }
+        finishing = true
         stopCapture()
-        endAudioSent = true
-        request?.endAudio()
+        sendFinish()
         let my = gen
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.gen == my, self.isListening else { return }
-            self.finish(self.partial)
+            self.finish(self.finalText + self.liveText)
         }
     }
 
@@ -94,41 +97,33 @@ final class NearEar: ObservableObject {
         let my = gen
         isListening = true
         partial = ""
-        endAudioSent = false
+        finalText = ""
+        liveText = ""
+        finishing = false
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] st in
-            guard let self else { return }
+        let askRecord: (@escaping (Bool) -> Void) -> Void = { cb in
+            if #available(iOS 17.0, *) {
+                AVAudioApplication.requestRecordPermission(completionHandler: cb)
+            } else {
+                AVAudioSession.sharedInstance().requestRecordPermission(cb)
+            }
+        }
+        askRecord { [weak self] ok in
             DispatchQueue.main.async {
-                guard self.gen == my else { return }
-                guard st == .authorized else {
-                    self.fail("语音识别没授权（设置 → 隐私 → 语音识别）")
+                guard let self, self.gen == my else { return }
+                guard ok else {
+                    self.fail("麦克风没授权（设置 → 隐私 → 麦克风）")
                     return
                 }
-                let askRecord: (@escaping (Bool) -> Void) -> Void = { cb in
-                    if #available(iOS 17.0, *) {
-                        AVAudioApplication.requestRecordPermission(completionHandler: cb)
-                    } else {
-                        AVAudioSession.sharedInstance().requestRecordPermission(cb)
-                    }
-                }
-                askRecord { ok in
-                    DispatchQueue.main.async {
-                        guard self.gen == my else { return }
-                        guard ok else {
-                            self.fail("麦克风没授权（设置 → 隐私 → 麦克风）")
-                            return
-                        }
-                        self.begin()
-                    }
-                }
+                self.begin()
             }
         }
     }
 
     private func begin() {
         guard !engine.isRunning else { return }
-        guard let rec = recognizer, rec.isAvailable else {
-            fail("系统语音识别不可用：查下网络 / 设置里有没有把语音识别关了")
+        guard !NearVoiceConfig.apiKey.isEmpty else {
+            fail("语音识别要先在「语音模型」里填伶鹊 API Key")
             return
         }
         do {
@@ -137,65 +132,183 @@ final class NearEar: ObservableObject {
                                     options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             try session.setActive(true)
 
-            let req = SFSpeechAudioBufferRecognitionRequest()
-            req.shouldReportPartialResults = true
-            // 不走端上识别：端上模型吃 CPU（一开语音整机卡），交系统服务
-            req.requiresOnDeviceRecognition = false
-            request = req
+            guard let url = URL(string: asrURL) else { fail("识别地址不对"); return }
+            var req = URLRequest(url: url)
+            req.setValue("Bearer \(NearVoiceConfig.apiKey)", forHTTPHeaderField: "Authorization")
+            let task = URLSession.shared.webSocketTask(with: req)
+            ws = task
+            let myTid = UUID().uuidString
+            tid = myTid
+            started = false
+            task.resume()
 
+            // 采音格式 → 16k 单声道 Int16
             let input = engine.inputNode
-            let fmt = input.outputFormat(forBus: 0)
-            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+            let src = input.outputFormat(forBus: 0)
+            guard src.sampleRate > 0, src.channelCount > 0,
+                  let tgt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                          channels: 1, interleaved: true),
+                  let conv = AVAudioConverter(from: src, to: tgt) else {
                 fail("麦克风格式不对，开不了")
                 return
             }
+            targetFormat = tgt
+            converter = conv
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak req] buffer, _ in
-                req?.append(buffer)
+            input.installTap(onBus: 0, bufferSize: 1024, format: src) { [weak self] buf, _ in
+                self?.convertAndSend(buf)
             }
             tapped = true
             engine.prepare()
             try engine.start()
 
-            let my = gen
-            task = rec.recognitionTask(with: req) { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, self.gen == my else { return }
-                    if let result {
-                        let t = result.bestTranscription.formattedString
-                        self.partial = t
-                        self.onPartial?(t)
-                        if result.isFinal { self.finish(t) }
-                        return
-                    }
-                    if error != nil {
-                        if self.partial.isEmpty { self.notice = "没听清（识别服务报错）" }
-                        // 连发出错别每 0.8 秒重来 —— 停了，给个提示
-                        self.continuous = false
-                        self.finish(nil)
-                    }
-                }
+            sendRunTask(tid: myTid)
+            receive(task, tid: myTid)
+
+            // 6 秒还没收到 task-started → 认栽
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let self, self.gen == my, !self.started, self.isListening else { return }
+                self.fail("语音识别没连上（伶鹊 WebSocket 超时）")
             }
         } catch {
             fail("开不了麦克风：\(error.localizedDescription)")
         }
     }
 
-    /// 一句说完（或识别出错）：停引擎，交结果；连发模式（且这轮有字）接着开下一轮
-    private func finish(_ text: String?) {
+    // MARK: - 采音 → 转码 → 发
+
+    /// 在音频线程上跑：把采到的 buffer 转成 16k PCM16 发出去（WS 发送切主线程）
+    private func convertAndSend(_ buf: AVAudioPCMBuffer) {
+        guard let conv = converter, let tgt = targetFormat else { return }
+        let ratio = tgt.sampleRate / buf.format.sampleRate
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 256
+        guard let out = AVAudioPCMBuffer(pcmFormat: tgt, frameCapacity: cap) else { return }
+        var used = false
+        let block: AVAudioConverterInputBlock = { _, status in
+            if used { status.pointee = .noDataNow; return nil }
+            used = true
+            status.pointee = .haveData
+            return buf
+        }
+        var err: NSError?
+        _ = conv.convert(to: out, error: &err, withInputFrom: block)
+        guard out.frameLength > 0, let ch = out.int16ChannelData else { return }
+        let chunk = Data(bytes: ch[0], count: Int(out.frameLength) * MemoryLayout<Int16>.size)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.started, let ws = self.ws else { return }
+            ws.send(.data(chunk)) { _ in }
+        }
+    }
+
+    // MARK: - 伶鹊 ASR 协议
+
+    private func sendJSON(_ obj: [String: Any]) {
+        guard let ws, let d = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: d, encoding: .utf8) else { return }
+        ws.send(.string(s)) { _ in }
+    }
+
+    private func sendRunTask(tid myTid: String) {
+        sendJSON([
+            "header": ["action": "run-task", "task_id": myTid, "streaming": "duplex"],
+            "payload": [
+                "task_group": "audio",
+                "task": "asr",
+                "function": "recognition",
+                "model": "Qwen-Audio-ASR-VoicePica",
+                "parameters": [
+                    "format": "pcm", "sample_rate": 16000,
+                    "language_hints": ["zh"], "max_sentence_silence": 800
+                ],
+                "input": [String: Any]()
+            ]
+        ])
+    }
+
+    private func sendFinish() {
+        sendJSON([
+            "header": ["action": "finish-task", "task_id": tid, "streaming": "duplex"],
+            "payload": ["input": [String: Any]()]
+        ])
+    }
+
+    private func receive(_ ws: URLSessionWebSocketTask, tid myTid: String) {
+        ws.receive { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.tid == myTid else { return }
+                switch result {
+                case .failure:
+                    if self.finishing || !self.finalText.isEmpty {
+                        self.finish(self.finalText + self.liveText)
+                    } else {
+                        self.fail("语音识别断线了")
+                    }
+                case .success(let m):
+                    if case .string(let s) = m,
+                       let o = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any],
+                       let h = o["header"] as? [String: Any],
+                       let ev = h["event"] as? String {
+                        if ev == "task-started" {
+                            self.started = true
+                        } else if ev == "result-generated" {
+                            if let p = o["payload"] as? [String: Any],
+                               let out = p["output"] as? [String: Any],
+                               let sen = out["sentence"] as? [String: Any] {
+                                let t = sen["text"] as? String ?? ""
+                                let end = sen["sentence_end"] as? Bool ?? false
+                                if end {
+                                    self.finalText += t
+                                    self.liveText = ""
+                                    self.pushPartial()
+                                    if self.continuous {
+                                        // 连发：一句终了就交出去（finish 里会续听）
+                                        self.finish(self.finalText)
+                                        return
+                                    } else if !self.finishing {
+                                        self.endUtterance()
+                                    }
+                                } else {
+                                    self.liveText = t
+                                    self.pushPartial()
+                                }
+                            }
+                        } else if ev == "task-finished" {
+                            self.finish(self.finalText + self.liveText)
+                            return
+                        } else if ev == "task-failed" {
+                            let ec = h["error_code"] as? String ?? ""
+                            let em = h["error_message"] as? String ?? ""
+                            NearLog.log("asr", "伶鹊 task-failed \(ec)：\(em.prefix(200))")
+                            self.fail("识别失败（\(ec)）")
+                            return
+                        }
+                    }
+                    self.receive(ws, tid: myTid)
+                }
+            }
+        }
+    }
+
+    private func pushPartial() {
+        partial = finalText + liveText
+        onPartial?(partial)
+    }
+
+    /// 一句说完（或出错）：停引擎，交结果；连发模式（且这轮有字）接着开下一轮
+    private func finish(_ text: String) {
         let cb = callback
         let op = onPartial
         let keep = continuous
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         tearDown()
-        if let text, !text.isEmpty { cb?(text) }
-        guard keep, let cb else { return }
+        if !t.isEmpty { cb?(t) }
+        guard keep, let cb, !t.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, self.continuous, !self.isListening else { return }
             self.listenContinuous(onPartial: op, onDone: cb)
         }
     }
 
-    /// 停引擎 + 摘 tap（不动 callback / gen）
     private func stopCapture() {
         if engine.isRunning { engine.stop() }
         if tapped {
@@ -206,15 +319,12 @@ final class NearEar: ObservableObject {
 
     private func tearDown() {
         gen += 1
+        tid = ""
+        started = false
+        finishing = false
         stopCapture()
-        if !endAudioSent, request != nil {
-            request?.endAudio()
-            endAudioSent = true
-        }
-        task?.cancel()
-        task = nil
-        request = nil
-        endAudioSent = false
+        ws?.cancel(with: .normalClosure, reason: nil)
+        ws = nil
         if isListening { isListening = false }
     }
 }

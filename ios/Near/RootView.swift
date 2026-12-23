@@ -185,9 +185,22 @@ struct RootView: View {
         // 从 Siri 说的那句话到这儿就丢了
         let fromIntent = AskBridge.shared.takeQuestion()
         if let ask = fromIntent ?? bus.ask, !ask.isEmpty {
-            store.input = ask
-            store.send()
-            tab = .chat
+            // 设置里挑了「快捷指令会话」、且不是当前这条 → 先切过去再发
+            let target = ShortcutSessionStore.target
+            if fromIntent != nil, !target.isEmpty, target != store.sessionId,
+               let row = EngineState.shared.sessions.first(where: { $0.id == target }) {
+                store.openEngineSession(row)
+                tab = .chat
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    store.input = ask
+                    store.send()
+                }
+            } else {
+                store.input = ask
+                store.send()
+                tab = .chat
+            }
         }
         if bus.openEngine { AppBus.shared.pendingOpenEngine = false; tab = .chat }
         if let s = bus.settings {
