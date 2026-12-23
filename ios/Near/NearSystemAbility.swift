@@ -337,6 +337,8 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     private var lingqueTid = ""
     private var lingqueAudio = Data()
     private var lingqueText = ""
+    /// 每说一句 +1 —— 老请求的回调对不上就丢（别把旧句念一遍，也别让旧音频顶掉新的）
+    private var sayGen = 0
     private override init() {
         super.init()
         synth.delegate = self
@@ -433,15 +435,21 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     @discardableResult
     func say(_ text: String) -> Bool {
         guard Self.isEnabled else { return false }
+        sayGen += 1
+        let my = sayGen
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         apiTask?.cancel()
         apiTask = nil
-        apiPlayer?.stop()
-        apiPlayer = nil
+        if apiPlayer != nil {
+            apiPlayer?.stop()
+            apiPlayer = nil
+            // stop() 不会触发 audioPlayerDidFinishPlaying → 嘴要自己合上
+            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
+        }
         if let ws = lingqueWS { ws.cancel(with: .goingAway, reason: nil); lingqueWS = nil }
         lingqueTid = ""
         if NearVoiceConfig.isConfigured {
-            speakViaModel(text)
+            speakViaModel(text, gen: my)
             return true
         }
         speakSystem(text)
@@ -467,7 +475,7 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     /// 语音模型 TTS（OpenAI 兼容 `/audio/speech`）：
     /// `{"model","voice","input"}` → 回音频字节 → AVAudioPlayer。
     /// 请求失败别装死 —— 退回系统朗读，别一声不出
-    private func speakViaModel(_ text: String) {
+    private func speakViaModel(_ text: String, gen my: Int) {
         if NearVoiceConfig.kind == "lingque" { speakViaLingque(text); return }
         guard let url = URL(string: NearVoiceConfig.url) else { speakSystem(text); return }
         let kind = NearVoiceConfig.kind
@@ -498,25 +506,31 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
-            let ok = (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-            guard ok, let data, !data.isEmpty else {
-                DispatchQueue.main.async { self.speakSystem(text) }
-                return
-            }
-            if kind == "minimax" {
-                guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let dd = j["data"] as? [String: Any],
-                      let hex = dd["audio"] as? String,
-                      let raw = Self.hexData(hex) else {
-                    DispatchQueue.main.async { self.speakSystem(text) }
+            DispatchQueue.main.async {
+                // 这一句已经被新的一句顶掉了（say 里 cancel 旧请求）→ 什么都不做，
+                // 别把旧句用系统音再念一遍
+                guard self.sayGen == my else { return }
+                if let e = err as? URLError, e.code == .cancelled { return }
+                let ok = (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+                guard ok, let data, !data.isEmpty else {
+                    self.speakSystem(text)
                     return
                 }
-                DispatchQueue.main.async { self.playModelAudio(raw, text: text) }
-                return
+                if kind == "minimax" {
+                    guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let dd = j["data"] as? [String: Any],
+                          let hex = dd["audio"] as? String,
+                          let raw = Self.hexData(hex) else {
+                        self.speakSystem(text)
+                        return
+                    }
+                    self.playModelAudio(raw, text: text)
+                    return
+                }
+                self.playModelAudio(data, text: text)
             }
-            DispatchQueue.main.async { self.playModelAudio(data, text: text) }
         }
         apiTask = task
         task.resume()
