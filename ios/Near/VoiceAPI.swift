@@ -20,7 +20,13 @@ enum NearVoiceConfig {
         (UserDefaults.standard.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static var url: String { str(urlKey) }
+    /// 伶鹊的地址是固定的；选了「伶鹊」但地址框空着时直接用它（placeholder 不会写进 apiURL）
+    static let lingqueURL = "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
+    static var url: String {
+        let u = str(urlKey)
+        if u.isEmpty, kind == "lingque" { return lingqueURL }
+        return u
+    }
     static var model: String { str(modelKey) }
     static var voice: String { str(voiceKey) }
     static var apiKey: String { (Keychain.shared.get(keychainKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }

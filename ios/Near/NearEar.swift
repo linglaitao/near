@@ -184,13 +184,14 @@ final class NearEar: ObservableObject {
     /// 一句说完（或识别出错）：停引擎，交结果；连发模式（且这轮有字）接着开下一轮
     private func finish(_ text: String?) {
         let cb = callback
+        let op = onPartial
         let keep = continuous
-        if let text, !text.isEmpty { cb?(text) }
         tearDown()
-        guard keep, cb != nil else { return }
+        if let text, !text.isEmpty { cb?(text) }
+        guard keep, let cb else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.continuous, let cb = self.callback else { return }
-            self.listenContinuous(onPartial: self.onPartial, onDone: cb)
+            guard let self, self.continuous, !self.isListening else { return }
+            self.listenContinuous(onPartial: op, onDone: cb)
         }
     }
 
