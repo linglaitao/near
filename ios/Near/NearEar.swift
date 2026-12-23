@@ -125,6 +125,7 @@ final class NearEar: ObservableObject {
 
     private func begin() {
         if engine.isRunning { stopCapture() }   // 别卡死：上一次没停干净就先停
+        let my = gen
         guard !NearVoiceConfig.apiKey.isEmpty else {
             fail("语音识别要先在「语音模型」里填伶鹊 API Key")
             return
