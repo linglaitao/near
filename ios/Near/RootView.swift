@@ -175,6 +175,7 @@ struct RootView: View {
         }
     }
 
+    @MainActor
     private func drainBus() {
         let bus = AppBus.shared.drain()
         if bus.newSession { store.startNewSession(); tab = .chat }
