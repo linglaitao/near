@@ -3441,10 +3441,13 @@ struct ChatView: View {
                 if ear.isListening {
                     if ear.continuous { ear.stop() } else { ear.endUtterance() }
                 } else {
-                    ear.listen { text in
+                    // 听到一半的字直接填进输入框（跟打字一样），说完再点一下发
+                    ear.listen(onPartial: { t in
+                        if store.input != t { store.input = t }
+                    }, onDone: { text in
                         store.input = text
                         DispatchQueue.main.async { sendWithAttachments() }
-                    }
+                    })
                 }
             } label: {
                 Image(systemName: ear.isListening ? "mic.fill" : "mic")
@@ -3801,10 +3804,12 @@ struct ChatView: View {
                     if ear.isListening {
                         ear.stop()
                     } else {
-                        ear.listenContinuous { text in
+                        ear.listenContinuous(onPartial: { t in
+                            if store.input != t { store.input = t }
+                        }, onDone: { text in
                             store.input = text
                             DispatchQueue.main.async { sendWithAttachments() }
-                        }
+                        })
                     }
                 } label: {
                     HStack(spacing: 8) {

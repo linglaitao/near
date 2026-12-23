@@ -31,6 +31,8 @@ final class NearEar: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var callback: ((String) -> Void)?
+    /// 听到一半的字实时交出去（给输入框打字用）。**不走 @Published**
+    private var onPartial: ((String) -> Void)?
     /// 装了 tap 没有 —— 没装过就 `removeTap` 会去碰 `inputNode`，那一下在没起音频会话时能炸
     private var tapped = false
     /// 每开一轮 +1；异步授权回来时对不上就丢掉（连点、点了又停时别插进来）
@@ -41,17 +43,19 @@ final class NearEar: ObservableObject {
     // MARK: - 开听
 
     /// 听一句（说完自动停）
-    func listen(onDone: @escaping (String) -> Void) {
+    func listen(onPartial: ((String) -> Void)? = nil, onDone: @escaping (String) -> Void) {
         if isListening { tearDown() }
         continuous = false
+        self.onPartial = onPartial
         callback = onDone
         beginFlow()
     }
 
     /// 连发：一句说完 → 交给 `onDone` → 接着听下一句
-    func listenContinuous(onDone: @escaping (String) -> Void) {
+    func listenContinuous(onPartial: ((String) -> Void)? = nil, onDone: @escaping (String) -> Void) {
         if isListening { tearDown() }
         continuous = true
+        self.onPartial = onPartial
         callback = onDone
         beginFlow()
     }
@@ -59,6 +63,7 @@ final class NearEar: ObservableObject {
     func stop() {
         continuous = false
         callback = nil
+        onPartial = nil
         tearDown()
     }
 
@@ -117,6 +122,10 @@ final class NearEar: ObservableObject {
 
     private func begin() {
         guard !engine.isRunning else { return }
+        guard let rec = recognizer, rec.isAvailable else {
+            fail("系统语音识别不可用：查下网络 / 设置里有没有把语音识别关了")
+            return
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .measurement,
@@ -144,14 +153,22 @@ final class NearEar: ObservableObject {
             engine.prepare()
             try engine.start()
 
-            task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
+            task = rec.recognitionTask(with: req) { [weak self] result, error in
                 guard let self else { return }
                 if let result {
                     let t = result.bestTranscription.formattedString
                     self.partial = t
+                    // 一半的字实时给输入框（不经过 @Published）
+                    let cb = self.onPartial
+                    DispatchQueue.main.async { cb?(t) }
                     if result.isFinal { DispatchQueue.main.async { self.finish(t) } }
                 }
-                if error != nil { DispatchQueue.main.async { self.finish(nil) } }
+                if error != nil {
+                    DispatchQueue.main.async {
+                        if self.partial.isEmpty { self.notice = "没听清（识别服务报错）" }
+                        self.finish(nil)
+                    }
+                }
             }
         } catch {
             fail("开不了麦克风：\(error.localizedDescription)")
@@ -166,7 +183,7 @@ final class NearEar: ObservableObject {
         guard continuous, let cb else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, self.continuous else { return }
-            self.listenContinuous(onDone: cb)
+            self.listenContinuous(onPartial: self.onPartial, onDone: cb)
         }
     }
 
