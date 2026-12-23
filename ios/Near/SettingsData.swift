@@ -138,8 +138,9 @@ enum SettingsData {
                 SettingRow(label: "通知", kind: .sub(go: "notify"), value: "已开启"),
                 SettingRow(label: "朗读", kind: .sub(go: "tts"), value: "开 · 中文女声"),
                 SettingRow(label: "语音输入", kind: .sub(go: "stt"), value: "自动"),
-                SettingRow(label: "快捷指令会话", kind: .sub(go: "shortcut"), value: "当前会话",
-                           desc: "Ask Near 快捷指令 / Siri 说的那句发到哪个会话；不选就是当前会话"),
+                SettingRow(label: "快捷指令会话", kind: .sub(go: "shortcut"),
+                           desc: "Ask Near 快捷指令 / Siri 说的那句发到哪个会话；不选就是当前会话",
+                           value: "当前会话"),
                 SettingRow(label: "后台运行", kind: .sub(go: "bg"), value: "需设置"),
                 SettingRow(label: "关于", kind: .sub(go: "about"), value: "v0.1.0")
             ])
