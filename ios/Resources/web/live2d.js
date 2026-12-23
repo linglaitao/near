@@ -61,6 +61,9 @@
   /// 两边不在同一个作用域里就不能塞进 startLoop
   var touchLean = 0;      // -1 往左歪，1 往右歪
   var touchSquint = 0;    // 0 睁着，1 眯成一条缝
+  // TTS 朗读时也张嘴：原生那边在 NearSpeaker 开始/结束朗读时推 dshNear.tts(true/false)。
+  // **必须声明在模块顶层** —— `api.tts` 在顶层对象里，之前写在 startLoop 里面 → ReferenceError
+  var ttsTalking = false;
 
   // 标准参数：头、身体、眼、眉、嘴、呼吸、头发。这些由程序层每帧自己写，
   // 动作结束时不能动它们，不然会把待机姿态一起打回原形
@@ -1075,8 +1078,6 @@
     var nz = 0, nzTarget = 0, nzNext = 0;
     var glanceTX = 0, glanceTY = 0, glanceUntil = 0, nextGlance = performance.now() + 3000;
     var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
-  // TTS 朗读时也张嘴：原生那边在 NearSpeaker 开始/结束朗读时推 tts(true/false)
-  var ttsTalking = false;
     var lastZ = 0;
     /// 物理跑完之后要补写的那批参数（物理把它们当输出覆盖了）
     var physEcho = null;

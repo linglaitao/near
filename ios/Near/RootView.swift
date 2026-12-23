@@ -129,6 +129,10 @@ struct RootView: View {
         .onOpenURL { url in
             handle(url)
         }
+        // 意图在后台递话进来：不用等回前台，立刻就接
+        .onReceive(NotificationCenter.default.publisher(for: .nearAskQueued)) { _ in
+            drainBus()
+        }
         // 从快捷指令进来时 App 可能刚起，信箱里的东西得接一下
         .task {
             try? await Task.sleep(nanoseconds: 300_000_000)

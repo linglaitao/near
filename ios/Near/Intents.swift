@@ -30,19 +30,19 @@ struct AskNearIntent: AppIntent {
     @Parameter(title: "内容", requestValueDialog: "想问什么？")
     var text: String
 
-    /// **必须在前台跑。** 不是不想后台：她的引擎是 dlopen 进 App 进程里的，
-    /// App 一挂起引擎就停 —— 后台跑等于发不出去。
-    ///
-    /// 用 `.foreground(.immediate)`（**动作跑之前先把 App 拉到前台**），
-    /// 不是 `.dynamic` —— 那个是"后台跑、可选转前台"，引擎在后台上就先凉了。
+    /// **不跳前台了**（主人 12-23）：引擎虽然是 dlopen 进 App 进程里的，但
+    /// `BackgroundKeeper` 的 24 小时静音保活（audio 后台模式）让 App 在后台活着 ——
+    /// 只要 App 还活着，意图就能在后台把话递进去、等她把话说完。
+    /// （App 被杀了就不行：那时引擎也不在，`AskBridge` 超时返回 nil → 回一句
+    /// 「她没回，进 App 看看」。）
     ///
     /// `IntentModes` 是 **iOS 26+** 才有，项目部署目标是 16.0 ——
     /// 不判断直接写会编挂（cannot find type 'IntentModes' in scope）。
-    /// 老系统退回废弃但能用的 `openAppWhenRun`
+    /// 老系统退回 `openAppWhenRun = false`
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var supportedModes: IntentModes { .background }
 
-    static var openAppWhenRun: Bool { true }
+    static var openAppWhenRun: Bool { false }
 
     static var parameterSummary: some ParameterSummary {
         Summary("Ask Near \(\.$text)")
@@ -178,6 +178,11 @@ struct NearShortcuts: AppShortcutsProvider {
 ///   ② 超时必须能自己走 —— Siri 那边等不了太久
 ///   ③ 超时不抛错，返回 nil —— 抛错的话 Siri 会念一串英文错误码，
 ///      比什么都没说更糟
+extension Notification.Name {
+    /// 意图递进来一句话 —— 界面收到就 `drainBus()` 接走（后台也要能接，不必等回前台）
+    static let nearAskQueued = Notification.Name("near.askQueued")
+}
+
 final class AskBridge: @unchecked Sendable {
 
     static let shared = AskBridge()
@@ -199,6 +204,11 @@ final class AskBridge: @unchecked Sendable {
         ticket &+= 1
         let mine = ticket
         lock.unlock()
+
+        // 叫界面来接（App 在后台也活着：BackgroundKeeper 静音保活），不必等回前台
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .nearAskQueued, object: nil)
+        }
 
         return await withCheckedContinuation { cont in
             lock.lock()
