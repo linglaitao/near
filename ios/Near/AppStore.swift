@@ -2579,7 +2579,7 @@ final class AppStore: ObservableObject {
         applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         // 被打断时那条还没吐字的空气泡留在列表里很难看，收掉
         if let last = items.last, case .msg(let m) = last,
-           m.role == .her, m.text.isEmpty, m.thinking.isEmpty {
+           m.role == .her, m.text.isEmpty, m.thinking.isEmpty, m.replyFiles.isEmpty, m.images.isEmpty {
             items.removeLast()
         }
         // 发中断，失败要说出来

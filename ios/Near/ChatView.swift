@@ -1173,7 +1173,7 @@ struct ChatView: View {
         // Keep public messages and inspectable tool events in chronological order.
         if studioTheme {
             return Self.plainRows(store.items.filter { item in
-                if case .msg(let m) = item { return !m.text.isEmpty || !m.images.isEmpty }
+                if case .msg(let m) = item { return !m.text.isEmpty || !m.images.isEmpty || !m.replyFiles.isEmpty }
                 return true
             })
         }
@@ -1214,7 +1214,9 @@ struct ChatView: View {
                 guard case .msg(let m) = item, m.role == .her else { return nil }
                 return m
             }
-            let answer = hers.last { !$0.text.isEmpty || !$0.images.isEmpty }
+            var answer = hers.last { !$0.text.isEmpty || !$0.images.isEmpty || !$0.replyFiles.isEmpty }
+            // 中间步骤会折叠，把整轮附件按发送顺序放到答案旁。
+            answer?.replyFiles = hers.flatMap { $0.replyFiles }
             // 有没有「工作」：思考或工具。没有的话这就是一句干聊，不套轮壳
             let hasWork = seg.contains { item in
                 switch item {
@@ -1646,7 +1648,7 @@ struct ChatView: View {
     /// 从后往前找第一条 `msg`：工具行可能插在末尾，直接取 `items.last` 会拿错
     private var streamTailLength: Int {
         for item in store.items.reversed() {
-            if case .msg(let m) = item, m.role == .her { return m.text.count }
+            if case .msg(let m) = item, m.role == .her { return m.text.count + m.replyFiles.count }
         }
         return 0
     }
@@ -1672,6 +1674,9 @@ struct ChatView: View {
         // 以前「文字空 + 没地方放图」等于一个纯渐变的空壳
         if !m.images.isEmpty {
             pictureRow(m)
+        }
+        ForEach(m.replyFiles) { file in
+            ReplyFileCard(file: file)
         }
         // **只画正文。** 图片走上面那个 `pictureRow`。
         // 以前这里是 `!m.text.isEmpty || !m.images.isEmpty` —— 正文为空、只有图时

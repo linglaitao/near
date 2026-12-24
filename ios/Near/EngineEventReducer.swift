@@ -588,10 +588,12 @@ final class EngineEventReducer {
 
         var text = ""
         var thinking = ""
+        var files = ReplyFile.parts(in: event.data)
         for entry in stream {
             switch entry["type"] as? String {
             case "chunk":
                 if let chunk = entry["chunk"] as? [String: Any] {
+                    if let file = ReplyFile(chunk) { files.append(file); continue }
                     if (chunk["type"] as? String) == "text-delta",
                        let s = chunk["text"] as? String, !s.isEmpty {
                         text += s
@@ -620,21 +622,28 @@ final class EngineEventReducer {
                                   into: &delta)
                 }
             default:
-                continue
+                if let file = ReplyFile(entry) { files.append(file) }
             }
         }
 
-        // 只有 finish / usage / block 边界，没有正文 —— 别建一条空气泡
-        guard !text.isEmpty || !thinking.isEmpty else { return nil }
+        return mergeReply(event, key: key, text: text, thinking: thinking, files: files)
+    }
+
+    private func mergeReply(_ event: EngineSessionEvent, key: String, text: String,
+                            thinking: String, files: [ReplyFile]) -> ChatMessage? {
+        guard !text.isEmpty || !thinking.isEmpty || !files.isEmpty else { return nil }
 
         if let idx = assistantAt[key], idx < items.count, case .msg(var old) = items[idx] {
             old.text = Self.merge(old.text, text)
             if !thinking.isEmpty { old.thinking = Self.merge(old.thinking, thinking) }
+            old.addReplyFiles(files)
+            if old.engineSeq == nil { old.engineSeq = event.seq }
             items[idx] = .msg(old)
             return old
         }
 
         var msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
+        msg.addReplyFiles(files)
         if let seq = event.seq { msg.engineSeq = seq }
         assistantAt[key] = items.count
         items.append(.msg(msg))
@@ -647,8 +656,8 @@ final class EngineEventReducer {
                                     into delta: inout EngineReduceDelta) -> ChatMessage? {
         let key = Self.stepKey(event.data)
         let message = event.data["message"] as? [String: Any] ?? [:]
-        let content = message["content"] as? [[String: Any]] ?? []
-
+        let content = (message["content"] ?? event.data["content"]) as? [[String: Any]] ?? []
+        let files = ReplyFile.parts(in: event.data)
 
         var text = ""
         var thinking = ""
@@ -680,19 +689,7 @@ final class EngineEventReducer {
                 continue
             }
         }
-        guard !text.isEmpty || !thinking.isEmpty else { return nil }
-
-        if let idx = assistantAt[key], idx < items.count, case .msg(var old) = items[idx] {
-            // 已经由 attempt 拼出来了：两份取更全的那个
-            old.text = Self.merge(old.text, text)
-            old.thinking = Self.merge(old.thinking, thinking)
-            items[idx] = .msg(old)
-            return old
-        }
-        let msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
-        assistantAt[key] = items.count
-        items.append(.msg(msg))
-        return msg
+        return mergeReply(event, key: key, text: text, thinking: thinking, files: files)
     }
 
 

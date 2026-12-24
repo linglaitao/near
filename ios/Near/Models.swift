@@ -162,6 +162,7 @@ struct ChatMessage: Identifiable, Equatable {
     /// 于是主人发完一张图，自己那侧只看见一个空的蓝气泡。
     /// 图发出去了，只是他自己看不见
     var images: [Data] = []
+    var replyFiles: [ReplyFile] = []
     /// 默认是本地这一轮产生的；从引擎历史读回来的标 `.history`
     var origin: Origin = .local
 
@@ -212,6 +213,7 @@ struct ChatMessage: Identifiable, Equatable {
         if a.text.count != b.text.count { return false }
         if a.thinking.count != b.thinking.count { return false }
         if a.images.count != b.images.count { return false }
+        if !a.replyFiles.elementsEqual(b.replyFiles, by: { $0.id == $1.id }) { return false }
         // 长度全对上，才是同一条内容的候选：这时候逐字比一次（只到这里才 O(n)）
         return a.text == b.text && a.thinking == b.thinking
     }

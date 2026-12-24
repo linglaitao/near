@@ -107,7 +107,10 @@ final class EngineHistory {
         let page = try await load(sessionId: sessionId, beforeSeq: nil, limit: 6)
         // 从后往前找第一条有字的（她说的优先，其次主人说的）
         let texts = page.items.compactMap { item -> ChatMessage? in
-            guard case .msg(let m) = item else { return nil }
+            guard case .msg(var m) = item else { return nil }
+            if m.text.isEmpty, let file = m.replyFiles.first {
+                m.text = (file.image ? "【图片】" : "【文件】") + file.name
+            }
             return m.text.isEmpty ? nil : m
         }
         if let her = texts.last(where: { $0.role == .her }) { return her.text }

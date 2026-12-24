@@ -1,0 +1,84 @@
+import SwiftUI
+import QuickLook
+import ImageIO
+
+struct ReplyFileCard: View {
+    let file: ReplyFile
+    @State private var preview: URL?
+    @State private var local: URL?
+    @State private var thumbnail: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let url = file.webURL {
+                Link(destination: url) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if file.image {
+                            AsyncImage(url: url) { phase in
+                                if let image = phase.image { picture(image) }
+                                else if phase.error == nil { ProgressView() }
+                            }
+                        }
+                        label("打开链接")
+                    }
+                }
+            } else {
+                Button {
+                    preview = local
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let thumbnail { picture(Image(uiImage: thumbnail)) }
+                        label(failed ? "附件已失效或无法读取" : local == nil ? "正在读取…" : "点按预览")
+                    }
+                }
+                .disabled(local == nil)
+                .quickLookPreview($preview)
+                .task(id: file.id) { await load() }
+                if let local {
+                    ShareLink(item: local) { Label("分享或存储", systemImage: "square.and.arrow.up") }
+                        .font(.caption)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Palette.ink)
+    }
+
+    private func picture(_ image: Image) -> some View {
+        image.resizable().scaledToFit()
+            .frame(maxWidth: 235, maxHeight: 260)
+            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 14))
+    }
+
+    private func label(_ detail: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: file.image ? "photo" : "doc")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(file.name).font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Text(detail).font(.caption).foregroundStyle(Palette.dim)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: 235, alignment: .leading)
+        .background(Palette.line.opacity(0.35), in: RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12))
+    }
+
+    @MainActor private func load() async {
+        guard local == nil else { return }
+        let root = URL(fileURLWithPath: NearEngine.shared.workspacePath, isDirectory: true)
+        let result = await Task.detached(priority: .utility) { [file] () -> (URL, UIImage?)? in
+            guard let url = try? file.localURL(workspace: root) else { return nil }
+            guard file.image, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (url, nil) }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                           kCGImageSourceCreateThumbnailWithTransform: true,
+                                           kCGImageSourceThumbnailMaxPixelSize: 720]
+            let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            return (url, thumb.map { UIImage(cgImage: $0) })
+        }.value
+        guard !Task.isCancelled else { return }
+        local = result?.0
+        thumbnail = result?.1
+        failed = result == nil
+    }
+}
