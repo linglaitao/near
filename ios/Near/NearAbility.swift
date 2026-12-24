@@ -509,18 +509,23 @@ enum NearAbilityRegistry {
 
     static let phoneTap = NearAbility(
         name: "phone_tap",
-        summary: "在这台 iPhone 的屏幕上点一下。坐标是屏幕点坐标，左上角是 0,0。",
+        summary: "先调用 phone_screenshot，再用返回的 frame 点一下。左上角为 0,0，坐标用点，每张图 30 秒内限一次。",
         params: [
+            NearParam("frame", summary: "phone_screenshot 返回的帧号", required: true),
             NearParam("x", kind: .integer, summary: "横坐标", required: true),
             NearParam("y", kind: .integer, summary: "纵坐标", required: true)
         ]
     ) { a, done in
-        guard let x = a.int("x"), let y = a.int("y") else {
-            done("缺少参数 x 或 y", true); return
+        guard let frame = a.str("frame") else {
+            done("请先调用 phone_screenshot 并传入返回的 frame", true); return
+        }
+        guard let x = a.int("x"), let y = a.int("y"),
+              a.num("x") == Double(x), a.num("y") == Double(y) else {
+            done("x 和 y 必须是整数点坐标", true); return
         }
         Task { @MainActor in
             do {
-                let r = try await ICTRLClient.tap(ICTRLClient.defaultHost, x: x, y: y)
+                let r = try await NearPhoneControl.shared.perform(.tap(x, y, frame: frame))
                 done(NearSupport.jsonText(r), false)
             } catch {
                 done(error.localizedDescription, true)
@@ -536,7 +541,7 @@ enum NearAbilityRegistry {
         guard let b = a.str("bundle") else { done("缺少参数 bundle", true); return }
         Task { @MainActor in
             do {
-                let r = try await ICTRLClient.launchApp(ICTRLClient.defaultHost, bundleId: b)
+                let r = try await NearPhoneControl.shared.perform(.launch(b))
                 done(NearSupport.jsonText(r), false)
             } catch {
                 done(error.localizedDescription, true)
@@ -546,32 +551,14 @@ enum NearAbilityRegistry {
 
     static let phoneScreenshot = NearAbility(
         name: "phone_screenshot",
-        summary: "截一张这台 iPhone 的当前屏幕，存成文件并返回路径。"
+        summary: "截取当前屏幕并返回文件路径。前台稳定且已解锁时同时返回 phone_tap 用的一次性 frame 和屏幕点尺寸。"
     ) { _, done in
         Task { @MainActor in
             do {
-                let data = try await ICTRLClient.screenshot(ICTRLClient.defaultHost)
                 let dir = URL(fileURLWithPath: NearEngine.shared.workspacePath)
                     .appendingPathComponent("screenshots", isDirectory: true)
-                // 秒级时间戳 + 随机尾巴：同一秒截两张会撞名，后一张覆盖前一张，
-                // 模型拿到同一个路径还以为看了两屏
-                let salt = String(format: "%04x", Int.random(in: 0..<0x10000))
-                let name = "shot-\(Int(Date().timeIntervalSince1970))-\(salt).jpg"
-                let url = dir.appendingPathComponent(name)
-                // 写文件丢后台：一屏 JPEG 几 MB，主线程写就是一次卡顿
-                let written: Result<Int, Error> = await Task.detached(priority: .utility) {
-                    do {
-                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                        try data.write(to: url)
-                        return .success(data.count)
-                    } catch {
-                        return .failure(error)
-                    }
-                }.value
-                switch written {
-                case .success(let n): done("截好了：\(url.path)（\(n) 字节）", false)
-                case .failure(let e): done("写文件失败：\(e.localizedDescription)", true)
-                }
+                let result = try await NearPhoneControl.shared.screenshot(directory: dir)
+                done(result, false)
             } catch {
                 done(error.localizedDescription, true)
             }
