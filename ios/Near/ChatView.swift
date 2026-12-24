@@ -271,7 +271,6 @@ struct ChatView: View {
                     }
             )
         .onAppear {
-            NearMotion.shared.start()
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
@@ -416,7 +415,6 @@ struct ChatView: View {
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
             GazeTracker.shared.uninstall()
-            NearMotion.shared.stop()
         }
         .fullScreenCover(isPresented: $showEngineUI) {
             EngineWebPage(engine: engine, close: { showEngineUI = false })
@@ -942,7 +940,7 @@ struct ChatView: View {
                     Text(store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中")
                         .font(.caption).foregroundStyle(Palette.dim)
                 }
-                Text(store.busy ? faceStatus : "待命中")
+                Text(faceStatus.isEmpty ? "待命中" : faceStatus)
                     .font(.caption).foregroundStyle(Palette.dim).lineLimit(1)
             }
             .foregroundStyle(Palette.ink)
@@ -963,6 +961,7 @@ struct ChatView: View {
     /// 而底部那一行跟输入条挤在一起、跑起来还一直跳 —— 主人说的
     /// 「正在跑跳秒」就是这个。现在只在这儿显示一次，底部那行不再写正在跑
     private var faceStatus: String {
+        if ear.recognizingOnDevice && !store.busy { return "iPhone 端上识别中" }
         guard store.busy else { return "" }
         let head = store.characterPhase == "tool" ? "工作中" : "思考中"
         // 用时只在引擎真给了时间戳时才写（`elapsedKnown`）；不给就不写，

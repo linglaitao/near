@@ -230,8 +230,6 @@
     thinking: ["圈圈眼", "晕晕", "屑屑眼", "前倾", "问号", "呆呆眼"],
     writing: ["屑屑眼", "黑框眼镜", "前倾", "单边马尾", "圆眼镜"],
     surprised: ["感叹号", "问号", "晕晕", "＞＜", "圈圈眼", "流冷汗"],
-    // 被晃晕了（陀螺仪联动，见 dshNear.dizzy）
-    dizzy: ["晕晕", "圈圈眼", "＞＜"],
     neutral: []
   };
 
@@ -251,7 +249,6 @@
     thinking:  { cheek: 0.06, squint: 0.22, tilt:  6.8, mouth: -0.18, brow:  0.34 },
     writing:   { cheek: 0.06, squint: 0.30, tilt: -3.0, mouth: -0.05, brow:  0.24 },
     surprised: { cheek: 0.20, squint: 0.04, tilt:  0.0, mouth:  0.58, brow:  0.78 },
-    dizzy:     { cheek: 0.24, squint: 0.60, tilt:  0.0, mouth: -0.30, brow: -0.10 },
     neutral:   { cheek: 0,    squint: 0,    tilt:  0,   mouth:  0,    brow:  0 }
   };
   var EMO_ZERO = EMO.neutral;
@@ -495,7 +492,6 @@
   }
 
   function setEmotion(tag) {
-    lastMoodTag = tag || "neutral";
     if (!tag) { emoTo = EMO_ZERO; setExpr(null); return true; }
     var list = EMOTION[tag];
     if (!list) { emoTo = EMO_ZERO; return setExpr(tag); }   // 直接传表情名也认
@@ -744,10 +740,6 @@
   /* ---------- 交互：视线 / 摸她 ---------- */
   var gazeTX = 0, gazeTY = 0, gazeX = 0, gazeY = 0, lastMove = 0;
   var touchedAt = 0, touchCount = 0, touchWindow = 0;
-  // 陀螺仪联动：dizzy(秒) 之后到现在为止都算「晕着」（tickPose 里加摆）
-  // lastMoodTag / dizzyBackTag：晕完只还原「自己当初那张脸」——期间要是被
-  // 别的情绪（state 切换、react）改过，就不能再盖回去（GPT 复审点的）
-  var dizzyUntil = 0, dizzyOn = false, lastMoodTag = "neutral", dizzyBackTag = "neutral";
 
   function pointAt(clientX, clientY) {
     // nativeGaze：原生在驱动视线时，网页这套就不接了 ——
@@ -1094,14 +1086,6 @@
       var now = performance.now();
       var t = now / 1000;
 
-      // **晕完了自己恢复表情。** dizzy(秒) 把表情换成「晕晕」，
-      // 到点要按当前状态把脸换回来（不然会一直晕着）
-      var wasDizzy = dizzyOn;
-      dizzyOn = now < dizzyUntil;
-      if (wasDizzy && !dizzyOn && lastMoodTag === "dizzy") {
-        setEmotion(dizzyBackTag);
-      }
-
       if (now - lastMove > 6000) { gazeTX *= 0.97; gazeTY *= 0.97; }
 
       // 没人理就自己瞟一眼别处。原来 2.6~6.4 秒一次，太勤了 ——
@@ -1168,15 +1152,6 @@
       var bz = Math.sin(t * fr.body * 0.7 + ph.z) * 2.4;
       var hx = gazeX * 4.0;
       var hz = -gazeX * 1.8;
-
-      // **被晃晕的摆**：脑袋左右画圈、身子跟着晃（dshNear.dizzy 开了才有）
-      if (dizzyOn) {
-        var dk = Math.min(1, (dizzyUntil - now) / 600);
-        ax += Math.sin(t * 9.5) * 9 * dk;
-        ay += Math.cos(t * 8.5) * 4 * dk;
-        az += Math.sin(t * 7.3) * 10 * dk;
-        bx += Math.sin(t * 8.1) * 4 * dk;
-      }
 
       setP("ParamAngleX", ax);
       setP("ParamAngleY", ay);
@@ -1515,24 +1490,6 @@
       gazeTX = Math.max(-1, Math.min(1, (x / 500) - 1));
       gazeTY = Math.max(-1, Math.min(1, (y / 500) - 1));
       lastMove = performance.now();
-      return true;
-    },
-    // **陀螺仪倾角**（NearMotion.swift 30fps 推）：x/y 是 -1..1，跟 gaze 各自独立走
-    // 同一套 gazeTX/gazeTY —— 手机往哪边歪，她的视线就往哪边偏
-    tilt: function (x, y) {
-      gazeTX = Math.max(-1, Math.min(1, +x || 0));
-      gazeTY = Math.max(-1, Math.min(1, +y || 0));
-      lastMove = performance.now();
-      return true;
-    },
-    // **被晃晕了**：晕 sec 秒（表情换「晕晕」+ 脑袋画圈晃），到点自己恢复
-    // 只还记得住「晕之前那张脸」——期间情绪被别的调用改过就不抢回来
-    dizzy: function (sec) {
-      var d = sec == null ? 3 : Math.max(0.5, Math.min(8, +sec || 3));
-      dizzyBackTag = (lastMoodTag && lastMoodTag !== "dizzy") ? lastMoodTag : "neutral";
-      dizzyUntil = performance.now() + d * 1000;
-      dizzyOn = true;
-      setEmotion("dizzy");
       return true;
     },
     // 摸她：带表情和自动收回，跟手不算

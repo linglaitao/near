@@ -11,8 +11,7 @@ import SwiftUI
 //   3. 登记了，但引擎那头没连上 / 没把工具列出去
 //
 // 所以这页除了列清单，还要**实时自测**：点一下就连自己的 `/mcp`，走一次真实
-// `initialize` + `tools/list`，把引擎那边**真正会看到**的名字拉回来跟本地表对。
-// 对不上就在这儿说清楚，别让主人自己去猜。
+// initialize + tools/list，检查 device 总入口或旧版逐项工具。
 //
 // 规矩：**只报测出来的东西。** 没测就是「没测」，不是「应该没问题」。
 
@@ -29,6 +28,10 @@ struct ToolListPage: View {
     @State private var expanded: Set<String> = []
 
     private var local: [NearAbility] { NearAbilityRegistry.all }
+    private var viaDevice: Bool {
+        remoteNames?.contains(NearAbilityRegistry.deviceName) ?? true
+    }
+
 
     var body: some View {
         VStack(spacing: 18) {
@@ -59,7 +62,7 @@ struct ToolListPage: View {
                 capabilityGroup(g.title, g.list)
             }
 
-            Text("能力表是唯一真相源：这里没有的，模型根本看不见 —— 不是「调用失败」，是「这事它不会」。")
+            Text("这里列出本机支持的命令。展开可查看调用方式和参数。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,29 +110,19 @@ struct ToolListPage: View {
                 .disabled(checking)
             }
 
-            // 对不上就摆出来：差哪几条，一眼能看见。
-            //
-            // **比对用裸名，不用公开名。** 这一点我搞错过一次，全页红叉：
-            // 自测是**直连我们自己 App 的 `/mcp`**（`NearMCPServer`），完全没经过
-            // 引擎。引擎那层 `mcp__<serverName>__<rawName>` 的重命名发生在它自己
-            // 拉完列表之后 —— 我们这儿拿回来的永远是不带前缀的裸名。
-            // 拿公开名去比裸名列表，就是一条都对不上，每条都标红。
-            //
-            // 所以这段能证明的是：**App 里的 MCP 端点活着，而且这 N 条它都列得出来**。
-            // 它证明不了的是：引擎有没有连上、有没有把这 N 条都注册进工具表 ——
-            // 那一步只看引擎自己的日志/模型实际能不能调，页面上不能假装能测到
+            // 自测直连 App，返回裸名。device 统一分发本地命令，旧端点才逐项比对。
             if let remote = remoteNames {
                 let got = Set(remote)
-                let missing = local.map { $0.name }.filter { !got.contains($0) }.sorted()
+                let missing: [String] = got.contains(NearAbilityRegistry.deviceName) ? []
+                    : local.map { $0.name }.filter { !got.contains($0) }.sorted()
                 if !missing.isEmpty {
                     Text("这个端点没列出：\(missing.joined(separator: "、"))")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.failDeep)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    // **说清这只是"到端点"为止。** 全绿不等于 AI 能用 ——
-                    // 引擎那一段没有接口能问，谁在这页上写「AI 能用」都是编的
-                    Text("端点自测通过：这 \(local.count) 条都在 App 的 /mcp 上列得出来。")
+                    Text(viaDevice ? "端点自测通过，\(local.count) 条能力均经 device 调用。"
+                                   : "端点自测通过，已列出全部 \(local.count) 条能力。")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.okText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -267,10 +260,7 @@ struct ToolListPage: View {
 
     private func abilityRow(_ a: NearAbility) -> some View {
         let open = expanded.contains(a.name)
-        // 这个端点列没列出这条。**用裸名比** —— 自测直连 App 自己的 `/mcp`，
-        // 不经过引擎，拿回来的就是裸名（引擎的重命名在它自己那层做，
-        // 见 `dsh-mcp-client/lib/index.js:97`）
-        let delivered: Bool? = remoteNames.map { $0.contains(a.name) }
+        let delivered = remoteNames.map { viaDevice || $0.contains(a.name) }
         return Button {
             if open { expanded.remove(a.name) } else { expanded.insert(a.name) }
         } label: {
@@ -298,14 +288,11 @@ struct ToolListPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
 
-                // **展开时把「模型那边该用什么名字调」写出来。**
-                //
-                // 引擎给模型的公开名是 `mcp__<serverName>__<rawName>`
-                // （`dsh-mcp-client/lib/index.js:97`），跟这儿的裸名不是一回事。
-                // 模型照着裸名去搜工具表会搜不到，然后跟主人说「没有这个工具」——
-                // 这一行就是为了让人一眼看出这俩是什么关系
                 if open {
-                    Text("模型用它调：\(Self.publicName(a.name))")
+                    let call = viaDevice
+                        ? "\(Self.publicName(NearAbilityRegistry.deviceName))(name: \"\(a.name)\", args: {…})"
+                        : Self.publicName(a.name)
+                    Text("模型用它调：\(call)")
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(Palette.tagText)
                         .fixedSize(horizontal: false, vertical: true)

@@ -57,7 +57,7 @@ final class NearEar: ObservableObject {
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var recognition: SFSpeechRecognitionTask?
+    @Published private var recognition: SFSpeechRecognitionTask?
     private var callback: ((String) -> Void)?
     private var onPartial: ((String) -> Void)?
     private var tapped = false
@@ -66,7 +66,8 @@ final class NearEar: ObservableObject {
     private var generation = 0
     private var silence: DispatchWorkItem?
     private var prefix = ""
-    private var paused = false
+    @Published private var paused = false
+    var recognizingOnDevice: Bool { isListening && !paused && recognition != nil }
     private var authorized = false
     private var backup: LingqueInput?
     private var feed: NativeSpeechFeed?
@@ -182,7 +183,6 @@ final class NearEar: ObservableObject {
             }
             if continuous { continuousHint = "正在听，说完一句自动发送" }
             guard local, let service else { useCloud(key, reason: "端上识别不可用"); return }
-            notice = "正在使用 iPhone 端上识别"
             recognition = service.recognitionTask(with: input) { [weak self] result, error in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token, !self.cloud else { return }
