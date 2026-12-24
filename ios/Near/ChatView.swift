@@ -81,7 +81,10 @@ struct ChatView: View {
     /// 上下文用量明细那张 sheet（顶栏胶囊点开）
     @State private var showUsageSheet = false
     /// 后台任务名单那一页（点状态行胶囊打开）
-    @State private var showJobsSheet = false
+    private var showJobsSheet: Bool {
+        get { store.showJobsSheet }
+        nonmutating set { store.showJobsSheet = newValue }
+    }
     @State private var showModePanel = false
     @State private var showWorkspacePicker = false
     /// 加号面板里「模型」「访问模式」就地展开，不跳设置页
@@ -176,7 +179,10 @@ struct ChatView: View {
     @State private var showCamera = false
     @State private var photoItem: PhotosPickerItem? = nil
     /// 已经挂上来、还没发出去的东西
-    @State private var attachments: [Attachment] = []
+    private var attachments: [Attachment] {
+        get { store.draftAttachments }
+        nonmutating set { store.draftAttachments = newValue }
+    }
     @Namespace private var plusNS
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
@@ -605,7 +611,12 @@ struct ChatView: View {
             ZStack {
                 StudioWallpaper().ignoresSafeArea()
                 VStack(spacing: 0) {
-                    StudioDesktop(store: store, showTasks: $showJobsSheet, settings: openSettings,
+                    StudioDesktop(store: store, showTasks: Binding(
+                        get: { store.showJobsSheet },
+                        set: { value in
+                            if store.showJobsSheet && !value { chatZoom = false }
+                            store.showJobsSheet = value
+                        }), settings: openSettings,
                                   rename: { renameDraft = store.sessionName; showRename = true },
                                   browse: expandProjection) { id in
                         studioTasks(id)

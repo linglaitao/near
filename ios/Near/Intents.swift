@@ -82,8 +82,10 @@ struct NewSessionIntent: AppIntent {
     static var supportedModes: IntentModes { .foreground(.immediate) }
     static var openAppWhenRun: Bool { true }
 
+    @MainActor
     func perform() async throws -> some IntentResult {
         AppBus.shared.pendingNewSession = true
+        NotificationCenter.default.post(name: .nearAskQueued, object: nil)
         return .result()
     }
 }
@@ -97,8 +99,24 @@ struct OpenEngineIntent: AppIntent {
     static var supportedModes: IntentModes { .foreground(.immediate) }
     static var openAppWhenRun: Bool { true }
 
+    @MainActor
     func perform() async throws -> some IntentResult {
         AppBus.shared.pendingOpenEngine = true
+        NotificationCenter.default.post(name: .nearAskQueued, object: nil)
+        return .result()
+    }
+}
+
+struct OpenTasksIntent: AppIntent {
+    static var title: LocalizedStringResource = "查看任务进度"
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var openAppWhenRun: Bool { true }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppBus.shared.pendingTasks = true
+        NotificationCenter.default.post(name: .nearAskQueued, object: nil)
         return .result()
     }
 }
@@ -116,19 +134,51 @@ struct ToggleTorchIntent: AppIntent {
     static var openAppWhenRun: Bool { false }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let device = AVCaptureDevice.default(for: .video)
-        guard let device, device.hasTorch else {
-            return .result(dialog: "这台设备没有手电")
+        .result(dialog: Self.setTorch(nil))
+    }
+
+    static func setTorch(_ requested: Bool?) -> IntentDialog {
+        guard let device = AVCaptureDevice.default(for: .video), device.hasTorch else {
+            return "这台设备没有手电"
         }
-        let want = device.torchMode != .on
         do {
             try device.lockForConfiguration()
-            device.torchMode = want ? .on : .off
-            device.unlockForConfiguration()
-            return .result(dialog: want ? "开着了" : "关了")
+            defer { device.unlockForConfiguration() }
+            let want = requested ?? (device.torchMode != .on)
+            let mode: AVCaptureDevice.TorchMode = want ? .on : .off
+            if device.torchMode != mode {
+                guard device.isTorchModeSupported(mode), !want || device.isTorchAvailable else {
+                    return "手电暂时不可用"
+                }
+                device.torchMode = mode
+            }
+            guard device.torchMode == mode else { return "手电状态没有切换，请再试一次" }
+            return want ? "开着了" : "关了"
         } catch {
-            return .result(dialog: "没拧动，进 App 试试")
+            return "没拧动，进 App 试试"
         }
+    }
+}
+
+struct TorchOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开手电筒"
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+    static var openAppWhenRun: Bool { false }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        .result(dialog: ToggleTorchIntent.setTorch(true))
+    }
+}
+
+struct TorchOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭手电筒"
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+    static var openAppWhenRun: Bool { false }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        .result(dialog: ToggleTorchIntent.setTorch(false))
     }
 }
 
@@ -159,10 +209,22 @@ struct NearShortcuts: AppShortcutsProvider {
             systemImageName: "bolt.horizontal.circle"
         )
         AppShortcut(
-            intent: ToggleTorchIntent(),
-            phrases: ["用\(.applicationName)开手电", "用\(.applicationName)关手电"],
-            shortTitle: "手电筒",
+            intent: OpenTasksIntent(),
+            phrases: ["查看\(.applicationName)任务进度"],
+            shortTitle: "任务进度",
+            systemImageName: "checklist"
+        )
+        AppShortcut(
+            intent: TorchOnIntent(),
+            phrases: ["用\(.applicationName)开手电"],
+            shortTitle: "开手电",
             systemImageName: "flashlight.on.fill"
+        )
+        AppShortcut(
+            intent: TorchOffIntent(),
+            phrases: ["用\(.applicationName)关手电"],
+            shortTitle: "关手电",
+            systemImageName: "flashlight.off.fill"
         )
     }
 }
@@ -278,11 +340,13 @@ final class AppBus {
     var pendingNewSession = false
     var pendingAsk: String?
     var pendingOpenEngine = false
+    var pendingTasks = false
     /// 深链进来的目标设置页
     var pendingSettings: String?
 
-    func drain() -> (newSession: Bool, ask: String?, openEngine: Bool, settings: String?) {
-        let r = (pendingNewSession, pendingAsk, pendingOpenEngine, pendingSettings)
+    func drain() -> (newSession: Bool, ask: String?, openEngine: Bool, settings: String?, tasks: Bool) {
+        let r = (pendingNewSession, pendingAsk, pendingOpenEngine, pendingSettings, pendingTasks)
+        pendingTasks = false
         pendingNewSession = false
         pendingAsk = nil
         pendingOpenEngine = false

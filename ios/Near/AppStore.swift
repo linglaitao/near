@@ -47,6 +47,12 @@ final class AppStore: ObservableObject {
     /// 前端不再 append / replace 自己拼的消息（乐观更新那条例外，见 `optimistic`）
     @Published var items: [ChatItem] = []
     @Published var input: String = ""
+    @Published var draftAttachments: [Attachment] = []
+    @Published var showJobsSheet = false
+
+    var hasExternalEntryDraft: Bool {
+        !input.isEmpty || !draftAttachments.isEmpty || !pendingImages.isEmpty
+    }
     /// 引擎正在跑（或正等人类回答）。**从 `EngineRunState` 推出来**，
     /// 不再靠前端 setState("incoming"/"thinking"/"writing") 自己猜
     @Published var busy: Bool = false

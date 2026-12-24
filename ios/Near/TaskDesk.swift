@@ -38,7 +38,7 @@ final class TaskDesk: ObservableObject {
     @Published private(set) var reports: [String: TaskReport] = [:]
     @Published private(set) var warning = ""
     @Published private(set) var dispatching = false
-    private var reading = Set<String>()
+    private var reading = Set<UUID>()
     private var writable = true
     var bookmarks: [Bookmark] { archive.bookmarks }
     var lessons: [Lesson] { archive.lessons }
@@ -126,14 +126,16 @@ final class TaskDesk: ObservableObject {
     }
 
     func refresh(_ id: String) async {
-        guard let item = bookmarks.first(where: { $0.id == id }), reading.insert(id).inserted else { return }
-        defer { reading.remove(id) }
+        // 编辑会生成新 key。旧请求仍在读时，新版本也应能刷新。
+        guard let item = bookmarks.first(where: { $0.id == id }), reading.insert(item.key).inserted else { return }
+        defer { reading.remove(item.key) }
         do {
             var events: [EngineSessionEvent] = []
             var before: Int?
             for _ in 0..<6 {
                 let page = try await EngineHistory.shared.load(sessionId: id, beforeSeq: before, limit: 50)
                 try Task.checkCancellation()
+                guard bookmarks.contains(where: { $0.key == item.key }) else { return }
                 events += page.records.compactMap { EngineSessionEvent(record: $0) }
                 if before == nil, reports[id]?.sequence == item.cursor,
                    events.compactMap(\.seq).max() == item.cursor { return }
@@ -163,7 +165,9 @@ final class TaskDesk: ObservableObject {
             copy.bookmarks[i].cursor = report.sequence
             save(copy)
         } catch {
-            if !Task.isCancelled { reports[id] = nil }
+            if !Task.isCancelled, bookmarks.contains(where: { $0.key == item.key }) {
+                reports[id] = nil
+            }
         }
     }
 

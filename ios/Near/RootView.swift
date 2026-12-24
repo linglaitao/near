@@ -19,6 +19,7 @@ struct RootView: View {
     @State private var wasBackground = false
     @State private var askTask: Task<Void, Never>?
     @State private var pendingTicket: Int?
+    @State private var newSessionBlocked = false
     /// 回前台那趟对齐（connect + restoreRunningState）的句柄。连续抖动只留最后一次
     @State private var foregroundTask: Task<Void, Never>?
 
@@ -47,6 +48,11 @@ struct RootView: View {
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
         .preferredColorScheme(.light)
+        .alert("已保留当前会话", isPresented: $newSessionBlocked) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("请先处理未发送的文字和附件，或等待当前任务和会话加载结束，再新建会话。")
+        }
         // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
         .onChange(of: tab) { newValue in
             guard newValue == .her else { return }
@@ -161,17 +167,17 @@ struct RootView: View {
         let host = (url.host ?? "").lowercased()
         switch host {
         case "new":
-            store.startNewSession()
-            tab = .chat
+            AppBus.shared.pendingNewSession = true
+            drainBus()
+        case "tasks":
+            AppBus.shared.pendingTasks = true
+            drainBus()
         case "engine":
             AppBus.shared.pendingOpenEngine = true
             drainBus()
         case "settings":
             let key = url.pathComponents.dropFirst().first ?? "home"
-            store.settingsEntry[.more] = key
-            store.settingsNonce[.more, default: 0] += 1
-            tab = .more
-            store.showSessions = false
+            openSettings(key)
         default:
             tab = .chat
         }
@@ -180,7 +186,19 @@ struct RootView: View {
     @MainActor
     private func drainBus() {
         let bus = AppBus.shared.drain()
-        if bus.newSession { store.startNewSession(); tab = .chat }
+        if bus.tasks || bus.newSession {
+            projectionExpanded = false
+            store.showSessions = false
+            tab = .chat
+            store.showJobsSheet = bus.tasks
+        }
+        if bus.newSession {
+            if store.hasExternalEntryDraft || store.busy || store.openingSession != nil {
+                newSessionBlocked = true
+            } else {
+                store.startNewSession()
+            }
+        }
         // **意图递过来的话有两个入口，都得看。**
         //
         // `AppBus.pendingAsk` 是深链 / 老路径；`AskBridge.takeQuestion()`
@@ -210,7 +228,7 @@ struct RootView: View {
                     else { store.debugNotice = reason }
                 }
                 let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
-                guard store.input.isEmpty, store.pendingImages.isEmpty else {
+                guard !store.hasExternalEntryDraft else {
                     reject(draftWarning)
                     return
                 }
@@ -220,7 +238,25 @@ struct RootView: View {
                 }
                 if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
                 if !target.isEmpty, target != store.sessionId {
+                    if !EngineState.shared.sessions.contains(where: { $0.id == target }) {
+                        await EngineState.shared.refreshSessions(force: true)
+                        guard !Task.isCancelled else { return }
+                        if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+                        guard store.sessionGeneration == generation else {
+                            reject("会话已切换，问题没有发送。")
+                            return
+                        }
+                        guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
+                    }
+                    guard !store.busy else {
+                        reject("当前任务还在执行，未切换到快捷指令会话。")
+                        return
+                    }
                     guard let row = EngineState.shared.sessions.first(where: { $0.id == target }) else {
+                        if EngineState.shared.lastError != nil {
+                            reject("暂时无法读取会话列表，请检查引擎连接后再试。")
+                            return
+                        }
                         reject("找不到指定的快捷指令会话，请刷新会话列表或重新选择。")
                         return
                     }
@@ -237,11 +273,11 @@ struct RootView: View {
                     reject("会话已切换，问题没有发送。")
                     return
                 }
-                if let error = store.historyError, opening != nil {
+                if let error = store.historyError, opening != nil || !target.isEmpty {
                     reject("会话加载失败：\(error)")
                     return
                 }
-                guard store.input.isEmpty, store.pendingImages.isEmpty else {
+                guard !store.hasExternalEntryDraft else {
                     reject(draftWarning)
                     return
                 }
@@ -249,12 +285,8 @@ struct RootView: View {
                 store.send(siriTicket: ticket)
             }
         }
-        if bus.openEngine { AppBus.shared.pendingOpenEngine = false; tab = .chat }
-        if let s = bus.settings {
-            store.settingsEntry[.more] = s
-            store.settingsNonce[.more, default: 0] += 1
-            tab = .more
-        }
+        if bus.openEngine { openSettings("engine") }
+        if let s = bus.settings { openSettings(s) }
     }
 
     private var tabs: some View {
@@ -360,6 +392,8 @@ struct RootView: View {
     }
 
     private func openSettings(_ key: String) {
+        projectionExpanded = false
+        store.showJobsSheet = false
         // 角色那页归「角色」这个 tab，其余都进设置。
         // 以前这里把 key 直接丢了，所以不管点什么都是首页 —— 点「模型」永远到不了模型页
         let target: AppTab = (key == "character") ? .look : .more

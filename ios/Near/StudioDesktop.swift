@@ -131,6 +131,9 @@ struct StudioDesktop<Tasks: View>: View {
             taskbar
         }
         .font(.studio(12)).foregroundStyle(StudioPalette.ink).buttonStyle(StudioPress())
+        .onAppear {
+            if showTasks { open(.tasks); showTasks = false }
+        }
         .onChange(of: showTasks) { value in
             if value { open(.tasks); showTasks = false }
         }
