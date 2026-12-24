@@ -17,6 +17,8 @@ struct RootView: View {
     /// 上一次真正在后台过（`inactive` 不算）。下拉通知中心、来电、切 App 过程中
     /// 都会先 `.inactive` 再 `.active`，那不是「回前台」，不该触发重连
     @State private var wasBackground = false
+    @State private var askTask: Task<Void, Never>?
+    @State private var pendingTicket: Int?
     /// 回前台那趟对齐（connect + restoreRunningState）的句柄。连续抖动只留最后一次
     @State private var foregroundTask: Task<Void, Never>?
 
@@ -185,22 +187,66 @@ struct RootView: View {
         // 是 Siri 意图那条（它还要在同一处等回复）。以前只读前者，
         // 从 Siri 说的那句话到这儿就丢了
         let fromIntent = AskBridge.shared.takeQuestion()
-        if let ask = fromIntent ?? bus.ask, !ask.isEmpty {
-            // 设置里挑了「快捷指令会话」、且不是当前这条 → 先切过去再发
-            let target = ShortcutSessionStore.target
-            if fromIntent != nil, !target.isEmpty, target != store.sessionId,
-               let row = EngineState.shared.sessions.first(where: { $0.id == target }) {
-                store.openEngineSession(row)
-                tab = .chat
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 900_000_000)
-                    store.input = ask
-                    store.send()
+        if let ask = fromIntent?.text ?? bus.ask, !ask.isEmpty {
+            askTask?.cancel()
+            if let previous = pendingTicket {
+                AskBridge.shared.deliver("请求已被新消息替换。", for: previous)
+            }
+            let ticket = fromIntent?.ticket
+            pendingTicket = ticket
+            let target = ticket == nil ? "" : ShortcutSessionStore.target
+            let generation = store.sessionGeneration
+            tab = .chat
+            askTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                defer {
+                    if !Task.isCancelled {
+                        pendingTicket = nil
+                        askTask = nil
+                    }
                 }
-            } else {
+                func reject(_ reason: String) {
+                    if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
+                    else { store.debugNotice = reason }
+                }
+                let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
+                guard store.input.isEmpty, store.pendingImages.isEmpty else {
+                    reject(draftWarning)
+                    return
+                }
+                guard store.sessionGeneration == generation else {
+                    reject("会话已切换，问题没有发送。")
+                    return
+                }
+                if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+                if !target.isEmpty, target != store.sessionId {
+                    guard let row = EngineState.shared.sessions.first(where: { $0.id == target }) else {
+                        reject("找不到指定的快捷指令会话，请刷新会话列表或重新选择。")
+                        return
+                    }
+                    store.openEngineSession(row)
+                }
+                // 切换开始时 ID 就已写入，即使 ID 相同也要等加载完成。
+                let openedGeneration = store.sessionGeneration
+                let opening = store.openingSession
+                await opening?.value
+                guard !Task.isCancelled else { return }
+                if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+                guard opening?.isCancelled != true, store.sessionGeneration == openedGeneration,
+                      target.isEmpty || store.sessionId == target else {
+                    reject("会话已切换，问题没有发送。")
+                    return
+                }
+                if let error = store.historyError, opening != nil {
+                    reject("会话加载失败：\(error)")
+                    return
+                }
+                guard store.input.isEmpty, store.pendingImages.isEmpty else {
+                    reject(draftWarning)
+                    return
+                }
                 store.input = ask
-                store.send()
-                tab = .chat
+                store.send(siriTicket: ticket)
             }
         }
         if bus.openEngine { AppBus.shared.pendingOpenEngine = false; tab = .chat }

@@ -155,6 +155,7 @@ final class EngineState: ObservableObject {
     /// `inflight` 上（原来 `loading = true` 跟实际请求之间隔着一段 sync 代码，
     /// force 的调用方没法可靠地等到它）
     private func performRefresh(base: String, token: String) async {
+        guard !Task.isCancelled else { return }
         loading = true
         defer { loading = false }
 
@@ -165,6 +166,7 @@ final class EngineState: ObservableObject {
                                             token: token,
                                             endpoint: "session/list",
                                             args: ["_request": [String: Any]()])
+            guard !Task.isCancelled else { return }
             rawSessionListJSON = reply.text
             let parsed = try Self.parseSessions(reply.value)
             // **列表这份 running 跟 `$events` 那条通知是同一个值**（引擎里都来自
@@ -186,8 +188,11 @@ final class EngineState: ObservableObject {
             // 会话没了就把它的摘要也扔掉，别让缓存无限长
             let alive = Set(sessions.map { $0.id })
             summaries = summaries.filter { alive.contains($0.key) }
+            // 只凭完整回包清理置顶。离线、请求失败或行解析不全时保留用户选择。
+            if parsed.complete { PinStore.shared.prune(keeping: alive) }
             lastError = nil
         } catch {
+            guard !Task.isCancelled else { return }
             lastError = Self.describe(error)
         }
     }
@@ -197,6 +202,7 @@ final class EngineState: ObservableObject {
     /// 引擎重启 / 停止时调：上一轮进程的会话 id 在新进程里根本不存在，
     /// 留着只会让界面显示一堆点进去必然失败的行
     func reset() {
+        inflight?.cancel()
         feedRefreshTask?.cancel()
         feedRefreshTask = nil
         clearSessions()
@@ -338,6 +344,10 @@ final class EngineState: ObservableObject {
             let stamp = row.previewStamp ?? 0
             do {
                 let text = try await EngineHistory.shared.lastMessageSummary(sessionId: row.id)
+                guard !Task.isCancelled else { return }
+                // 取摘要期间会话可能已删除，或者新一轮的摘要已先返回。
+                guard let current = sessions.first(where: { $0.id == row.id }),
+                      (current.previewStamp ?? 0) == stamp else { continue }
                 // **空也缓存**：这一轮引擎那边确实没有可显示的文字（比如报错收尾），
                 // 不缓存的话每次兜底轮询都会为它再拉 70KB
                 summaries[row.id] = SessionSummary(text: text ?? "", stamp: stamp)
@@ -358,6 +368,7 @@ final class EngineState: ObservableObject {
     // MARK: - 解析
 
     private struct Parsed {
+        var complete = true
         var rows: [EngineSessionRow] = []
         var itemKeys: [String] = []
         var projectionKeys: [String] = []
@@ -397,6 +408,7 @@ final class EngineState: ObservableObject {
             }
 
             if let row = parseRow(item) { out.rows.append(row) }
+            else { out.complete = false }
         }
 
         // 字典的 key 顺序本来就不稳定，不排一下的话每次刷新数组都会「变化」，

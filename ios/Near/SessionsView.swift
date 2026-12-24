@@ -157,7 +157,6 @@ struct SessionsView: View {
         await engine.refreshSessions()
         let ids = Array(shownSessions.map { $0.sid }.prefix(Self.collapsedCount))
         await engine.refreshSummaries(ids: ids)
-        PinStore.shared.prune(keeping: Set(engine.sessions.map { $0.id }))
     }
 
     private var navBar: some View {
@@ -241,11 +240,30 @@ struct SessionsView: View {
                 }
 
                 if visibleSessions.isEmpty {
-                    Text(search.isEmpty ? "还没有会话，点右上角那个笔新建一个" : "没有匹配的会话")
-                        .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
-                        .foregroundStyle(Palette.faint)
+                    if engine.loading && engine.sessions.isEmpty {
+                        ProgressView("正在加载会话…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 48)
+                    } else if engine.lastError == nil || !engine.sessions.isEmpty {
+                        let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        VStack(spacing: 8) {
+                            Image(systemName: searching ? "magnifyingglass" : "bubble.left.and.bubble.right")
+                                .font(.title)
+                                .foregroundStyle(Palette.dim)
+                                .accessibilityHidden(true)
+                            Text(searching ? "没有匹配的会话" : "还没有会话")
+                                .font(VisualTheme.isStudio ? .studio() : .headline)
+                                .foregroundStyle(Palette.ink)
+                            Text(searching ? "试试其他关键词，或清空搜索。" : "轻点右上角的写作按钮开始对话。")
+                                .font(VisualTheme.isStudio ? .studio() : .subheadline)
+                                .foregroundStyle(Palette.dim)
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
+                        .padding(.top, 48)
+                        .accessibilityElement(children: .combine)
+                    }
                 } else {
                     ForEach(shownSessions) { s in
                         Button {
@@ -379,6 +397,7 @@ struct SessionsView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
+                .accessibilityHidden(true)
                 .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                 .foregroundStyle(Palette.placeholder)
 
@@ -397,15 +416,16 @@ struct SessionsView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                         .foregroundStyle(Palette.faint)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle())
+                .accessibilityLabel("清空搜索")
             }
         }
         .padding(.leading, 12)
-        .padding(.trailing, search.isEmpty ? 12 : 4)
-        .frame(height: 38)
+        .padding(.trailing, search.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
         .background(
             RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
                 .fill(Palette.cardSoft.opacity(0.9))

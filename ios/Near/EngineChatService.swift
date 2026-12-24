@@ -328,7 +328,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///
     /// 所以这个回调在 `ensureSession` 成功之后立刻发一次，AppStore 收到
     /// 才起兜底。**这是唯一可靠的时刻** —— 别在 send() 里猜
-    var onSessionReady: ((String) -> Void)?
+    var onSessionReady: ((String, String) -> Void)?
 
     private func emitEngineEvent(_ event: EngineSessionEvent) {
         guard let sink = onEngineEvent else {
@@ -590,6 +590,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 这份存的是最新那张，rpc 也用它 —— 这样 HTTP 和 WS 永远同一个 peer
     private var authCookie: String = ""
     private var sessionId: String?
+
+    // 同步记录发送时的绑定。握手、创建会话等异步操作返回后，旧请求不能接管新绑定。
+    private let bindingLock = NSLock()
+    private var bindingGeneration = 0
+
+    private func withBinding<T>(_ generation: Int, _ body: () -> T) throws -> T {
+        bindingLock.lock()
+        defer { bindingLock.unlock() }
+        guard generation == bindingGeneration else { throw CancellationError() }
+        return body()
+    }
     private var socket: URLSessionWebSocketTask?
     /// 每关一次 socket 就 +1。**收尾的那次关闭要认代数** ——
     /// 上一轮的 `onTermination` 是异步排队的，等它跑到时下一轮可能已经把
@@ -1037,16 +1048,18 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 引擎那头要有会话才有地方落消息。优先复用这条 App 会话对应的那一条
     private func ensureSession(_ t: (base: String, token: String),
                                cwd: String,
-                               appSession: String) async throws -> String {
-        if let s = sessionId, !s.isEmpty { return s }
+                               appSession: String, generation: Int) async throws -> String {
         let key = sessionKey(appSession)
         // 复用前先校验工作区：容器换过（重装 / 恢复备份）就作废，重新建一条。
         // 老格式没有分隔符，`unwrappedSession` 直接返回 nil，等于一次性把
         // 之前存下来的死 id 全清掉
-        if let saved = unwrappedSession(UserDefaults.standard.string(forKey: key)) {
+        let existing: String? = try withBinding(generation) {
+            if let s = sessionId, !s.isEmpty { return s }
+            let saved = unwrappedSession(UserDefaults.standard.string(forKey: key))
             sessionId = saved
             return saved
         }
+        if let existing { return existing }
 
         // **必须显式传引擎自己的 workspace**，不能留空。
         //
@@ -1099,21 +1112,24 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             await EngineSettings.shared.prepareDefaultModelForNewSession()
         }.value
 
+        try withBinding(generation) {}
         let value = try await rpc("session/create",
                                   args: ["request": req],
                                   base: t.base)
         if let obj = value as? [String: Any], let sid = obj["sessionId"] as? String {
-            sessionId = sid
-            boundSessionKey = key      // unbind 时照着这个删
-            UserDefaults.standard.set(stampedSession(sid), forKey: key)
-            // **会话自己那个 key 也要写一条。**
-            //
-            // 下一轮 `AppStore` 传进来的 `appSession` 已经是这个 `sid` 了
-            // （见 `appSessionKey`）—— 这边只写了 `pending` 那一条的话，
-            // 第二轮按 `sid` 查映射查不到，`ensureSession` 就再 `session/create`
-            // 一条新的。表现是：第二条消息进了一个**全新的空会话**，
-            // 上下文没了，而且新会话建失败时直接「服务器发出错误的响应」
-            UserDefaults.standard.set(stampedSession(sid), forKey: sessionKey(sid))
+            try withBinding(generation) {
+                sessionId = sid
+                boundSessionKey = key      // unbind 时照着这个删
+                UserDefaults.standard.set(stampedSession(sid), forKey: key)
+                // **会话自己那个 key 也要写一条。**
+                //
+                // 下一轮 `AppStore` 传进来的 `appSession` 已经是这个 `sid` 了
+                // （见 `appSessionKey`）—— 这边只写了 `pending` 那一条的话，
+                // 第二轮按 `sid` 查映射查不到，`ensureSession` 就再 `session/create`
+                // 一条新的。表现是：第二条消息进了一个**全新的空会话**，
+                // 上下文没了，而且新会话建失败时直接「服务器发出错误的响应」
+                UserDefaults.standard.set(stampedSession(sid), forKey: sessionKey(sid))
+            }
             return sid
         }
         throw EngineChatError.noSession
@@ -1185,10 +1201,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 返回 nil = 发出去了；返回字符串 = 为什么没插上（原文给人看）。
     /// 注意「发出去了」等于引擎收下了这条 prompt，**不等于它已经读了** ——
     /// 正在生成的那一段跑完它才会看到，这是 steer 的语义，不是缺陷
+    @MainActor
     func steer(text: String, images: [EngineImage] = [],
                requestId: String) async -> String? {
         guard let t = target else { return "引擎没起来" }
-        guard let sid = sessionId, !sid.isEmpty else { return "还没有会话，这句话只能当新消息发" }
+        let (generation, current) = bindingLock.withLock { (bindingGeneration, sessionId) }
+        guard let sid = current, !sid.isEmpty else { return "还没有会话，这句话只能当新消息发" }
 
         do {
             _ = try await rpc("session/prompt", args: [
@@ -1213,7 +1231,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // **判据走 `sessionIsGone`**，别在这儿再写一遍字符串匹配：
             // 两处口径分家的话，一条会清、一条不清，最难查
             if Self.sessionIsGone(error) {
-                sessionId = nil
+                try? withBinding(generation) { sessionId = nil }
                 boundAuth = nil
                 authCookie = ""
                 return "会话失效了（\(msg)），下一句会重开会话"
@@ -1232,6 +1250,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 声明在 Task 里面的话那个闭包看不见（作用域出不去）；
             // 用裸 `var` 又是跨任务共享可变状态。盒子是引用类型，捕获得住
             let genBox = SocketGenBox()
+            let generation = bindingLock.withLock { bindingGeneration }
             let task = Task {
                 do {
                     // 这一轮 socket 归我们，重连别来抢（收尾时会放开 streaming）
@@ -1245,12 +1264,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     try await handshake(t)
                     // 工作目录交给引擎自己定：它认的是虚拟文件系统里的路径，
                     // 我们这边给不了对的话（详见 `ensureSession` 里的注释）
-                    let sid = try await ensureSession(t, cwd: "", appSession: appSession)
+                    let sid = try await ensureSession(t, cwd: "", appSession: appSession, generation: generation)
 
                     // **id 到手了，通知界面。** 兜底轮询要它才能开工 ——
                     // 空串送去 `session/wait` 会被引擎回
                     // `cannot encode an empty path segment`
-                    onMain { [weak self] in self?.onSessionReady?(sid) }
+                    onMain { [weak self] in self?.onSessionReady?(sid, requestId) }
 
                     // 接管 socket：重连泵可能正占着它，先停掉
                     stopIdlePump()
@@ -1329,6 +1348,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     let reqId = requestId
                     let content = Self.promptContent(text: text, images: images)
                     func postPrompt(_ sid: String) async throws {
+                        try withBinding(generation) {}
                         _ = try await rpc("session/prompt", args: [
                             "request": [
                                 "kind": "user",
@@ -1355,12 +1375,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         //   · 其余（5xx / 回包不对 / 通道抖）
                         //     → 会话不动，直接把原因抛给界面，让主人自己再发一次
                         guard Self.sessionIsGone(error) else { throw error }
-                        sessionId = nil
-                        UserDefaults.standard.removeObject(forKey: sessionKey(appSession))
+                        try withBinding(generation) {
+                            sessionId = nil
+                            UserDefaults.standard.removeObject(forKey: sessionKey(appSession))
+                        }
                         // 这里原来写的是 `cwd: cwd` —— 而 `stream()` 压根没有 cwd 参数
                         // （5d9c7f3 把主路径改成 `cwd: ""` 时，catch 里这条漏了），
                         // 从那次提交起这个文件就一直编不过，只是没再打过包
-                        let fresh = try await ensureSession(t, cwd: "", appSession: appSession)
+                        let fresh = try await ensureSession(t, cwd: "", appSession: appSession, generation: generation)
+                        onMain { [weak self] in self?.onSessionReady?(fresh, requestId) }
                         try await postPrompt(fresh)
                     }
 
@@ -1377,7 +1400,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     // 把绑定和 cookie 一起清掉，下一轮重新握。
                     self.boundAuth = nil
                     self.authCookie = ""
-                    self.sessionId = nil
+                    try? self.withBinding(generation) { self.sessionId = nil }
                     self.setConnection(.connecting)
                     continuation.finish(throwing: EngineChatError.unauthorized)
                 } catch {
@@ -1858,6 +1881,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
             // （审批/提问是全种会话共用的），**不清**
         }
+        bindingLock.lock()
+        defer { bindingLock.unlock() }
+        bindingGeneration &+= 1
         sessionId = engineSessionId
         let k = sessionKey(appSession)
         boundSessionKey = k          // unbind 时照着这个删，不去翻整个 UserDefaults
@@ -1922,7 +1948,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     func unbindEngineSession() {
-        sessionId = nil
+        bindingLock.withLock {
+            bindingGeneration &+= 1
+            sessionId = nil
+        }
         // 同 `bindEngineSession`：换会话/新会话都要把订阅状态作废，
         // 而且要让服务端真停那条流（只丢本地 id 它还在跑）
         cancelObserveStream()

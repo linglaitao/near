@@ -168,7 +168,26 @@ final class AppStore: ObservableObject {
     ///
     /// `sessionId` 为空之后，`send()` 会让引擎 `session/create` 出一条新的 ——
     /// **id 由引擎给**，前端不再造
+    private(set) var openingSession: Task<Void, Never>?
+    private var siriRound: (id: String, ticket: Int)?
+    private var activeRoundID: String?
+
+    private(set) var sessionGeneration = 0
+
+    private func invalidateSessionTasks() {
+        sessionGeneration &+= 1
+        openingSession?.cancel()
+        openingSession = nil
+        if let round = siriRound {
+            AskBridge.shared.deliver("会话已切换，无法继续等待回复。", for: round.ticket)
+        }
+        siriRound = nil
+        activeRoundID = nil
+        moodTimer?.cancel()
+    }
+
     private func resetEngineSession() {
+        invalidateSessionTasks()
         items = []
         reducer.reset()
         // 换会话 = 换一条日志，游标必须归零，否则兜底轮询拿旧位置去要新会话的记录
@@ -236,6 +255,7 @@ final class AppStore: ObservableObject {
     /// 冷启动不再走它（见 `init`）：引擎是唯一真相源，恢复一屏应该靠
     /// `openEngineSession` → `session/page`。这里只留给还读本地缓存的入口
     func openSession(_ stored: StoredSession) {
+        invalidateSessionTasks()
         sessionId = stored.id
         sessionName = stored.name
         reducer.reset()
@@ -301,13 +321,19 @@ final class AppStore: ObservableObject {
         // 里 `items` / `historyOldestSeq` / `isEmptySession` 全是 `@Published`。
         // 那就是「后台线程写 @Published」：SwiftUI 就地在后台刷新，
         // 刷到 Live2D 的 `updateUIView` 去调 WebKit，WebKit 直接崩
-        Task { @MainActor in
+        openingSession = Task { @MainActor in
+            defer { if !Task.isCancelled { openingSession = nil } }
+            guard !Task.isCancelled, sessionId == row.id else { return }
             await loadHistoryPage(reset: true)
+            guard !Task.isCancelled, sessionId == row.id else { return }
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
+            guard !Task.isCancelled, sessionId == row.id else { return }
             await refreshPermissionMode()
+            guard !Task.isCancelled, sessionId == row.id else { return }
             // 这条会话在跑哪个 preset（投影 `agentPreset`）
             await EnginePresets.shared.refreshSession(row.id)
+            guard !Task.isCancelled, sessionId == row.id else { return }
             syncAgentPresetName()
             // **进这条会话要先把「在不在跑」对齐引擎。**
             //
@@ -1254,9 +1280,9 @@ final class AppStore: ObservableObject {
         // 以前 AppStore 的 `sessionId` 只有"点开历史会话"那条路会写，
         // 发第一条消息时它是空串 —— 于是兜底轮询拿空串去 `session/wait`，
         // 引擎回 `cannot encode an empty path segment`，每 1.5 秒刷一条
-        svc.onSessionReady = { [weak self] sid in
+        svc.onSessionReady = { [weak self] sid, requestID in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.activeRoundID == requestID else { return }
                 if self.sessionId != sid { self.sessionId = sid }
                 self.startPollBackupIfReady()
             }
@@ -1897,6 +1923,7 @@ final class AppStore: ObservableObject {
             return false
         }) else { return }
 
+        invalidateSessionTasks()
         let keep = Array(items.prefix(through: idx))
         items = keep
         optimistic = optimistic.filter { entry in
@@ -2033,7 +2060,7 @@ final class AppStore: ObservableObject {
     ///
     /// 返回 true = 这条已经被当成指令吃掉了（输入框清空），false = 不是指令 / 不认识
     /// —— 不认识的就让它当普通消息发出去，引擎真要拒也轮不到我们猜
-    private func runSlashCommand(_ text: String) -> Bool {
+    private func runSlashCommand(_ text: String, siriTicket: Int? = nil) -> Bool {
         guard text.hasPrefix("/"), text.count > 1 else { return false }
         self.input = ""
         debugNotice = nil
@@ -2041,6 +2068,7 @@ final class AppStore: ObservableObject {
             guard let self else { return }
             let r = await EngineChatService.shared.runCommand(text)
             // 走提示通道（`approvalNotice` 由 ChatView 的 onChange 接成 toast）
+            if let ticket = siriTicket { AskBridge.shared.deliver(r.text, for: ticket) }
             self.approvalNotice = r.ok ? "指令好了：\(r.text)" : "指令没成：\(r.text)"
         }
         return true
@@ -2062,7 +2090,8 @@ final class AppStore: ObservableObject {
     /// **先画气泡是有账要还的**：引擎收到 steer 之后会把这条当成
     /// `user/message` 推回来，reducer 再画一条 `.me` —— 不登记就会重复。
     /// 登记走 rpcId（跟 `send()` 同一条规矩），不拿文本当键
-    private func steerNow() {
+    private func steerNow(siriTicket: Int? = nil) {
+        let generation = sessionGeneration
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // **调试指令不进插话。** 动作 / 表情 / 状态 / 情绪只喂给角色，
@@ -2090,8 +2119,10 @@ final class AppStore: ObservableObject {
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            guard sessionGeneration == generation else { return }
             let why = await EngineChatService.shared.steer(text: text, images: pictures,
                                                            requestId: reqId)
+            guard sessionGeneration == generation else { return }
             guard let why else {
                 // 进去了。给一句很轻的反馈 —— 主人得知道这句是插进去的，
                 // 不是排到下一轮去了
@@ -2103,6 +2134,9 @@ final class AppStore: ObservableObject {
                     withAnimation(.easeOut(duration: 0.2)) { self?.steerNotice = nil }
                 }
                 return
+            }
+            if let ticket = siriTicket {
+                AskBridge.shared.deliver(why, for: ticket)
             }
             // **没插上：把刚画的那条撤掉。**
             //
@@ -2124,6 +2158,48 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func prepareSend(_ siriTicket: Int?) -> Bool {
+        func reject(_ reason: String) {
+            appendNotice(reason)
+            if let ticket = siriTicket {
+                AskBridge.shared.deliver(reason, for: ticket)
+            }
+        }
+        // 只走本机引擎。云端那条（ChatService）代码留着但不接 ——
+        // 主人要的是真的 Harness：会话、工具、插件全在本机，不偷偷绕回云端。
+        // 引擎没起来就老实说，别假装能聊
+        guard EngineChatService.shared.isAvailable,
+              NearEngine.shared.phase == .running else {
+            reject("本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
+            return false
+        }
+
+        // 引擎活着但通道断了（重连中 / 连接失败）：别假装能发。
+        // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人。
+        //
+        // **但断线时点发送，先给它一次自救机会。**
+        // `scheduleReconnect` 最多试 5 次，打完就 `.offline` 且不再自启 ——
+        // 而 `.offline.blocksSending` 为真，用户从此点发送只会看到一句灰提示，
+        // 永远回不来。网络抖一下（尤其从后台回来）就踩上。
+        // 现在：断着就顺手 `retryConnect()`，然后照实说「在重连，等两秒再发」，
+        // 而不是让那句话烂在框里
+        let link = EngineChatService.shared.connection
+        if link.blocksSending {
+            EngineChatService.shared.retryConnect()
+            reject("通道断着（\(link.label)），正在重连。等两秒再发一次；一直不行就去「设置 → 引擎」看一眼。")
+            return false
+        }
+
+        if busy, let ticket = siriTicket {
+            guard let id = activeRoundID else {
+                reject("目标会话正在运行，暂时无法接收快捷指令，请稍后重试。")
+                return false
+            }
+            siriRound = (id, ticket)
+        }
+        return true
+    }
+
     /// 发一条新消息（新起一轮）。
     ///
     /// **这里只发指令，不画正文**：
@@ -2132,7 +2208,9 @@ final class AppStore: ObservableObject {
     ///   · 忙不忙 → 全靠 `turn/start` / `turn/end`，前端不猜
     ///
     /// **忙的时候不走这儿，走 `steerNow()`** —— 见下面那条注释
-    func send() {
+    func send() { send(siriTicket: nil) }
+
+    func send(siriTicket: Int?) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // **调试指令第一步就拦。**
@@ -2140,9 +2218,12 @@ final class AppStore: ObservableObject {
         // 必须在忙闲分叉之前：动作 / 表情 / 状态 / 情绪这些只喂给角色（本地演出），
         // 不进对话。以前它在 `busy` 分叉之后就晚了 —— 一轮在跑的时候说「表情 happy」
         // 会被当成插话发给模型，它还得回一句"好的我笑了"
-        if handleDebugCommand(text) { return }
+        if handleDebugCommand(text) {
+            if let ticket = siriTicket { AskBridge.shared.deliver(debugNotice ?? "指令已处理。", for: ticket) }
+            return
+        }
         // **斜杠指令**（`/compact` 等）走引擎 commands/execute，不当成聊天发出去
-        if runSlashCommand(text) { return }
+        if runSlashCommand(text, siriTicket: siriTicket) { return }
 
         // 只发图、没打字也要能发出去。
         //
@@ -2152,6 +2233,11 @@ final class AppStore: ObservableObject {
         // `session/page` 看到。这里判一下：busy 但引擎其实没在跑，就是卡住了
         if busy, !runState.isRunning, !runState.blocksInput {
             busy = false
+        }
+        guard prepareSend(siriTicket) else { return }
+        if busy, let ticket = siriTicket {
+            steerNow(siriTicket: ticket)
+            return
         }
         // **忙的时候不是「不能发」，是「插话」。**
         //
@@ -2176,31 +2262,6 @@ final class AppStore: ObservableObject {
 
         // 发消息时把沉下去的底栏叫回来
         if chromeHidden { chromeHidden = false }
-
-        // 只走本机引擎。云端那条（ChatService）代码留着但不接 ——
-        // 主人要的是真的 Harness：会话、工具、插件全在本机，不偷偷绕回云端。
-        // 引擎没起来就老实说，别假装能聊
-        guard EngineChatService.shared.isAvailable,
-              NearEngine.shared.phase == .running else {
-            appendNotice("本机引擎没起来，主人。去「设置 → 引擎」点一下启动，等状态变绿再说话。")
-            return
-        }
-
-        // 引擎活着但通道断了（重连中 / 连接失败）：别假装能发。
-        // 以前没有这一层，断线时点发送只会静默失败，看着像她不理人。
-        //
-        // **但断线时点发送，先给它一次自救机会。**
-        // `scheduleReconnect` 最多试 5 次，打完就 `.offline` 且不再自启 ——
-        // 而 `.offline.blocksSending` 为真，用户从此点发送只会看到一句灰提示，
-        // 永远回不来。网络抖一下（尤其从后台回来）就踩上。
-        // 现在：断着就顺手 `retryConnect()`，然后照实说「在重连，等两秒再发」，
-        // 而不是让那句话烂在框里
-        let link = EngineChatService.shared.connection
-        if link.blocksSending {
-            EngineChatService.shared.retryConnect()
-            appendNotice("通道断着（\(link.label)），正在重连。等两秒再发一次；一直不行就去「设置 → 引擎」看一眼。")
-            return
-        }
 
         isEmptySession = false
         // 发新消息这一刻，按「收起时机」把上一轮的工作步骤折起来。
@@ -2250,7 +2311,11 @@ final class AppStore: ObservableObject {
 
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
+        activeRoundID = reqId
+        if let ticket = siriTicket { siriRound = (reqId, ticket) }
+        let destination = sessionId
         streamTask = Task { @MainActor in
+            guard !Task.isCancelled, sessionId == destination, activeRoundID == reqId else { return }
             var lastWordPing = Date.distantPast
             do {
                 let stream = EngineChatService.shared.stream(text: text,
@@ -2258,7 +2323,7 @@ final class AppStore: ObservableObject {
                                                              images: images,
                                                              requestId: reqId)
                 for try await piece in stream {
-                    if Task.isCancelled { break }
+                    guard !Task.isCancelled, activeRoundID == reqId else { return }
                     // 正文不进这里 —— reducer 已经画好了。这里只借分片的节奏
                     // 让角色的嘴动起来（0.4 秒一次：每个 token 都喊太重）
                     if case .content = piece,
@@ -2268,6 +2333,7 @@ final class AppStore: ObservableObject {
                     }
                 }
             } catch {
+                guard !Task.isCancelled, activeRoundID == reqId else { return }
                 // **错误原文要一个字都别丢。**
                 //
                 // 以前这里只拼又拼一遍 code：`errorDescription` 里已经带着
@@ -2280,9 +2346,14 @@ final class AppStore: ObservableObject {
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
                 appendNotice("断了：\(msg)")
+                if let round = siriRound, round.id == reqId {
+                    AskBridge.shared.deliver(msg, for: round.ticket)
+                }
             }
 
+            guard !Task.isCancelled, activeRoundID == reqId else { return }
             await finishRound()
+            guard !Task.isCancelled, activeRoundID == reqId else { return }
 
             // 末尾的情绪词给角色（气泡里不显示是 reducer 的事，这里只管表情）。
             //
@@ -2301,12 +2372,12 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            // **这一轮说完了，交给 Siri 念。**
-            //
-            // `AskNearIntent` 那边在 `AskBridge.ask` 里等着，没人 `deliver`
-            // 它就只能等到超时、回一句「她没回」。这里把最后一句交出去 ——
-            // 没有等待者的时候 `deliver` 是空操作，不影响正常聊天
-            if let last = lastAssistantText(), !last.isEmpty {
+            // 只回复本轮接到的请求，旧轮次结束时不能抢走下一次 Siri 的回复。
+            activeRoundID = nil
+            if let round = siriRound, round.id == reqId {
+                siriRound = nil
+                let text = lastAssistantText() ?? ""
+                let last = AskBridge.Reply(ticket: round.ticket, text: text.isEmpty ? "这轮没有收到回复。" : text)
                 AskBridge.shared.deliver(last)
             }
         }
@@ -2346,10 +2417,11 @@ final class AppStore: ObservableObject {
         //   ② 列表上那句预览不在 `session/list` 里（实测没有这个字段）→ 单独补这一条
         // 只在收尾时打这一次，不是每秒轮询
         let sid = sessionId
-        await EngineState.shared.refreshSessions()
-        await EngineState.shared.refreshSummaries(ids: [sid])
-        let aliveIds = await EngineState.shared.sessions.map { $0.id }
-        PinStore.shared.prune(keeping: Set(aliveIds))
+        // 列表刷新可能耗时数秒，不能阻塞 Siri 或在恢复后读取另一轮的消息。
+        Task { @MainActor in
+            await EngineState.shared.refreshSessions()
+            await EngineState.shared.refreshSummaries(ids: [sid])
+        }
 
         // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
         if case .failed = runState {
@@ -2367,8 +2439,10 @@ final class AppStore: ObservableObject {
     /// 最后一条她说的正文
     private func lastAssistantText() -> String? {
         for item in items.reversed() {
-            guard case .msg(let m) = item, m.role == .her, !m.text.isEmpty else { continue }
-            return m.text
+            guard case .msg(let m) = item else { continue }
+            // 本轮尚无正文时，不能把上一轮的回答念给 Siri。
+            if m.role == .me { return nil }
+            if !m.text.isEmpty { return m.text }
         }
         return nil
     }
@@ -2428,6 +2502,11 @@ final class AppStore: ObservableObject {
     }
 
     func cancel() {
+        if let round = siriRound {
+            AskBridge.shared.deliver("本轮已停止。", for: round.ticket)
+            siriRound = nil
+        }
+        activeRoundID = nil
         streamTask?.cancel()
         streamTask = nil
         // **不摘事件回调**：按了停止，引擎随后还会推 `turn/end(aborted)`

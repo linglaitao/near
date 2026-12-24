@@ -917,6 +917,7 @@ struct SettingsView: View {
         toastTask?.cancel()
         toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard !Task.isCancelled else { return }
             withAnimation(Motion.spring(response: 0.3, dampingFraction: 0.86)) { toast = nil }
         }
     }

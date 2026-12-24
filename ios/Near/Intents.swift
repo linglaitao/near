@@ -194,71 +194,76 @@ final class AskBridge: @unchecked Sendable {
     private var queuedQuestion: String?
     /// 超时任务的标识：老超时任务的回调不能掐掉新来的等待
     private var ticket = 0
+    private var deadline: Task<Void, Never>?
 
     private init() {}
 
     /// 意图这边：把话递出去，等回复（超时返 nil）
     func ask(_ text: String, timeout: TimeInterval) async -> String? {
-        lock.lock()
-        queueLocked(text)
-        ticket &+= 1
-        let mine = ticket
-        lock.unlock()
-
-        // 叫界面来接（App 在后台也活着：BackgroundKeeper 静音保活），不必等回前台
-        DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .nearAskQueued, object: nil)
-        }
-
         return await withCheckedContinuation { cont in
+            // 先登记等待者，再发布问题，避免漏掉立即返回的错误。
             lock.lock()
-            // continuation 已经有人占了（不该发生，防御）
-            if let old = waiting {
-                waiting = cont
-                lock.unlock()
-                old.resume(returning: nil)
-                return
-            }
+            let old = waiting
             waiting = cont
+            queuedQuestion = text
+            ticket &+= 1
+            let mine = ticket
+            let previous = deadline
+            deadline = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: UInt64(max(1, timeout) * 1_000_000_000)) }
+                catch { return }
+                self?.finish(nil, for: mine)
+            }
             lock.unlock()
+            previous?.cancel()
+            old?.resume(returning: nil)
 
-            // 超时兜底：到点还没人 `deliver`，就自己以 nil 收场
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(1, timeout) * 1_000_000_000))
-                guard let self else { return }
-                self.lock.lock()
-                guard self.ticket == mine, let c = self.waiting else {
-                    self.lock.unlock()
-                    return
-                }
-                self.waiting = nil
-                self.lock.unlock()
-                c.resume(returning: nil)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .nearAskQueued, object: nil)
             }
         }
     }
 
+    struct Reply {
+        let ticket: Int
+        let text: String
+    }
+
+    func deliver(_ reply: Reply) {
+        deliver(reply.text, for: reply.ticket)
+    }
+
     /// 界面这边：她的这一轮说完了，交最后一句出去
-    func deliver(_ text: String) {
+    func deliver(_ text: String, for request: Int) {
+        finish(text, for: request)
+    }
+
+    private func finish(_ text: String?, for request: Int) {
         lock.lock()
+        guard request == ticket else { lock.unlock(); return }
         let c = waiting
+        let timer = deadline
         waiting = nil
+        queuedQuestion = nil
+        deadline = nil
         lock.unlock()
+        timer?.cancel()
         c?.resume(returning: text)
     }
 
     /// 界面挂载时取一次：App 刚起来时意图递过来的那句话
-    func takeQuestion() -> String? {
+    func takeQuestion() -> (text: String, ticket: Int)? {
         lock.lock()
         defer { lock.unlock() }
-        let q = queuedQuestion
+        guard let text = queuedQuestion else { return nil }
         queuedQuestion = nil
-        return q
+        return (text, ticket)
     }
 
-    /// 还没被界面取走的话，留在这儿
-    private func queueLocked(_ text: String) {
-        if queuedQuestion == nil { queuedQuestion = text }
+    func isWaiting(for request: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ticket == request && waiting != nil
     }
 }
 
