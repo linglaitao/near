@@ -146,22 +146,24 @@ struct SettingsView: View {
 
     // MARK: - 顶栏
 
+    private func navigateBack() {
+        if stack.count > 1 {
+            withAnimation(Motion.close) { stack.removeLast() }
+        } else {
+            close()
+        }
+    }
+
     private var navBar: some View {
         ZStack {
             Text(SettingsData.page(current).title)
                 .font(VisualTheme.isStudio ? .studio(19) : .system(.body, weight: .semibold))
                 .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+                .padding(.horizontal, 64)
 
             HStack {
-                Button {
-                    if stack.count > 1 {
-                        withAnimation(Motion.spring(response: 0.22, dampingFraction: 0.82)) {
-                            _ = stack.removeLast()
-                        }
-                    } else {
-                        close()
-                    }
-                } label: {
+                Button(action: navigateBack) {
                     Image(systemName: "chevron.left")
                         .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .semibold))
                         .foregroundStyle(Palette.inkMuted)
@@ -170,6 +172,7 @@ struct SettingsView: View {
                         .glassCircle(44)
                 }
                 .buttonStyle(GlassPressStyle())
+                .accessibilityLabel("返回")
                 .padding(.leading, 14)
 
                 Spacer()
@@ -535,11 +538,13 @@ struct SettingsView: View {
         case .toggle(let key, let on):
             rowShell(r) {
                 NearSwitch(on: store.binding(toggle: key, fallback: on))
+                    .accessibilityLabel(Text(r.label))
             }
 
         case .segment(let key, let options, let pick):
             rowShell(r) {
                 NearSegment(options: options, pick: store.binding(pick: key, fallback: pick))
+                    .accessibilityLabel(Text(r.label))
             }
 
         case .radio(let key, let options, let pick):

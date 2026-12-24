@@ -237,7 +237,6 @@ enum NearAbilityRegistry {
             characterExpress, characterMotion, characterEmotion,
             characterState, characterStatus,
             appContext,
-            mapFocus, mapSnapshot
         ]
         list += NearSystemAbilities.all
         list += [phoneInfo, phoneTap, phoneLaunch, phoneScreenshot]
@@ -311,10 +310,19 @@ enum NearAbilityRegistry {
         }
         // **一条 script 里串完，不逐步 await。** 每次 `bridge.send` 都是一次
         // JS 求值 + 回调，串四步就是四次；拼成一条只求值一次
-        let js = steps.enumerated().map { i, s in
-            hold > 0 && i > 0 ? "setTimeout(() => \(s), \(hold * i))" : s
-        }.joined(separator: "; ")
-        bridge.send("window.dshNear && (\(js))") { result in
+        let calls = steps.map { "async () => { return await \($0) }" }.joined(separator: ",")
+        let script = """
+        if (!window.dshNear) return null;
+        const calls = [\(calls)];
+        let ok = true;
+        for (let i = 0; i < calls.length; i++) {
+            if (i && \(hold) > 0) await new Promise(resolve => setTimeout(resolve, \(hold)));
+            if (await calls[i]() === false) ok = false;
+        }
+        return ok;
+        """
+        bridge.apply(script) { result in
+            if let error = result as? Error { done("角色动作执行失败：\(error.localizedDescription)", true); return }
             switch NearSupport.boolResult(result) {
             case .some(true):
                 done("摆了 \(lines.count) 下：\(lines.joined(separator: " / "))", false)
@@ -412,6 +420,7 @@ enum NearAbilityRegistry {
     ) { _, done in
         guard let s = AppStore.shared else { done("App 状态没就绪", true); return }
         let payload: [String: Any] = [
+            "ready": Live2DBridge.shared?.ready == true,
             "characters": s.role.character.rawValue,
             "model": s.modelTitle,
             "expressions": s.expressions,
@@ -442,44 +451,6 @@ enum NearAbilityRegistry {
         done(NearSupport.jsonText(payload), false)
     }
 
-    // MARK: 攻击地图
-
-    static let mapFocus = NearAbility(
-        name: "map_focus",
-        summary: "把攻击可视化地图的目标切成某台主机（地图页会重新加载）。",
-        params: [NearParam("host", summary: "IP 或域名", required: true)]
-    ) { a, done in
-        guard let host = a.str("host") else { done("缺少参数 host", true); return }
-        guard let bridge = MapBridge.shared else {
-            done("攻击地图没打开，现在移不了焦点", true); return
-        }
-        // 网页侧暴露的名字是 `window.__setTarget`，而且它是**整页重载**
-        // （换 `?target=` 重新加载）。原来写的 `dshMap.focus(...)` 在
-        // map.html 里根本不存在，`&&` 一短路就什么都不做，却被回报成
-        // 「焦点移过去了」。这里不带 completion：页面一跳转，这次
-        // evaluateJavaScript 会被取消，拿到的一定是空结果
-        bridge.call("window.__setTarget && (window.__setTarget('\(NearSupport.escapeJS(host))'), true)")
-        done("已让地图切到 \(host)（地图页会重新加载）", false)
-    }
-
-    static let mapSnapshot = NearAbility(
-        name: "map_snapshot",
-        summary: "读攻击地图当前状态：模式、是否就绪、是否暂停、本机与目标的位置、两点距离（km）。"
-    ) { _, done in
-        guard let bridge = MapBridge.shared else {
-            done("攻击地图没打开", true); return
-        }
-        // `window.__snapshot()` 是同步返回对象的，WebKit 会桥成 [String: Any]。
-        // 原来是发个不带回调的 `dshMap.snapshot()` 然后回「已请求」—— 既没这个
-        // 函数，也从没打算读返回值
-        bridge.call("window.__snapshot && window.__snapshot()") { result in
-            guard let snap = result as? [String: Any], !snap.isEmpty else {
-                done("地图页还没加载好（或没暴露 __snapshot），拿不到快照", true)
-                return
-            }
-            done(NearSupport.jsonText(snap), false)
-        }
-    }
 
     // MARK: 手机操控（iCTRL）
     //

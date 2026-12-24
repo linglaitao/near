@@ -90,16 +90,6 @@ final class AppStore: ObservableObject {
     /// 裸读就是数据竞争。盒子是引用类型，两边都能安全碰
     private let seqCursor = SeqCursor()
 
-    /// 攻击可视化的左下角字幕。
-    /// 事件来源是 `reducer.attackStream` —— reducer 已经从正文里把 `@@EV` 行剥出来了，
-    /// 这边只负责"怎么显示"。构造不需要主线程（`CaptionQueue.init` 是 nonisolated），
-    /// 读写仍然只在主线程。
-    let captions = CaptionQueue()
-
-    /// `job` → 目标。**提示词里 `target` 只出现在 `job_start` 那一条上**，
-    /// 后面的 `line` / `stage` 只带 job。画弧要「stage + target」，所以得
-    /// 按 job 记着；`job_end` 时删掉，不留残账
-    private var jobTargets: [String: String] = [:]
     /// 上一刻引擎是不是在跑。用来判「这一轮刚结束」——
     /// 收工才报「办好了」，冷启动不报
     private var wasRunning = false
@@ -181,6 +171,8 @@ final class AppStore: ObservableObject {
     private(set) var sessionGeneration = 0
 
     private func invalidateSessionTasks() {
+        stopContinuousVoice()
+        clearVoiceQueue()
         sessionGeneration &+= 1
         openingSession?.cancel()
         openingSession = nil
@@ -898,58 +890,6 @@ final class AppStore: ObservableObject {
         AppStore.shared = self
         loadRole()
         loadPrefs()
-        // 引擎吐的 `@@EV` 行由 reducer 剥出来，这里分两路：
-        // 一路进左下角字幕，一路画到地球仪上。
-        // 回调来自流式解析，不在主线程 —— `CaptionQueue` 是 @MainActor，跳一下
-        reducer.attackStream.onEvent = { [weak self] ev in
-            Task { @MainActor in
-                self?.captions.apply(ev)
-
-                // `job` → 目标。**必须记这一本账。**
-                //
-                // 提示词里 `target` 只出现在 `job_start` 那一条上，后面的
-                // `line` / `stage` 只有 job、stage、tool、summary。而画弧要
-                // 「stage + target 同时有」—— 照原来的写法，模型乖乖按协议发，
-                // 一条真弧也画不出来（target 全是 nil）。现在按 job 记住目标，
-                // 后面每条都从这本账里取
-                let job = ev.job ?? ""
-
-                // 调试台也吃一份原始行。**这是它跟引擎之间唯一的线** ——
-                // 没有这条，调试台就只是个能粘文本的空壳，看着跟聊天页里
-                // 正在发生的事毫无关系。推原始行而不是结构体：页面自己那套
-                // `parseEvLine` 认 `@@EV` 前缀，跟手粘完全一致
-                if !ev.raw.isEmpty { VizLabBridge.shared.push(raw: ev.raw) }
-
-                if let t = ev.target, !t.isEmpty, !job.isEmpty {
-                    self?.jobTargets[job] = t
-                }
-
-                // 全屏地图页的字幕：`think` 那句话推过去。
-                // 这里不推的话，`MapBridge.caption` 就是个死方法 —— 地图页
-                // 左下角一个字都不会有
-                if let text = ev.text, !text.isEmpty, ev.stage == nil, ev.t == "think" {
-                    MapBridge.shared?.caption(text, job: job)
-                }
-
-                // 带 stage 的推一步线；job_end 让这条线退场。
-                // 没有 stage 的（think / tool_start / warn）不碰地图
-                // 目标：优先用这条自带的，没有就从 job 那本账里取。
-                // 写成两句而不是 `??` 串起来 —— `self?.jobTargets[job]` 是
-                // `String??`，和 `String?` 混着 `??` 容易写出解不开的类型
-                var target = ev.target
-                if target == nil, !job.isEmpty { target = self?.jobTargets[job] }
-                if let stage = ev.stage, let target, !target.isEmpty {
-                    MapBridge.shared?.arc(stage: stage,
-                                          target: target,
-                                          tag: ev.tool ?? "",
-                                          detail: ev.detail,
-                                          job: job)
-                } else if ev.t == "job_end" {
-                    MapBridge.shared?.closeJob(job)
-                    if !job.isEmpty { self?.jobTargets.removeValue(forKey: job) }
-                }
-            }
-        }
         bindEngineChannel()
         faceMode = !role.fullBody
         // **冷启动不再从本地磁盘恢复一屏对话**。
@@ -1281,6 +1221,9 @@ final class AppStore: ObservableObject {
             Task { @MainActor in self?.ingest(event) }
         }
         svc.onTool = nil
+        svc.onPromptAccepted = { [weak self] id in
+            self?.finishVoice(id, status: "已收到")
+        }
         // **引擎把会话 id 交上来时，先把 AppStore 这份补上，再起兜底轮询。**
         //
         // 以前 AppStore 的 `sessionId` 只有"点开历史会话"那条路会写，
@@ -2109,7 +2052,7 @@ final class AppStore: ObservableObject {
     /// **先画气泡是有账要还的**：引擎收到 steer 之后会把这条当成
     /// `user/message` 推回来，reducer 再画一条 `.me` —— 不登记就会重复。
     /// 登记走 rpcId（跟 `send()` 同一条规矩），不拿文本当键
-    private func steerNow(siriTicket: Int? = nil) {
+    private func steerNow(siriTicket: Int? = nil, voiceText: String? = nil) {
         let generation = sessionGeneration
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -2129,6 +2072,7 @@ final class AppStore: ObservableObject {
 
         // 先画出来：按了发送，屏幕上必须立刻有反应，不能等引擎回话
         let reqId = EngineChatService.newRequestId()
+        trackVoice(voiceText, id: reqId)
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
@@ -2142,6 +2086,7 @@ final class AppStore: ObservableObject {
             let why = await EngineChatService.shared.steer(text: text, images: pictures,
                                                            requestId: reqId)
             guard sessionGeneration == generation else { return }
+            finishVoice(reqId, status: why == nil ? "已收到" : "插话未确认")
             guard let why else {
                 // 进去了。给一句很轻的反馈 —— 主人得知道这句是插进去的，
                 // 不是排到下一轮去了
@@ -2177,9 +2122,10 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func prepareSend(_ siriTicket: Int?) -> Bool {
+    private func prepareSend(_ siriTicket: Int?, voiceText: String?) -> Bool {
         func reject(_ reason: String) {
             appendNotice(reason)
+            if let voiceText { Notifier.shared.voice("引擎未连接，未发送", text: voiceText) }
             if let ticket = siriTicket {
                 AskBridge.shared.deliver(reason, for: ticket)
             }
@@ -2219,6 +2165,72 @@ final class AppStore: ObservableObject {
         return true
     }
 
+    // 连发在同一个会话内逐句等 prompt 回执，不等整轮回复。第一句可能还在创建会话。
+    private var voiceQueue: [(text: String, prepare: (() -> Void)?)] = []
+    private var voicePending: (id: String, text: String)?
+
+    @MainActor
+    func startContinuousVoice(prepareFirst: (() -> Void)? = nil) {
+        let ear = NearEar.shared
+        guard !ear.isListening else { return }
+        var prepare = prepareFirst
+        ear.listenContinuous(onDone: { [weak self] text in
+            guard let self else { return }
+            let sentence = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sentence.isEmpty else { return }
+            guard self.voiceQueue.count < 8 else {
+                self.appendNotice("语音积压，未发送：\(sentence)")
+                Notifier.shared.voice("队列已满，未发送", text: sentence)
+                return
+            }
+            self.voiceQueue.append((sentence, prepare))
+            prepare = nil
+            self.sendNextVoice()
+        })
+    }
+
+    func stopContinuousVoice() {
+        if NearEar.shared.continuous { NearEar.shared.stop() }
+    }
+
+    private func sendNextVoice() {
+        guard voicePending == nil, !voiceQueue.isEmpty else { return }
+        let next = voiceQueue.removeFirst()
+        // 只在同步提交时借用输入框，连着来的句子和打字草稿不能互相覆盖。
+        let draft = input
+        let pictures = pendingImages
+        input = next.text
+        pendingImages = []
+        next.prepare?()
+        send(siriTicket: nil, voiceText: next.text)
+        if !draft.isEmpty { input = draft }
+        if !pictures.isEmpty { pendingImages = pictures }
+        if voicePending == nil { sendNextVoice() }
+    }
+
+    private func trackVoice(_ text: String?, id: String) {
+        guard let text else { return }
+        voicePending = (id, text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let pending = self?.voicePending, pending.id == id else { return }
+            Notifier.shared.voice("已识别，等待引擎确认", text: pending.text)
+        }
+    }
+
+    private func finishVoice(_ id: String, status: String) {
+        guard let pending = voicePending, pending.id == id else { return }
+        voicePending = nil
+        Notifier.shared.voice(status, text: pending.text)
+        if status != "已收到" { NearLog.log("asr", status) }
+        DispatchQueue.main.async { [weak self] in self?.sendNextVoice() }
+    }
+
+    private func clearVoiceQueue() {
+        if let pending = voicePending { finishVoice(pending.id, status: "接收未确认") }
+        for item in voiceQueue { Notifier.shared.voice("已取消，未发送", text: item.text) }
+        voiceQueue.removeAll()
+    }
+
     /// 发一条新消息（新起一轮）。
     ///
     /// **这里只发指令，不画正文**：
@@ -2229,7 +2241,7 @@ final class AppStore: ObservableObject {
     /// **忙的时候不走这儿，走 `steerNow()`** —— 见下面那条注释
     func send() { send(siriTicket: nil) }
 
-    func send(siriTicket: Int?) {
+    func send(siriTicket: Int?, voiceText: String? = nil) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // **调试指令第一步就拦。**
@@ -2238,11 +2250,15 @@ final class AppStore: ObservableObject {
         // 不进对话。以前它在 `busy` 分叉之后就晚了 —— 一轮在跑的时候说「表情 happy」
         // 会被当成插话发给模型，它还得回一句"好的我笑了"
         if handleDebugCommand(text) {
+            if let voiceText { Notifier.shared.voice("本地指令", text: voiceText) }
             if let ticket = siriTicket { AskBridge.shared.deliver(debugNotice ?? "指令已处理。", for: ticket) }
             return
         }
         // **斜杠指令**（`/compact` 等）走引擎 commands/execute，不当成聊天发出去
-        if runSlashCommand(text, siriTicket: siriTicket) { return }
+        if runSlashCommand(text, siriTicket: siriTicket) {
+            if let voiceText { Notifier.shared.voice("已识别斜杠指令", text: voiceText) }
+            return
+        }
 
         // 只发图、没打字也要能发出去。
         //
@@ -2253,9 +2269,9 @@ final class AppStore: ObservableObject {
         if busy, !runState.isRunning, !runState.blocksInput {
             busy = false
         }
-        guard prepareSend(siriTicket) else { return }
-        if busy, let ticket = siriTicket {
-            steerNow(siriTicket: ticket)
+        guard prepareSend(siriTicket, voiceText: voiceText) else { return }
+        if busy, voiceText != nil || siriTicket != nil {
+            steerNow(siriTicket: siriTicket, voiceText: voiceText)
             return
         }
         // **忙的时候不是「不能发」，是「插话」。**
@@ -2293,6 +2309,7 @@ final class AppStore: ObservableObject {
         // `user/message` 的 `source.rpcId`，回来时靠它一对一配上 ——
         // 用文本当键会在连说两句一样的话时配错对象
         let reqId = EngineChatService.newRequestId()
+        trackVoice(voiceText, id: reqId)
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
@@ -2365,6 +2382,7 @@ final class AppStore: ObservableObject {
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
                 appendNotice("断了：\(msg)")
+                finishVoice(reqId, status: "发送未确认")
                 if let round = siriRound, round.id == reqId {
                     AskBridge.shared.deliver(msg, for: round.ticket)
                 }
@@ -2521,6 +2539,7 @@ final class AppStore: ObservableObject {
     }
 
     func cancel() {
+        clearVoiceQueue()
         if let round = siriRound {
             AskBridge.shared.deliver("本轮已停止。", for: round.ticket)
             siriRound = nil

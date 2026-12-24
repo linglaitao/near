@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import UIKit
 import Combine
 import AVFoundation
@@ -78,6 +79,7 @@ struct ChatView: View {
     }
 
     @State private var showPlus = false
+    @GestureState(resetTransaction: Transaction(animation: Motion.close)) private var sheetPull: CGFloat = 0
     /// 上下文用量明细那张 sheet（顶栏胶囊点开）
     @State private var showUsageSheet = false
     /// 后台任务名单那一页（点状态行胶囊打开）
@@ -162,8 +164,6 @@ struct ChatView: View {
     /// 为什么不做成内联摊开：命令可以几十行，摊在消息流里会把整页挤变形，
     /// 而且上下文的阅读节奏全断了。独立面板关掉就回去，谁也不打扰谁
     @State private var inspectTool: ToolLine? = nil
-    /// 攻击可视化页面
-    @State private var showMap = false
     /// 改会话名
     @State private var showRename = false
     @State private var renameDraft = ""
@@ -176,7 +176,7 @@ struct ChatView: View {
     @State private var showFilePicker = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
-    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var photoItem: [PhotosPickerItem] = []
     /// 已经挂上来、还没发出去的东西
     private var attachments: [Attachment] {
         get { store.draftAttachments }
@@ -187,26 +187,14 @@ struct ChatView: View {
     @FocusState private var inputFocused: Bool
 
     private var H: CGFloat { Screen.height }
-    private var stageH: CGFloat { H * (store.isEmptySession ? 0.40 : 0.46) }
-
-    /// 消息区顶部让出多少。
-    /// 圆脸形态下那颗小圆是浮在最上层的一枚头像，消息必须从它下面开始，
-    /// 否则第一段字会被脸压掉一半。
-    /// 全身形态：角色现在画在消息**下面**（字永远在上），这里留白是为了
-    /// 别把第一屏的字直接埋在她身上 —— 不是靠遮罩淡出来躲
-    private var topInset: CGFloat {
-        if studioTheme { return 5 }
-        if store.isEmptySession {
-            return store.faceMode
-                ? Screen.top + CGFloat(store.role.faceSize) + 24
-                // 大形态：等那张上半屏的方块卡片走完，字从卡片下面开始
-                : Screen.top + 8 + stageH + 16
-        }
-        return store.faceMode
-            ? Screen.top + CGFloat(store.role.faceSize) + 24
-            // 大形态：同空会话 —— 方块卡片占了上半屏，消息从卡片下面起手
-            : Screen.top + 8 + stageH + 16
+    private var compactStage: Bool { kbHeight > 0 || isLandscape || !store.showCharacter }
+    private var stageH: CGFloat { min(232, max(128, H * 0.235)) }
+    private var stageTop: CGFloat { Screen.top + (store.faceMode ? max(10, CGFloat(store.role.faceTop)) : 8) }
+    private var stageBottom: CGFloat {
+        if compactStage { return Screen.top + 52 }
+        return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) : stageH) + 58
     }
+    private var topInset: CGFloat { studioTheme ? 5 : 14 }
 
     /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
     /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
@@ -245,7 +233,6 @@ struct ChatView: View {
     var body: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
-        // 攻击可视化那页的输入条之所以完美，就是因为它底部什么都没忽略、什么都没算
         pageContent
             .ignoresSafeArea(.container, edges: .top)
             // **面板压在最外层，不能被输入条盖住。**
@@ -430,9 +417,6 @@ struct ChatView: View {
         .onDisappear {
             GazeTracker.shared.uninstall()
             NearMotion.shared.stop()
-        }        .fullScreenCover(isPresented: $showMap) {
-            CyberMapView()
-                .environmentObject(store)
         }
         .fullScreenCover(isPresented: $showEngineUI) {
             EngineWebPage(engine: engine, close: { showEngineUI = false })
@@ -450,17 +434,11 @@ struct ChatView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nearBrowserDidOpen)) { _ in
             // 只让浏览器的小窗出现（不用做别的：hasPage 变了它自己会出来）
         }
-        .fileImporter(
-            isPresented: $showFilePicker,
-            // **`.item` 才是「所有文件都能选」。** 以前给的是 [.plainText, .json,
-            // .sourceCode, .pdf, .image, .data]，在真机上整个选择器里文件全是灰的、
-            // 一个都点不了。`.data` 是抽象根类型，筛选器并不当它放行
-            allowedContentTypes: [.item, .data, .content, .archive, .pdf, .image, .text],
-            allowsMultipleSelection: false
-        ) { result in
+        .fileImporter(isPresented: $showFilePicker, documentTypes: [.data, .content]) { result in
             handleFileResult(result)
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem,
+                      maxSelectionCount: nil, selectionBehavior: .ordered, matching: .images)
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { img in
                 if let data = img.jpegData(compressionQuality: 0.82) {
@@ -706,48 +684,32 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             AppBackground()
                 .zIndex(0)
-
-            // **文字永远在上。**
-            //
-            // 以前角色挂 zIndex 2、消息挂 1，等于赌「模型图下半身自带透明渐变」——
-            // 换模型、换大小、换透明度就压字，主人截图里字和角色直接叠在一起。
-            // 现在有消息时角色沉到消息**下面**：层级是硬的，任何模型、任何尺寸、
-            // 任何透明度都不可能盖住字。
-            //
-            // 空会话时反过来（角色 3）—— 那一屏没有消息，她要浮在标题前面
-            // 才是原来看惯的那个样子。
-            //
-            // 摸头 / 跟手不受影响：那两条手势挂在 window 上（GazeTracker），
-            // 不依赖视图层级
-            // 角色（脸形态、全身形态都一样）**浮在最上面**。
-            // 主人要的就是这个：她是住在屏幕里的，不是墙纸。
-            // 压字的顾虑交给角色层自己那道下缘淡出去处理（见 characterLayer 的 mask），
-            // 不靠把整个人沉到消息下面来躲
             if store.showCharacter {
                 characterLayer
+                    .opacity(compactStage ? 0 : 1)
+                    .allowsHitTesting(!compactStage)
                     .zIndex(3)
             }
 
-            messageLayer
-                .zIndex(2)
-
-            // 攻击可视化的左下角字幕。没有事件时整块 opacity 0、不吃点击，
-            // 平时聊天完全看不见；有 `@@EV` 流进来才一条一条往上冒。
-            // 层级压在角色(3)之上 —— 字幕要是被她挡掉就没意义了；
-            // 但低于浮动底栏和面板那些 10 以上的
-            AttackCaptionsView(captions: store.captions)
-                .padding(.leading, 16)
-                .padding(.bottom, 58)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .zIndex(4)
-
-            if store.isEmptySession {
-                emptyHero.zIndex(2)
+            VStack(spacing: 0) {
+                roleStatus
+                    .frame(height: compactStage ? 48 : 54)
+                    .padding(.top, compactStage ? Screen.top : stageBottom - 54)
+                ZStack(alignment: .top) {
+                    messageLayer
+                    if store.isEmptySession && kbHeight == 0 && !isLandscape {
+                        emptyHero.padding(.top, 26)
+                    }
+                }
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .shadow(color: Palette.shadow.opacity(0.055), radius: 16, y: -3)
             }
+            .zIndex(2)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
             // 用户只会以为「就是这样设计的」。characterError 这个字段一直没人读
-            if let err = store.characterError, !err.isEmpty, store.items.isEmpty {
+            if let err = store.characterError, !err.isEmpty, !compactStage {
                 VStack(spacing: 8) {
                     Image(systemName: "person.crop.circle.badge.exclamationmark")
                         .font(.system(.title2, weight: .light))
@@ -764,7 +726,8 @@ struct ChatView: View {
                         Haptics.select()
                         store.characterError = nil
                         store.characterReady = false
-                        store.pushRoleConfig()
+                        bridge.ready = false
+                        bridge.web?.reload()
                     }
                     .font(.system(.footnote, weight: .medium))
                     .foregroundStyle(Palette.blue)
@@ -773,7 +736,7 @@ struct ChatView: View {
                 .padding(18)
                 .contentCard(radius: 18)
                 .padding(.horizontal, 44)
-                .padding(.top, Screen.top + 150)
+                .padding(.top, Screen.top + 52)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .zIndex(3)
             }
@@ -874,11 +837,10 @@ struct ChatView: View {
     private var characterLayer: some View {
         let isFace = store.faceMode
         let faceSide = CGFloat(store.role.faceSize)
-        let faceTopInset = CGFloat(store.role.faceTop)
         // **大形态 = 上半屏一张圆角方块卡片**（主人 12-21：照 Muse 那种，跟苹果半屏 sheet 一样）
-        let cardW: CGFloat = Screen.width - 24
+        let cardW: CGFloat = min(Screen.width - 24, stageH * 1.75)
         let cardH: CGFloat = stageH
-        let cardRadius: CGFloat = 30
+        let cardRadius: CGFloat = 22
         let side: CGFloat = isFace ? faceSide : cardW
         let boxH: CGFloat = isFace ? faceSide : cardH
 
@@ -960,48 +922,36 @@ struct ChatView: View {
             // （之前「完全不跟手指」就卡在这里）。她只占中间一个小圆，挡不住多少滚动
             .allowsHitTesting(isFace)
 
-            if isFace {
-                // 贴住圆的下沿，压进去一点，像挂在玻璃边上。
-                //
-                // 上：会话名；下：她正在干什么（思考中 / 工作中）。
-                // **平时不显示下面那行** —— 没在跑的时候这块只该是个名字，
-                // 多一行「空闲」纯属占地方
-                NamePill(title: store.sessionName,
-                         status: faceStatus,
-                         working: store.busy)
-                    .padding(.top, faceSide - 12)
-                    .transition(.opacity)
-                    .onTapGesture { renameDraft = store.sessionName; showRename = true }
-                    .contextMenu {
-                        Button {
-                            renameDraft = store.sessionName
-                            showRename = true
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        Button {
-                            UIPasteboard.general.string = store.sessionId
-                            toastText = "会话 ID 已复制"
-                        } label: {
-                            Label("复制会话 ID", systemImage: "doc.on.doc")
-                        }
-                    }
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // 大形态：卡片贴在安全区下面一点（以前立绘贴 Screen.top*0.55，现在穿进卡片里了）
-        .padding(.top, isFace ? Screen.top + faceTopInset : Screen.top + 8)
-        // **键盘一起来她就让开 —— 但只限她真挡着输入条的时候。**
-        //
-        // `opacity(0)` 会把她**整个**藏掉（WebView 一起藏）。以前是无条件藏，
-        // 于是键盘每弹一下她都整块消失，哪怕她已经缩在屏幕顶上、根本不挡输入条。
-        // 主人说的「角色会消失」大半是这一下。
-        //
-        // 判据：她的底边会不会压到键盘顶边。圆脸占上面一大片，键盘一弹就压到，让；
-        // 全身形态贴顶站，键盘弹起来也够不着她，留着
-        .opacity(isCharacterCovered ? 0 : 1)
-        .allowsHitTesting(kbHeight == 0)
-        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: isCharacterCovered)
+        .padding(.top, stageTop)
+    }
+
+    @ViewBuilder
+    private var roleStatus: some View {
+        if compactStage {
+            NamePill(title: store.sessionName,
+                     status: faceStatus, working: store.busy)
+                .padding(.horizontal, 100)
+                .onTapGesture { renameDraft = store.sessionName; showRename = true }
+        } else {
+            VStack(spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(store.characterError != nil ? Palette.fail : store.characterReady ? Palette.green : Palette.dim)
+                        .frame(width: 7, height: 7)
+                    Text(store.role.character.title)
+                        .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中")
+                        .font(.caption).foregroundStyle(Palette.dim)
+                }
+                Text(store.busy ? faceStatus : "待命中")
+                    .font(.caption).foregroundStyle(Palette.dim).lineLimit(1)
+            }
+            .foregroundStyle(Palette.ink)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+        }
     }
 
     /// 圆脸那行小字：她**正在干什么**。
@@ -1037,16 +987,6 @@ struct ChatView: View {
     ///
     /// 她顶在安全区下面，高度是 `boxH`（圆脸 = 圆直径，全身 = 整个上半屏）。
     /// 底边比键盘顶边还低，才算被压住 —— 那时候才该让开
-    private var isCharacterCovered: Bool {
-        guard kbHeight > 0 else { return false }
-        let top: CGFloat = store.faceMode
-            ? Screen.top + CGFloat(store.role.faceTop)
-            : Screen.top + 8
-        let height: CGFloat = store.faceMode
-            ? CGFloat(store.role.faceSize)
-            : stageH
-        return top + height > Screen.height - kbHeight
-    }
 
     /// 朗读：再点一次就停
     private func speak(_ text: String) {
@@ -1520,6 +1460,7 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
+            .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
@@ -1782,7 +1723,7 @@ struct ChatView: View {
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
                     // 带蓝的 glow 在黑底周围会泛出一圈怪色
                     color: studioTheme ? StudioPalette.edge.opacity(0.38)
-                        : (m.role == .me ? Palette.shadow.opacity(0.22) : Color.clear),
+                        : Color.clear,
                     radius: studioTheme ? 0 : 9, x: studioTheme ? 2 : 0, y: studioTheme ? 2 : 5
                 )
                 // 气泡自己封顶：长回答不顶到屏幕两边，短回答按内容
@@ -2922,13 +2863,10 @@ struct ChatView: View {
     // MARK: - 空会话
 
     private var emptyHero: some View {
-        VStack(spacing: 20) {
-            Color.clear.frame(height: H * 0.34)
-
-            Text("探索未至之境")
-                .font(VisualTheme.isStudio ? .studio() : .system(.largeTitle, weight: .bold))
-                .tracking(0.6)
-                .foregroundStyle(Palette.iconDeep)
+        VStack(spacing: 14) {
+            Text("今天想做什么？")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Palette.ink)
 
             HStack(spacing: 10) {
                 // 工作目录没读到的时候别写「引擎没给」—— 那不像人话，
@@ -2967,7 +2905,7 @@ struct ChatView: View {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(.footnote, weight: .medium))
-                    .foregroundStyle(Palette.inkMuted)
+                    .foregroundStyle(Palette.iconDeep)
                 Text(text)
                     .font(.system(.subheadline))
                     .foregroundStyle(Palette.inkSoft)
@@ -2976,142 +2914,55 @@ struct ChatView: View {
                     .font(.system(.caption2, weight: .semibold))
                     .foregroundStyle(Palette.faint)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 11)
-            // 视觉高度约 42，差 2pt 到 44 —— 补上，手指容错更宽
-            .frame(minHeight: 44)
-            .background(GlassSurface(radius: 21, strength: 0.9))
+            .frame(minWidth: 44, minHeight: 32)
+            .padding(.horizontal, 6)
         }
-        .buttonStyle(GlassPressStyle())
+        .nearPillButton()
+        .frame(minHeight: 44)
         .accessibilityLabel(text)
     }
 
     // MARK: - 顶栏
 
     private var topBar: some View {
-        ZStack {
-            // 中间那条模型名去掉了：跟灵动岛抢地方，而且它也不重要。
-            // 空出来的地方留给她的头。
-
-            HStack {
-                Button {
-                    store.showSessions = true
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(.body, weight: .semibold))
-                        .foregroundStyle(Palette.iconDeep)
-                        .glassCircle(44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GlassPressStyle())
-
-                // 会话名就挂在返回旁边，长按能改名、能复制 ID。
-                // 圆脸形态下不显示：那颗圆脸下面已经挂着 NamePill，写的就是同一个名字，
-                // 顶上再摆一个就正好压在角色头上
-                Text(store.sessionName)
-                    .font(.system(.footnote, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 150, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        NearPill().fill(.white.opacity(0.55))
-                    )
-                    .overlay(
-                        NearPill().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7)
-                    )
-                    .opacity(store.faceMode ? 0 : 1)
-                    .allowsHitTesting(!store.faceMode)
-                    .onTapGesture { renameDraft = store.sessionName; showRename = true }
-                    .contextMenu {
-                        Button {
-                            renameDraft = store.sessionName
-                            showRename = true
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        Button {
-                            UIPasteboard.general.string = store.sessionId
-                            toastText = "会话 ID 已复制"
-                        } label: {
-                            Label("复制会话 ID", systemImage: "doc.on.doc")
-                        }
-                        Divider()
-                        Button {
-                            store.newSession()
-                            toastText = "开了个新的"
-                        } label: {
-                            Label("新会话", systemImage: "square.and.pencil")
-                        }
-                    }
-
-                // **上下文用量胶囊**（主人：「上下文显示放聊天页方便」）。
-                //
-                // 常驻在顶栏 —— 以前那百分比只挂在圆脸下面、而且 `faceStatus`
-                // 只在「正在跑」时非空，跑完就没了。这里随时能看，点一下弹明细。
-                // 没有引擎读数时整个不显示（不摆一个 0% 糊人）
-                if let frac = store.usageFraction {
-                    Button {
-                        Haptics.tap()
-                        showUsageSheet = true
-                    } label: {
-                        Text("\(Int((frac * 100).rounded()))%")
-                            .font(.system(.caption2, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(frac >= 0.85 ? Palette.warn : Palette.dimSoft)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(NearPill().fill(.white.opacity(0.55)))
-                            .overlay(NearPill().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.7))
-                    }
-                    .buttonStyle(GlassPressStyle())
-                    .offset(y: 3)
-                    .accessibilityLabel("上下文已用 \(Int((frac * 100).rounded()))%，点开看明细")
-                }
-
-                Spacer()
-
-                // 引擎起来了就在这里给个入口。以前引擎只能在「设置 → 引擎」里看状态，
-                // 起了也没处用 —— 那不就是空转
-                if engineReady {
-                    Button {
-                        Haptics.select()
-                        showEngineUI = true
-                    } label: {
-                        Image(systemName: "bolt.horizontal.circle.fill")
-                            .font(.system(.callout, weight: .semibold))
-                            .foregroundStyle(Palette.green)
-                            .glassCircle(30)
-                    }
-                    .buttonStyle(GlassPressStyle())
-                    .contentShape(Circle())
-                    .offset(y: 3)
-                    .accessibilityLabel("打开引擎界面")
-                }
-
-                // 攻击可视化：只开页面，不自动打。要打什么得在里面自己填目标
-                Button {
-                    showMap = true
-                } label: {
-                    Image(systemName: "globe.asia.australia.fill")
-                        .font(.system(.footnote, weight: .semibold))
-                        .foregroundStyle(Palette.link)
-                        .glassCircle(30)
-                }
-                .buttonStyle(GlassPressStyle())
-                .contentShape(Circle())
-                .offset(y: 3)
-                // **地图那个按钮以前没有 label。** VoiceOver 会把
-                // `globe.asia.australia.fill` 念成一串英文词
-                .accessibilityLabel("打开攻击可视化")
+        HStack(spacing: 6) {
+            Button { store.showSessions = true } label: {
+                Image(systemName: "sidebar.left").glassCircle(44)
+            }.accessibilityLabel("会话列表")
+            if !compactStage, let frac = store.usageFraction {
+                Button { showUsageSheet = true } label: {
+                    Text("\(Int((frac * 100).rounded()))%").font(.caption.monospacedDigit())
+                        .foregroundStyle(frac >= 0.9 ? Palette.failDeep : Palette.iconDeep)
+                        .glassCapsule()
+                        .frame(minHeight: 44).contentShape(Capsule())
+                }.accessibilityLabel("上下文用量")
             }
-            .padding(.horizontal, 18)
+            Spacer()
+            Button {
+                NearBrowser.shared.showPreview()
+                showBrowser = true
+            } label: {
+                Image(systemName: "globe").glassCircle(44)
+            }.accessibilityLabel("浏览器")
+            Menu {
+                Text(store.sessionName)
+                Button { store.newSession() } label: { Label("新会话", systemImage: "square.and.pencil") }
+                Button { renameDraft = store.sessionName; showRename = true } label: { Label("重命名", systemImage: "pencil") }
+                Button { UIPasteboard.general.string = store.sessionId; toastText = "会话 ID 已复制" } label: {
+                    Label("复制会话 ID", systemImage: "doc.on.doc")
+                }
+                Button { showJobsSheet = true } label: { Label("任务", systemImage: "checklist") }
+                Button { showUsageSheet = true } label: { Label("上下文用量", systemImage: "chart.pie") }
+                if engineReady {
+                    Button { showEngineUI = true } label: { Label("引擎界面", systemImage: "bolt") }
+                }
+            } label: {
+                Image(systemName: "ellipsis").glassCircle(44)
+            }.accessibilityLabel("会话选项")
         }
-        .padding(.top, Screen.top + 20)
-        .frame(height: 46, alignment: .center)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .toolbarGlassGroup()
+        .buttonStyle(GlassPressStyle()).foregroundStyle(Palette.ink)
+        .padding(.horizontal, 14).padding(.top, Screen.top + 4)
     }
 
     // MARK: - 输入条
@@ -3131,7 +2982,7 @@ struct ChatView: View {
             if Self.statusBarOn { statusDock }
             connectionHint
             inputBar
-                .padding(.horizontal, studioTheme ? 5 : 17)
+                .padding(.horizontal, studioTheme ? 5 : 12)
         }
         .padding(.top, 8)
         // **底部只留这一条缝，且键盘弹出时缩成 0。**
@@ -3145,6 +2996,13 @@ struct ChatView: View {
         //
         // 现在：有键盘就贴 0（系统已经让到位了），没键盘才留那 12pt 缝
         .padding(.bottom, kbHeight > 0 ? 0 : composerBottom)
+        .background {
+            if !studioTheme {
+                LinearGradient(colors: [.white, Color(hex: 0xF3EEEC)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
         // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
         // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
         // 自己再撑满的话整块会被算成全屏
@@ -3427,7 +3285,7 @@ struct ChatView: View {
         // 选择器先写入 attachments，按发送时图片才转入 pendingImages。
         let hasDraft = !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !attachments.isEmpty || !store.pendingImages.isEmpty
-        return HStack(alignment: .center, spacing: studioTheme ? 2 : 10) {
+        return HStack(alignment: .center, spacing: studioTheme ? 2 : 4) {
             Button {
                 // **这个是开关，不是「只开」。**
                 //
@@ -3454,28 +3312,23 @@ struct ChatView: View {
                 }
             } label: {
                 ZStack {
-                    // 以前这层玻璃挂了 allowsHitTesting(false)，触摸永远到不了玻璃上，
-                    // .interactive() 就收不到按压 —— 看着像死的。现在让它吃触摸，
-                    // 顺便把命中区补到 44（视觉还是个小圆）
-                    //
-                    // **`interactive: true` 得显式写。** 默认值已改成 false
-                    // （装饰玻璃不该逐帧跟手），加号这颗是真要按压反馈的
+                    // 由按钮统一处理按压，切换面板时只触发一次选择反馈。
                     if studioTheme {
                         StudioIcon(glyph: showPlus ? .close : .plus)
                             .frame(width: 40, height: 40).background(StudioPanel(fill: StudioPalette.title))
                     } else {
-                        GlassSurface(radius: 22, thin: false, interactive: true,
-                                     glassID: "plusMorph", glassNS: plusNS)
-                            .frame(width: 44, height: 44)
-                        Image(systemName: showPlus ? "xmark" : "plus")
+                        Image(systemName: "plus")
                             .font(.system(.callout, weight: .medium))
-                            .foregroundStyle(Palette.iconGray)
+                            .foregroundStyle(showPlus ? Palette.iconDeep : Palette.ink)
+                            .rotationEffect(.degrees(showPlus ? 45 : 0))
+                            .animation(Motion.reduceMotion || !Motion.animEnabled ? nil : Motion.open, value: showPlus)
+                            .background(Circle().fill(Palette.iconDeep.opacity(showPlus ? 0.15 : 0.07)).frame(width: 36, height: 36))
                     }
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(GlassPressStyle())
+            .buttonStyle(GlassPressStyle(feedback: false))
             .contentShape(Rectangle())
             .accessibilityLabel(showPlus ? "关闭附件面板" : "附件和会话选项")
 
@@ -3483,7 +3336,7 @@ struct ChatView: View {
             //
             // **占位文字跟着忙不忙变。** 一轮在跑的时候回车不再是"发新消息"，
             // 而是插进当前那一轮 —— 不写出来的话，主人会以为发送框坏了
-            TextField(store.busy ? "插一句进去（回车）" : "和她说点什么",
+            TextField(ear.continuous ? ear.continuousHint : (store.busy ? "插一句进去（回车）" : "和她说点什么"),
                       text: $store.input, axis: .vertical)
                 .font(studioTheme ? .studio(12) : .system(.callout))
                 .foregroundStyle(Palette.ink)
@@ -3501,7 +3354,7 @@ struct ChatView: View {
             Button {
                 Haptics.select()
                 if ear.isListening {
-                    if ear.continuous { ear.stop() } else { ear.endUtterance() }
+                    if ear.continuous { store.stopContinuousVoice() } else { ear.endUtterance() }
                 } else {
                     // 听到一半的字直接填进输入框（跟打字一样），说完再点一下发
                     ear.listen(onPartial: { t in
@@ -3515,11 +3368,11 @@ struct ChatView: View {
                 Image(systemName: ear.isListening ? "mic.fill" : "mic")
                     .font(.system(.callout, weight: .medium))
                     .foregroundStyle(ear.isListening ? Palette.fail : Palette.iconGray)
-                    .frame(width: 40, height: 44)
+                    .frame(width: studioTheme ? 40 : 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(GlassPressStyle())
-            .accessibilityLabel(ear.isListening ? "说完了，发送" : "语音输入")
+            .buttonStyle(GlassPressStyle(feedback: false))
+            .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.isListening ? "说完了，发送" : "语音输入"))
 
             Button {
                 // **忙的时候这颗按钮一分为二。**
@@ -3546,13 +3399,13 @@ struct ChatView: View {
                             .fill(showsSend
                                   ? (sendBlocked ? Palette.dotGray : Palette.iconDeep)
                                   : Palette.fail)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .shadow(
-                                color: (showsSend ? Palette.inkDeep : Palette.fail).opacity(0.25),
+                                color: (showsSend ? Palette.iconDeep : Palette.fail).opacity(sendBlocked ? 0 : 0.22),
                                 radius: 6, x: 0, y: 4
                             )
                         Image(systemName: showsSend ? Icon.send : Icon.stop)
-                            .font(.system(.caption2, weight: .bold))
+                            .font(.system(.footnote, weight: .bold))
                             .foregroundStyle(.white)
                     }
                 }
@@ -3573,17 +3426,24 @@ struct ChatView: View {
                 return hasDraft ? "插一句进当前这轮" : "停止这一轮"
             }())
         }
-        .padding(.leading, studioTheme ? 2 : 10)
+        .padding(.leading, studioTheme ? 2 : 6)
         .padding(.trailing, 6)
-        .padding(.vertical, studioTheme ? 2 : 8)
+        .padding(.vertical, studioTheme ? 2 : 6)
         .frame(minHeight: studioTheme ? 48 : 50)
         .animation(Motion.spring(response: 0.2, dampingFraction: 0.86), value: store.busy)
         // 椭圆胶囊，跟底栏一个厚度
-        .background(
-            GlassSurface(radius: 25, thin: false, glow: inputFocused,
-                         veil: 0, border: true)
-                .allowsHitTesting(false)
-        )
+        .background {
+            if studioTheme { StudioPanel(fill: StudioPalette.raised) }
+            else {
+                GlassSurface(radius: 28, veil: 0.12)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .strokeBorder(Palette.iconDeep.opacity(inputFocused ? 0.38 : 0.07), lineWidth: 1)
+                    }
+                    .shadow(color: Palette.iconDeep.opacity(inputFocused ? 0.12 : 0.05), radius: 10, y: 3)
+                    .animation(Motion.select, value: inputFocused)
+            }
+        }
         // 语音那边出的错（没授权 / 开不了麦克风）弹一句 toast
         .onChange(of: ear.notice) { v in
             if let v { toastText = v; ear.notice = nil }
@@ -3654,14 +3514,15 @@ struct ChatView: View {
 
     // MARK: - 附件
 
-    /// 发送前把挂上来的东西拼进消息。文本直接进 prompt，图片只留个标记
-    private func sendWithAttachments() {
-        if !attachments.isEmpty {
+    /// 连发只带上开麦时已经选中、发出前没有移除的附件。
+    private func prepareAttachments(only ids: Set<UUID>? = nil) {
+        let selected = attachments.filter { ids?.contains($0.id) ?? true }
+        if !selected.isEmpty {
             // 图片真发：读成 base64 塞进 session/prompt 的 image content part。
             // 以前是往文本里拼一句「【图片：name】」——引擎只能看到一个占位符，
             // 所以她回「我只收到一串字符，看不到画面」
-            let pics = attachments.filter { $0.isImage }
-            let docs = attachments.filter { !$0.isImage }
+            let pics = selected.filter { $0.isImage }
+            let docs = selected.filter { !$0.isImage }
             store.pendingImages = pics.compactMap { a in
                 guard let raw = a.imageData else { return nil }
                 // **发之前先压**。手机截图原图动辄三四兆，base64 之后还要再涨三成：
@@ -3676,8 +3537,12 @@ struct ChatView: View {
                 let base = store.input.trimmingCharacters(in: .whitespacesAndNewlines)
                 store.input = base.isEmpty ? blocks : base + "\n\n" + blocks
             }
-            attachments = []
+            attachments.removeAll { ids?.contains($0.id) ?? true }
         }
+    }
+
+    private func sendWithAttachments() {
+        prepareAttachments()
         store.send()
     }
 
@@ -3712,47 +3577,37 @@ struct ChatView: View {
     }
 
     private func handleFileResult(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else {
-            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
-                toastText = "请选择已下载的文件。可先在「文件」中长按 → 立即下载。"
-            }
-            return
-        }
-        let session = store.sessionId
+        guard case .success(let urls) = result, !urls.isEmpty else { return }
         let workspace = URL(fileURLWithPath: NearEngine.shared.workspacePath, isDirectory: true)
-        toastText = "正在读取文件，云端项目需要先下载"
-        Task { @MainActor in
-            do {
-                let attachment = try await NearFileImport.read(url, workspace: workspace)
-                guard session == store.sessionId else {
-                    toastText = "会话已切换，未添加附件"
-                    return
-                }
-                attachments.append(attachment)
-                toastText = "已添加 \(attachment.name)"
-            } catch {
-                toastText = "导入失败，请在「文件」中长按 → 立即下载，或从飞书存到「我的 iPhone」后再选。"
-            }
+        importBatch(urls) { url in
+            try await NearFileImport.read(url, workspace: workspace)
         }
     }
 
     private func loadPickedPhoto() {
-        guard let item = photoItem else { return }
-        Task {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let img = UIImage(data: data) {
-                await MainActor.run {
-                    attachments.append(Attachment(name: "照片",
-                                                  imageData: img.jpegData(compressionQuality: 0.82) ?? data))
-                    photoItem = nil
-                    toastText = "挂了张图"
-                }
-            } else {
-                await MainActor.run {
-                    photoItem = nil
-                    toastText = "这张图读不出来"
-                }
+        let items = photoItem
+        guard !items.isEmpty else { return }
+        photoItem.removeAll()
+        importBatch(items) { item in
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  UIImage(data: data) != nil else { throw CocoaError(.fileReadCorruptFile) }
+            return Attachment(name: "照片", imageData: Self.shrink(data))
+        }
+    }
+
+    private func importBatch<T>(_ items: [T], read: @escaping (T) async throws -> Attachment) {
+        let session = store.sessionId
+        toastText = "正在读取 \(items.count) 个附件"
+        Task { @MainActor in
+            var added = 0
+            for item in items {
+                guard session == store.sessionId else { return }
+                let attachment = try? await read(item)
+                guard session == store.sessionId else { return }
+                if let attachment { attachments.append(attachment); added += 1 }
             }
+            let failed = items.count - added
+            toastText = failed == 0 ? "已添加 \(added) 个附件" : "已添加 \(added) 个，\(failed) 个读取失败"
         }
     }
 
@@ -3815,27 +3670,48 @@ struct ChatView: View {
 
     // MARK: - 加号面板
 
+    private func dismissOptions() {
+        withAnimation(Motion.close) {
+            showPlus = false
+            expandModels = false
+            expandModes = false
+            expandEffort = false
+        }
+    }
+
+    private var optionsHandle: some View {
+        Capsule()
+            .fill(Palette.iconGray.opacity(0.48))
+            .frame(width: 38, height: 5)
+            .frame(maxWidth: .infinity, minHeight: 30)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                    .updating($sheetPull) { value, pull, _ in
+                        pull = max(0, value.translation.height)
+                    }
+                    .onEnded { value in
+                        let distance = value.translation.height
+                        guard distance > 80 || (distance > 16 && value.predictedEndTranslation.height > 150) else { return }
+                        Haptics.soft()
+                        dismissOptions()
+                    }
+            )
+            .accessibilityLabel("下拉关闭附件面板")
+            .accessibilityAction { dismissOptions() }
+    }
+
     private var plusSheet: some View {
         ZStack(alignment: .bottom) {
             Palette.knob.opacity(0.28)
                 .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
-                        showPlus = false
-                        expandModels = false
-                        expandModes = false
-                        expandEffort = false    // 三块一起收，别漏
-                    }
-                }
+                .onTapGesture { dismissOptions() }
 
             VStack(spacing: 14) {
                 if studioTheme {
                     StudioTitleBar(title: "附件和会话选项", trailing: "TOOLS")
                 } else {
-                    NearPill()
-                    .fill(Palette.knobOff)
-                    .frame(width: 38, height: 5)
-                    .padding(.top, 10)
+                    optionsHandle
                 }
 
                 HStack(spacing: 10) {
@@ -3864,12 +3740,8 @@ struct ChatView: View {
                     if ear.isListening {
                         ear.stop()
                     } else {
-                        ear.listenContinuous(onPartial: { t in
-                            if store.input != t { store.input = t }
-                        }, onDone: { text in
-                            store.input = text
-                            DispatchQueue.main.async { sendWithAttachments() }
-                        })
+                        let ids = Set(attachments.map(\.id))
+                        store.startContinuousVoice { prepareAttachments(only: ids) }
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -4198,7 +4070,10 @@ struct ChatView: View {
                              glassID: "plusMorph", glassNS: plusNS)
             )
             .glassMorph()
-            .transition(.opacity)
+            .offset(y: Motion.reduceMotion || !Motion.animEnabled ? 0 : sheetPull)
+            .accessibilityAction(.escape) { dismissOptions() }
+            .transition(studioTheme || Motion.reduceMotion || !Motion.animEnabled
+                        ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // **这一层要压掉输入条占掉的那截 inset**，否则「贴底」只贴到输入条上沿

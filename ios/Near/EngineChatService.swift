@@ -329,6 +329,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 所以这个回调在 `ensureSession` 成功之后立刻发一次，AppStore 收到
     /// 才起兜底。**这是唯一可靠的时刻** —— 别在 send() 里猜
     var onSessionReady: ((String, String) -> Void)?
+    /// session/prompt 成功返回才算引擎已接收。此时回复可能尚未开始。
+    var onPromptAccepted: ((String) -> Void)?
 
     private func emitEngineEvent(_ event: EngineSessionEvent) {
         guard let sink = onEngineEvent else {
@@ -1386,6 +1388,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         onMain { [weak self] in self?.onSessionReady?(fresh, requestId) }
                         try await postPrompt(fresh)
                     }
+                    onMain { [weak self] in self?.onPromptAccepted?(requestId) }
 
                     // 收流
                     try await readLoop(continuation)

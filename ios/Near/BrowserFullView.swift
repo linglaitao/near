@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 // MARK: - 全屏内置浏览器（不是设置那一页）
 //
@@ -20,16 +21,31 @@ struct BrowserFullView: View {
 
     @ObservedObject private var browser = NearBrowser.shared
     @State private var address: String = ""
+    @FocusState private var editing: Bool
+    @State private var immersive = false
+    @State private var navigationError: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            bar
+            if !immersive { bar }
             if browser.agentBusy {
                 agentStrip
             }
-            Divider().overlay(Palette.hairline.opacity(0.2))
+            ProgressView(value: browser.progress)
+                .progressViewStyle(.linear)
+                .opacity(browser.progress > 0 && browser.progress < 1 ? 1 : 0)
+                .frame(height: 3)
             NearBrowserSurface()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    if immersive {
+                        Button { immersive = false } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+                        }.padding(8).accessibilityLabel("退出全屏")
+                    }
+                }
+            if !immersive { controls }
         }
         .background(Palette.wash)
         .onAppear {
@@ -37,8 +53,34 @@ struct BrowserFullView: View {
         }
         .onChange(of: browser.url) { v in
             // **只有主人没在改地址栏时才跟随**。正在打字时被跳走会让人烦
-            if address.isEmpty || address == v { address = v }
+            if !editing { address = v }
         }
+        .alert("无法打开网页", isPresented: Binding(get: { navigationError != nil }, set: { if !$0 { navigationError = nil } })) {
+            Button("好") { navigationError = nil }
+        } message: { Text(navigationError ?? "") }
+    }
+
+    private var controls: some View {
+        HStack {
+            Button { browser.currentWebView?.goBack() } label: { Image(systemName: "chevron.backward") }
+                .disabled(!browser.backAvailable).accessibilityLabel("后退")
+            Spacer()
+            Button { browser.currentWebView?.goForward() } label: { Image(systemName: "chevron.forward") }
+                .disabled(!browser.forwardAvailable).accessibilityLabel("前进")
+            Spacer()
+            if let url = URL(string: browser.url), url.host != nil {
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("分享网页")
+                Spacer()
+            }
+            Button { editing = false; immersive = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .accessibilityLabel("全屏")
+            Spacer()
+            Button { browser.closePage(); close() } label: { Image(systemName: "xmark.circle") }
+                .accessibilityLabel("关闭浏览器和小窗")
+        }
+        .font(.body.weight(.medium)).foregroundStyle(Palette.ink)
+        .padding(.horizontal, 22).frame(height: 50)
+        .background(VisualTheme.isStudio ? StudioPalette.raised : Palette.card)
     }
 
     /// AI 正在操作页面时的那条提示（鱼袋的「Agent 在操作」）
@@ -65,7 +107,7 @@ struct BrowserFullView: View {
                 Haptics.tap()
                 close()
             } label: {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.down")
                     .font(.system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
             }
@@ -73,6 +115,8 @@ struct BrowserFullView: View {
             .accessibilityLabel("收起浏览器")
 
             TextField("https://…", text: $address)
+                .focused($editing)
+                .keyboardType(.URL).submitLabel(.go)
                 .font(.system(.footnote, design: .monospaced))
                 .foregroundStyle(Palette.ink)
                 .textInputAutocapitalization(.never)
@@ -91,7 +135,7 @@ struct BrowserFullView: View {
 
             Button {
                 Haptics.tap()
-                Task { @MainActor in await browser.reload() }
+                browser.currentWebView?.reload()
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(.subheadline, weight: .medium))
@@ -109,18 +153,6 @@ struct BrowserFullView: View {
                     Label(browser.desktopMode ? "请求移动版网站" : "请求电脑版网站",
                           systemImage: browser.desktopMode ? "iphone" : "desktopcomputer")
                 }
-                Button {
-                    Haptics.tap()
-                    Task { @MainActor in await browser.goBack() }
-                } label: {
-                    Label("返回上一页", systemImage: "chevron.backward")
-                }
-                Button {
-                    Haptics.tap()
-                    Task { @MainActor in await browser.reload() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(.subheadline, weight: .medium))
@@ -130,12 +162,13 @@ struct BrowserFullView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .padding(.top, Screen.top)
         .background(VisualTheme.isStudio ? StudioPalette.raised : Palette.wash)
     }
 
     private func openAddress() async {
+        editing = false
         let line = await browser.open(address)
-        _ = line
+        if !line.hasPrefix("打开了 ") { navigationError = line }
+        else { address = browser.url }
     }
 }

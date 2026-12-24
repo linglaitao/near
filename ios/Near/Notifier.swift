@@ -3,7 +3,7 @@ import UserNotifications
 
 /// 本地通知。系统层九项里的第一项，之前完全是白的。
 ///
-/// 用途就三个：她说完了、她没弄成、引擎起来了。
+/// 包括任务进度、语音回执和引擎状态。
 /// 都只在 App 不在前台的时候发 —— 人在看着屏幕，弹通知是打扰。
 final class Notifier {
 
@@ -63,18 +63,33 @@ final class Notifier {
     /// 真要发就当场查一次（`checkAuthorization()` 有缓存效果，不贵）
     @discardableResult
     func post(title: String, body: String, id: String = UUID().uuidString) async -> Bool {
+        await schedule(title: title, body: body, id: id, silent: false)
+    }
+
+    private func schedule(title: String, body: String, id: String, silent: Bool) async -> Bool {
         // 当场读一次真值：`authorized` 那个缓存可能是启动那会儿的旧值
         let ok = await checkAuthorization()
         guard ok else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = .default
+        if !silent { content.sound = .default }
         let req = UNNotificationRequest(identifier: id,
                                         content: content,
                                         trigger: nil)   // nil = 立刻
         return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             center.add(req) { err in c.resume(returning: err == nil) }
+        }
+    }
+
+    /// 每句话独立保留。不放提示音，避免连发麦克风收到自己的通知。
+    func voice(_ status: String, text: String) {
+        guard !AppVisibility.isForeground, NearNotifyPrefs.allows(NearNotifyPrefs.voiceKey) else { return }
+        let preview = text.replacingOccurrences(of: "\n", with: " ").prefix(64)
+        Task {
+            let ok = await schedule(title: "连续语音", body: "\(status)：\(preview)",
+                                    id: "near.voice.\(UUID().uuidString)", silent: true)
+            if !ok { NearLog.log("asr", "语音回执未送达，请检查系统通知权限") }
         }
     }
 
@@ -147,9 +162,9 @@ enum AppVisibility {
     static var isForeground = true
 }
 
-// MARK: - 四类通知的开关
+// MARK: - 通知的开关
 
-/// 四类通知各自的开关（`设置 → 通用 → 通知` 那四行）。
+/// 设置 → 通用 → 通知中的分类开关。
 ///
 /// **默认全开**：以前这四类是无条件发的，主人没说话就不该改他的行为。
 /// 存在 UserDefaults（App 偏好，不是引擎值）。
@@ -159,8 +174,9 @@ enum AppVisibility {
 /// 会撞并发。UserDefaults 本身线程安全，从这里读最省事
 enum NearNotifyPrefs {
 
-    /// 四类 + 总开关的 key。跟 `SettingsData.notifyPage` 那几行的 toggle key 对上
+    /// 跟 SettingsData.notifyPage 的 toggle key 对上
     static let masterKey = "notify.master"
+    static let voiceKey = "notify.voice"
     static let doneKey = "notify.done"
     static let failKey = "notify.fail"
     static let approvalKey = "notify.approval"

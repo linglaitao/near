@@ -172,10 +172,10 @@ struct SessionsView: View {
                     Image(systemName: "chevron.left")
                         .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: .medium))
                         .foregroundStyle(Palette.dotGray)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                        .glassCircle(44)
                 }
-                .buttonStyle(RowPressStyle())
+                .buttonStyle(GlassPressStyle())
+                .accessibilityLabel("返回聊天")
                 .padding(.leading, 14)
 
                 Spacer()
@@ -191,6 +191,7 @@ struct SessionsView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPressStyle())
+                    .accessibilityLabel("筛选会话")
 
                     Button {
                         withAnimation(Motion.spring(response: 0.34, dampingFraction: 0.88)) { showNew = true }
@@ -202,9 +203,10 @@ struct SessionsView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPressStyle())
+                    .accessibilityLabel("新会话")
                 }
-                .padding(4)
-                .background(GlassSurface(radius: 22, strength: 0.9))
+                .padding(.horizontal, 3)
+                .background(GlassSurface(radius: 22))
                 .padding(.trailing, 14)
             }
         }
@@ -355,6 +357,7 @@ struct SessionsView: View {
             }
             .padding(.bottom, 190 + Screen.bottom)
         }
+        .scrollDismissesKeyboard(VisualTheme.isStudio ? .automatic : .interactively)
     }
 
     /// 列表拉不到时的提示条 + 重试
@@ -410,7 +413,6 @@ struct SessionsView: View {
 
             if !search.isEmpty {
                 Button {
-                    Haptics.select()
                     search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -426,10 +428,13 @@ struct SessionsView: View {
         .padding(.leading, 12)
         .padding(.trailing, search.isEmpty ? 12 : 0)
         .frame(minHeight: 44)
-        .background(
-            RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12, style: .continuous)
-                .fill(Palette.cardSoft.opacity(0.9))
-        )
+        .background {
+            if VisualTheme.isStudio {
+                Palette.cardSoft.opacity(0.9)
+            } else {
+                GlassSurface(radius: 22, veil: 0.14)
+            }
+        }
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
     }

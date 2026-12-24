@@ -331,7 +331,12 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     private var synth = AVSpeechSynthesizer()
     private var didStartSpeech = false
     private var playbackNotice: ((String) -> Void)?
-    /// 走语音模型（/audio/speech）时回来的音频交给它播
+    // 模型、系统 PCM 和内置的已知有声样本走同一套会话与播放器。
+    private enum Source: String { case model = "语音模型", system = "系统音色", test = "离线测试" }
+    private var source: Source = .model
+    private var signalSeen = false
+    private var meterReads = 0
+    private var sessionInUse = false
     private var apiPlayer: AVAudioPlayer?
     private var apiTask: URLSessionDataTask?
     /// 伶鹊 WebSocket 合成（wss://…/api-ws/v1/inference）用的那条连接 + 这一轮的任务 id / 收的音频 / 要念的字
@@ -349,7 +354,8 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         DispatchQueue.main.async {
             guard self.synth === s, self.utterance != nil else { return }
             self.didStartSpeech = true
-            NearLog.log("tts", "系统朗读已启动")
+            NearLog.log("tts", "系统直读 didStart，应用会话=\(s.usesApplicationAudioSession)")
+            self.playbackNotice?("正在使用系统直读")
             Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
         }
     }
@@ -357,39 +363,52 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
             guard self.synth === s, self.utterance != nil else { return }
-            if !self.didStartSpeech && s.usesApplicationAudioSession {
-                self.speakSystem(utterance.speechString, voice: AVSpeechSynthesisVoice(language: "zh-CN"), independent: true)
-                return
-            }
-            if !self.didStartSpeech { self.playbackNotice?("系统朗读未启动，请检查中文音色与音频输出") }
+            NearLog.log("tts", "系统直读 didFinish，收到启动回调=\(self.didStartSpeech)")
+            if !self.didStartSpeech { self.playbackNotice?("系统直读未启动，请检查中文音色并运行播放测试") }
             self.utterance = nil
             self.endPlayback()
         }
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        speechSynthesizer(s, didFinish: utterance)
+        DispatchQueue.main.async {
+            guard self.synth === s, self.utterance != nil else { return }
+            NearLog.log("tts", "系统直读被取消，收到启动回调=\(self.didStartSpeech)")
+            self.playbackNotice?("系统朗读中断")
+            self.utterance = nil
+            self.endPlayback()
+        }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        audioPlayerDidFinishPlaying(player, successfully: false)
+        DispatchQueue.main.async {
+            guard self.apiPlayer === player else { return }
+            let e = error as NSError?
+            self.playerFailed("解码错误 \(e?.domain ?? "-") \(e?.code ?? 0)")
+        }
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async {
             guard self.apiPlayer === player else { return }
+            guard flag else { self.playerFailed("播放中断"); return }
+            guard self.signalSeen || self.meterReads < 2 else {
+                self.playerFailed("播放结束但未检测到有效电平")
+                return
+            }
+            NearLog.log("tts", "\(self.source.rawValue)播放结束，检测到信号=\(self.signalSeen)")
             self.apiPlayer = nil
-            let text = self.playingText
             self.playingText = ""
-            if flag { self.endPlayback() }
-            else { self.fallback(text, "音频解码或播放中断") }
+            self.endPlayback()
         }
     }
 
     private func endPlayback() {
         playbackNotice = nil
+        sessionInUse = false
         Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
         NearEar.shared.resumeAfterPlayback()
+        BackgroundKeeper.shared.setSpeaking(false)
     }
 
     /// 朗读开关 / 语速（`设置 → 通用 → 朗读`）。走 UserDefaults：
@@ -477,8 +496,9 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     func stop() {
         sayGen += 1
         playbackNotice = nil
-        let wasPlaying = utterance != nil || apiPlayer != nil
+        let wasPlaying = sessionInUse || utterance != nil || apiPlayer != nil
         utterance = nil
+        synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
         apiTask?.cancel()
         apiTask = nil
@@ -490,8 +510,19 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         if wasPlaying { endPlayback() }
     }
 
-    private func activateSession() {
-        NearEar.shared.pauseForPlayback()
+    private func reserveOutput() -> Bool {
+        guard NearEar.shared.pauseForPlayback() else {
+            NearLog.log("tts", "正在收音，跳过本次朗读以免录入回复")
+            playbackNotice?("正在收音，请在说完后重试")
+            endPlayback()
+            return false
+        }
+        sessionInUse = true
+        BackgroundKeeper.shared.setSpeaking(true)
+        return true
+    }
+
+    private func activateSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             if !NearEar.shared.capturing {
@@ -499,14 +530,20 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             }
             try session.setActive(true)
         } catch {
-            NearLog.log("tts", "音频会话激活失败 \((error as NSError).code)")
+            let e = error as NSError
+            NearLog.log("tts", "音频会话激活失败 \(e.domain) \(e.code)")
             do {
                 if !NearEar.shared.capturing { try session.setCategory(.playback) }
                 try session.setActive(true)
             } catch {
-                NearLog.log("tts", "重试激活失败 \((error as NSError).code)")
+                let e = error as NSError
+                NearLog.log("tts", "重试激活失败 \(e.domain) \(e.code)")
+                return false
             }
         }
+        let ports = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        NearLog.log("tts", "会话 \(session.category.rawValue) mode=\(session.mode.rawValue) route=\(ports.isEmpty ? "无" : ports) volume=\(session.outputVolume) Hz=\(session.sampleRate)")
+        return true
     }
 
     private func fallback(_ text: String, _ reason: String) {
@@ -515,23 +552,67 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         speakSystem(text, voice: Self.currentVoice)
     }
 
-    func preview(_ voice: AVSpeechSynthesisVoice) {
+    func preview(_ voice: AVSpeechSynthesisVoice, notice: @escaping (String) -> Void) {
         stop()
+        playbackNotice = notice
         speakSystem("你好主人，我是这个音色。", voice: voice)
     }
 
-    private func speakSystem(_ text: String, voice: AVSpeechSynthesisVoice?, independent: Bool = false) {
-        activateSession()
-        // 用每次朗读独立的合成器区分旧回调，不依赖系统回传同一个 utterance 对象。
+    func testOutput(notice: @escaping (String) -> Void) {
+        stop()
+        guard let url = Bundle.main.url(forResource: "NearPlaybackTest", withExtension: "wav"),
+              let data = try? Data(contentsOf: url) else {
+            NearLog.log("tts", "离线测试样本缺失或无法读取")
+            notice("找不到离线播放测试样本")
+            return
+        }
+        playbackNotice = notice
+        playAudio(data, text: "", source: .test)
+    }
+
+    private func speakSystem(_ text: String, voice: AVSpeechSynthesisVoice?) {
+        let current = AVSpeechSynthesizer()
+        synth = current
+        let u = AVSpeechUtterance(string: text)
+        u.voice = voice
+        u.volume = 1
+        u.rate = Self.rate
+        utterance = u
+        let pcm = SpeechPCM()
+        NearLog.log("tts", "系统开始渲染，语言=\(voice?.language ?? "默认")")
+        current.write(u) { [weak self, weak current] buffer in
+            guard let result = pcm.consume(buffer) else { return }
+            DispatchQueue.main.async {
+                guard let self, let current, self.synth === current, self.utterance != nil else { return }
+                self.utterance = nil
+                switch result {
+                case .audio(let data):
+                    self.playAudio(data, text: text, source: .system)
+                case .failed(let reason):
+                    self.directSpeech(text, reason: reason)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (text.count > 120 ? 8.0 : 3.0)) { [weak self, weak current] in
+            guard let self, let current, self.synth === current, self.utterance != nil else { return }
+            self.directSpeech(text, reason: "系统渲染超时")
+        }
+    }
+
+    // 渲染器或播放器不可用时，最后一次交由系统管理会话并直接朗读。
+    private func directSpeech(_ text: String, reason: String) {
+        NearLog.log("tts", "\(reason)，切换独立会话直读")
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
+        utterance = nil
+        guard reserveOutput() else { return }
         let current = AVSpeechSynthesizer()
         current.delegate = self
-        current.usesApplicationAudioSession = !independent
+        current.usesApplicationAudioSession = false
         synth = current
         didStartSpeech = false
         let u = AVSpeechUtterance(string: text)
-        u.voice = voice
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
         u.volume = 1
         u.rate = Self.rate
         utterance = u
@@ -539,13 +620,15 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak current] in
             guard let self, let current, self.synth === current, self.utterance != nil,
                   !self.didStartSpeech else { return }
-            if !independent {
-                NearLog.log("tts", "系统朗读未启动，换默认中文音色和独立会话")
-                self.speakSystem(text, voice: AVSpeechSynthesisVoice(language: "zh-CN"), independent: true)
-            } else {
-                self.playbackNotice?("系统朗读未启动，请检查中文音色与音频输出")
-                self.stop()
-            }
+            NearLog.log("tts", "独立会话直读未收到 didStart")
+            self.playbackNotice?("系统朗读未启动，请检查中文音色与音频输出")
+            self.stop()
+        }
+        let limit = max(20.0, Double(text.count) * 1.5 + 10)
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self, weak current] in
+            guard let self, let current, self.synth === current, self.utterance != nil else { return }
+            NearLog.log("tts", "独立会话未收到结束回调，恢复录音")
+            self.stop()
         }
     }
 
@@ -608,10 +691,10 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
                         self.fallback(text, "MiniMax 音频格式无效")
                         return
                     }
-                    self.playModelAudio(raw, text: text)
+                    self.playAudio(raw, text: text, source: .model)
                     return
                 }
-                self.playModelAudio(data, text: text)
+                self.playAudio(data, text: text, source: .model)
             }
         }
         apiTask = task
@@ -646,23 +729,89 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         return out
     }
 
-    private func playModelAudio(_ data: Data, text: String) {
-        activateSession()
+    private func playAudio(_ data: Data, text: String, source: Source) {
+        guard reserveOutput() else { return }
+        self.source = source
+        signalSeen = false
+        meterReads = 0
+        playingText = text
+        guard activateSession() else {
+            playingText = ""
+            if source == .test {
+                playbackNotice?("无法激活音频会话，请检查音频设备")
+                endPlayback()
+            } else {
+                directSpeech(text, reason: "应用音频会话未能激活")
+            }
+            return
+        }
         do {
             let p = try AVAudioPlayer(data: data)
             p.delegate = self
+            p.volume = 1
+            p.isMeteringEnabled = true
             apiPlayer = p
-            playingText = text
-            guard p.prepareToPlay(), p.play() else {
-                apiPlayer = nil
-                playingText = ""
-                fallback(text, "播放器启动失败，音频 \(data.count) 字节")
+            NearLog.log("tts", "\(source.rawValue) \(data.count) 字节，时长=\(p.duration) 声道=\(p.numberOfChannels)")
+            guard p.duration > 0, p.numberOfChannels > 0, p.prepareToPlay(), p.play() else {
+                playerFailed("播放器启动失败")
                 return
             }
-            playbackNotice?("正在播放模型音色")
-            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
+            monitor(p, previous: 0, stalled: 0)
         } catch {
-            fallback(text, "音频无法解码 \(data.count) 字节，错误 \((error as NSError).code)")
+            let e = error as NSError
+            playerFailed("音频无法解码 \(data.count) 字节，\(e.domain) \(e.code)")
+        }
+    }
+
+    // play() 只说明启动请求成功。时间推进且检测到非静音电平，才显示「正在播放」。
+    private func monitor(_ player: AVAudioPlayer, previous: TimeInterval, stalled: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (signalSeen ? 0.5 : 0.08)) { [weak self, weak player] in
+            guard let self, let player, self.apiPlayer === player else { return }
+            let position = player.currentTime
+            let stuck = position <= previous ? stalled + 1 : 0
+            if stuck >= (self.signalSeen ? 4 : 20) {
+                self.playerFailed("播放进度停滞，位置=\(position)")
+                return
+            }
+            if !self.signalSeen, position > 0 {
+                player.updateMeters()
+                self.meterReads += 1
+                let peak = (0..<player.numberOfChannels).map { player.peakPower(forChannel: $0) }.max() ?? -160
+                if peak > -70 {
+                    self.signalSeen = true
+                    let session = AVAudioSession.sharedInstance()
+                    NearLog.log("tts", "\(self.source.rawValue) 有信号 t=\(position) peak=\(peak)dBFS volume=\(session.outputVolume)")
+                    if session.outputVolume == 0 {
+                        self.playbackNotice?("检测到音频，但媒体音量为零，请按音量加键")
+                    } else if session.currentRoute.outputs.isEmpty {
+                        self.playbackNotice?("检测到音频，但没有输出设备")
+                    } else {
+                        self.playbackNotice?("正在播放\(self.source.rawValue) · \(session.currentRoute.outputs.first?.portName ?? "默认输出")")
+                    }
+                    Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
+                } else if position > 2.5 {
+                    self.playerFailed("前 2.5 秒未检测到有效电平")
+                    return
+                }
+            }
+            self.monitor(player, previous: position, stalled: stuck)
+        }
+    }
+
+    private func playerFailed(_ reason: String) {
+        let text = playingText
+        playingText = ""
+        apiPlayer?.stop()
+        apiPlayer = nil
+        NearLog.log("tts", "\(source.rawValue) \(reason)")
+        // 已经播过部分内容时不从头再念一遍。
+        if signalSeen || source == .test {
+            playbackNotice?("\(source.rawValue)：\(reason)")
+            endPlayback()
+        } else if source == .model {
+            fallback(text, reason)
+        } else {
+            directSpeech(text, reason: reason)
         }
     }
 
@@ -672,7 +821,8 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     /// 首轮发送完整参数。重试使用本地协议样例的精简参数和空结束帧。
     ///       → 收 BINARY 音频帧 → task-finished（收到它才算完，提前关会丢尾巴）
     /// **回调全在主线程**（Kimi 复审：ws.receive 的 completion 在后台队列，Data/String 跨线程读写会崩）
-    private func speakViaLingque(_ text: String, retry: Bool = true) {
+    private func speakViaLingque(_ text: String, retry: Bool = true,
+                                 deadline: DispatchTime = .now() + 4) {
         let key = NearVoiceConfig.apiKey
         let voice = NearVoiceConfig.voice
         guard !key.isEmpty, !voice.isEmpty else {
@@ -695,13 +845,14 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         let tid = UUID().uuidString
         let pace: Double = Self.rate < 0.4 ? 0.85 : (Self.rate > 0.55 ? 1.2 : 1.0)
         var started = false
+        var receivedAudio = false
         func fail(_ reason: String, transient: Bool = true) {
             guard self.lingqueWS === ws else { return }
             self.lingqueWS = nil
             ws.cancel(with: .goingAway, reason: nil)
-            if retry && transient {
+            if retry && transient && !receivedAudio && DispatchTime.now() < deadline {
                 NearLog.log("tts", "伶鹊 \(reason)，重连一次")
-                self.speakViaLingque(text, retry: false)
+                self.speakViaLingque(text, retry: false, deadline: deadline)
             } else {
                 self.fallback(text, "伶鹊 \(reason)")
             }
@@ -714,8 +865,10 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             return .string(String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
         }
         ws.resume()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            if !started { fail("连接超时", transient: false) }
+        DispatchQueue.main.asyncAfter(deadline: deadline) {
+            if !receivedAudio {
+                fail(started ? "已连接，4 秒未收到首段音频" : "4 秒未收到任务启动响应", transient: false)
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             fail("合成超时", transient: false)
@@ -738,6 +891,9 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
                     guard self.lingqueWS === ws else { return }
                     switch message {
                     case .data(let bytes):
+                        guard !bytes.isEmpty else { continue }
+                        if !receivedAudio { NearLog.log("tts", "伶鹊收到首段音频") }
+                        receivedAudio = true
                         audio.append(bytes)
                     case .string(let line):
                         guard let body = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
@@ -756,7 +912,7 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
                             self.lingqueWS = nil
                             ws.cancel(with: .normalClosure, reason: nil)
                             NearLog.log("tts", "伶鹊收到音频 \(audio.count) 字节")
-                            self.playModelAudio(audio, text: text)
+                            self.playAudio(audio, text: text, source: .model)
                             return
                         case "task-failed":
                             let code = header["error_code"] as? String ?? "unknown"
@@ -781,5 +937,5 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil
     }
 
-    var hasAudioOutput: Bool { utterance != nil || apiPlayer != nil }
+    var hasAudioOutput: Bool { sessionInUse }
 }

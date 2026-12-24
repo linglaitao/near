@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -10,7 +11,8 @@ enum NearFileImport {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let fm = FileManager.default
                 if fm.isUbiquitousItem(at: url) {
-                    try? fm.startDownloadingUbiquitousItem(at: url)
+                    do { try fm.startDownloadingUbiquitousItem(at: url) }
+                    catch { continuation.resume(throwing: error); return }
                 }
                 // 协调读取会等待 iCloud 或第三方文件提供程序把文件交付到本机。
                 var error: NSError?
@@ -29,7 +31,7 @@ enum NearFileImport {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
         guard info.isRegularFile == true else { throw CocoaError(.fileReadUnsupportedScheme) }
         if let size = info.fileSize, size <= 20 * 1024 * 1024 {
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let data = try Data(contentsOf: url)
             if info.contentType?.conforms(to: .image) == true, UIImage(data: data) != nil {
                 return Attachment(name: name, imageData: data)
             }
@@ -45,5 +47,40 @@ enum NearFileImport {
         let file = directory.appendingPathComponent(name)
         try FileManager.default.copyItem(at: url, to: file)
         return Attachment(name: name, text: "本机工作区文件，请从以下路径读取：\n\(file.path)")
+    }
+}
+
+private struct AttachmentPicker: UIViewControllerRepresentable {
+    let types: [UTType]
+    let finish: ([URL]) -> Void
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: ([URL]) -> Void
+        init(_ finish: @escaping ([URL]) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish([]) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
+extension View {
+    func fileImporter(isPresented: Binding<Bool>, documentTypes: [UTType],
+                      onCompletion: @escaping (Result<[URL], Error>) -> Void) -> some View {
+        sheet(isPresented: isPresented) {
+            AttachmentPicker(types: documentTypes) { urls in
+                isPresented.wrappedValue = false
+                if !urls.isEmpty { onCompletion(.success(urls)) }
+            }.ignoresSafeArea()
+        }
     }
 }

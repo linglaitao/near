@@ -89,7 +89,10 @@ struct StudioDesktop<Tasks: View>: View {
 
     private func open(_ app: StudioApp) {
         menu = false
-        if app == .web && !browser.previewShown { browser.showPreview() }
+        if app == .web {
+            browser.folded = false
+            if !browser.previewShown { browser.showPreview() }
+        }
         if active == app { return }
         var pane = StudioPane(id: app, cascade: stack.count)
         if let i = stack.firstIndex(where: { $0.id == app }) { pane = stack.remove(at: i) }
@@ -120,6 +123,13 @@ struct StudioDesktop<Tasks: View>: View {
                             window(pane, size: geo.size)
                         }
                     }
+                    if browser.folded && browser.previewShown && browser.hasPage {
+                        Button { browser.folded = false; open(.web) } label: {
+                            Image(systemName: "globe").font(.title2).frame(width: 44, height: 44)
+                                .background(StudioPalette.raised, in: Circle())
+                        }.accessibilityLabel("展开浏览器")
+                        .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    }
                     if menu {
                         Color.black.opacity(0.001).onTapGesture { menu = false }.zIndex(10000)
                         start.frame(maxHeight: .infinity, alignment: .bottom).zIndex(10001)
@@ -137,8 +147,8 @@ struct StudioDesktop<Tasks: View>: View {
         .onChange(of: showTasks) { value in
             if value { open(.tasks); showTasks = false }
         }
-        .task(id: browser.hasPage && browser.previewShown) {
-            if browser.hasPage && browser.previewShown { open(.web) }
+        .onChange(of: browser.pageOpenTick) { _ in
+            if browser.previewShown && !browser.folded { open(.web) }
         }
         .onChange(of: browser.previewShown) { if !$0 { stack.removeAll { $0.id == .web } } }
     }
@@ -223,7 +233,10 @@ struct StudioDesktop<Tasks: View>: View {
         let app = pane.id
         return StudioFrame(pane: pane, size: size, title: title(app), focused: app == active,
                            focus: { open(app) },
-                           minimize: { update(app) { $0.minimized = true } },
+                           minimize: {
+                               if app == .web { browser.folded = true }
+                               update(app) { $0.minimized = true }
+                           },
                            zoom: { open(app); update(app) { $0.zoomed.toggle() } },
                            close: { close(app) },
                            save: { rect in update(app) { $0.rect = rect } }) {
@@ -321,7 +334,7 @@ private struct StudioWeb: View {
                 TextField("网址", text: $address).textInputAutocapitalization(.never)
                     .keyboardType(.URL).onSubmit(navigate)
                 Button("转到", action: navigate)
-                Button("工具", action: browse)
+                Button("全屏", action: browse)
             }.padding(5)
             GeometryReader { box in
                 let scale = min(1, max(0.01, box.size.width / 390))

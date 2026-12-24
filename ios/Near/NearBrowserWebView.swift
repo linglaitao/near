@@ -53,6 +53,7 @@ struct NearBrowserWebView: UIViewRepresentable {
 
     final class Holder: UIView {
 
+        private weak var previous: Holder?
         var web: WKWebView
 
         init(_ web: WKWebView) {
@@ -81,10 +82,20 @@ struct NearBrowserWebView: UIViewRepresentable {
                 // 下一次 `attachIfDetached` 里 `w.window == nil` 才救得回来，
                 // 但那之前的快照全拍不到。先摘干净，让 `attachIfDetached`
                 // 下一步把它插回窗口底层
-                if web.superview === self { web.removeFromSuperview() }
+                if web.superview === self {
+                    web.removeFromSuperview()
+                    ActiveHolder.current = nil
+                    if let previous, previous.window != nil, previous.web === web {
+                        previous.adoptIfNeeded()
+                    }
+                }
+                previous = nil
                 return
             }
             // 后出现的（进入 window 的）当宿主
+            if let owner = ActiveHolder.current?.value, owner !== self, owner.window != nil {
+                previous = owner
+            }
             ActiveHolder.current = WeakBox(self)
             adoptIfNeeded()
         }
@@ -105,7 +116,7 @@ struct NearBrowserWebView: UIViewRepresentable {
 
         /// 让 web 成为这个容器的子视图，并且跟容器一样大
         func adoptIfNeeded() {
-            guard canAdopt else { return }
+            guard window != nil, canAdopt else { return }
             guard bounds.width > 0, bounds.height > 0 else { return }
             ActiveHolder.current = WeakBox(self)
             if web.superview !== self {
@@ -169,7 +180,6 @@ struct BrowserThumbView: View {
     /// 当前手势位移
     @State private var drag: CGSize = .zero
     /// 滑到屏幕外、只露一点点
-    @State private var hidden = false
 
     /// **固定尺寸**（不再按快照图片比例算）。
     ///
@@ -186,13 +196,22 @@ struct BrowserThumbView: View {
         // 没有页面、或者主人关掉了预览 → 整块不画（不留一个地球占着位置）
         if browser.hasPage && browser.previewShown {
             GeometryReader { geo in
-                thumb(in: geo.size)
+                if browser.folded {
+                    Button { browser.folded = false } label: {
+                        Image(systemName: "globe").font(.title2)
+                            .foregroundStyle(.white).frame(width: 48, height: 48)
+                            .background(Color.indigo, in: Circle())
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("展开浏览器小窗")
+                    .padding(14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                } else {
+                    thumb(in: geo.size)
+                        .onAppear { browser.watchThumbnail(true) }
+                        .onDisappear { browser.watchThumbnail(false) }
+                }
             }
-            // **快照循环收在这里**：看的人来了才开，走了就停（照鱼袋 watchThumbnail）。
-            // 放 `.task` 里会跟着视图重算重启 —— 每重算一次停一下再开，
-            // 那一瞬画面空掉又填上，就是「闪」的另一半来源
-            .onAppear { browser.watchThumbnail(true) }
-            .onDisappear { browser.watchThumbnail(false) }
         }
     }
 
@@ -200,12 +219,9 @@ struct BrowserThumbView: View {
     private func origin(in box: CGSize) -> CGPoint {
         let home = CGPoint(x: box.width - Self.edge - Self.box.width,
                            y: box.height - Self.edge - Self.box.height)
-        let base: CGPoint
-        if hidden {
-            base = CGPoint(x: box.width - Self.peep, y: home.y)
-        } else {
-            base = resting ?? home
-        }
+        let point = resting ?? home
+        let base = CGPoint(x: min(max(0, point.x), max(0, box.width - Self.box.width)),
+                           y: min(max(14, point.y), max(14, box.height - Self.box.height)))
         return CGPoint(x: base.x + drag.width, y: base.y + drag.height)
     }
 
@@ -232,23 +248,18 @@ struct BrowserThumbView: View {
             .contentShape(shape)
             // **固定几何、不跟着快照变**：`.animation(nil)` 关掉隐式动画，
             // 免得 2 秒一张的新图走默认的 0.35s 交叉淡入（那就是「一闪一闪」）
-            .animation(nil, value: browser.thumbnail)
-            .onTapGesture {
-                Haptics.tap()
-                if hidden {
-                    // 点一下露出的那一点 → 回右下角
-                    withAnimation(Motion.spring(response: 0.3, dampingFraction: 0.82)) {
-                        hidden = false
-                        resting = nil
-                    }
-                } else {
-                    onTap()
-                }
-            }
+            .transaction { $0.disablesAnimations = true }
+            .onTapGesture { Haptics.tap(); onTap() }
             .highPriorityGesture(dragGesture(container: container))
             .offset(x: p.x, y: p.y)
 
             // ✕ 独立在卡片外（不能被拖动手势吃掉）—— 只关预览，页面还在
+            Button { browser.folded = true } label: {
+                Image(systemName: "minus").font(.caption.bold())
+                    .frame(width: 32, height: 32).background(Palette.card, in: Circle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("收纳为小球")
+            .offset(x: p.x + 4, y: p.y - 12)
             Button {
                 Haptics.tap()
                 NearBrowser.shared.dismissPreview()
@@ -256,13 +267,13 @@ struct BrowserThumbView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Palette.dimSoft)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 32, height: 32)
                     .background(Palette.card, in: Circle())
                     .overlay(Circle().strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1))
                     .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
             }
             .buttonStyle(.plain)
-            .offset(x: p.x + Self.box.width - 10, y: p.y - 10)
+            .offset(x: p.x + Self.box.width - 36, y: p.y - 12)
             .accessibilityLabel("关掉小窗")
         }
         .frame(width: container.width, height: container.height, alignment: .topLeading)
@@ -272,7 +283,6 @@ struct BrowserThumbView: View {
     private func dragGesture(container: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .onChanged { v in
-                if hidden { hidden = false }   // 一拖就从隐藏位出来
                 drag = v.translation
             }
             .onEnded { v in
@@ -284,7 +294,7 @@ struct BrowserThumbView: View {
                 if right || left || bottom {
                     Haptics.tap()
                     withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
-                        hidden = true
+                        browser.folded = true
                         resting = nil
                         drag = .zero
                     }

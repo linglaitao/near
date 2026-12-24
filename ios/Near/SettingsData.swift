@@ -545,14 +545,16 @@ enum SettingsData {
     /// **通知这页现在是真的了。** 以前两行都写「App 未实现」——
     /// 但 `Notifier` 早就有了（授权 + 四类通知），缺的只是「让主人关掉某一类」。
     ///
-    /// 四类的 key 跟 `NearNotifyPrefs` 那几个常量一一对应；
+    /// 各分类的 key 跟 NearNotifyPrefs 那几个常量一一对应；
     /// 写进 UserDefaults 后 `Notifier` 发之前会读它
     static let notifyPage = SettingPage(title: "通知", groups: [
-        SettingGroup(title: "四类通知", rows: [
+        SettingGroup(title: "通知类型", rows: [
             SettingRow(label: "总开关", kind: .toggle(key: "notify.master", on: true),
                        desc: "关掉就全静音 —— 只有 App 不在前台时才发", value: "开"),
             SettingRow(label: "任务完成", kind: .toggle(key: "notify.done", on: true),
                        desc: "她说完了一轮回复", value: "开"),
+            SettingRow(label: "连续语音回执", kind: .toggle(key: "notify.voice", on: true),
+                       desc: "后台逐句通知，锁屏预览可能显示语音内容", value: "开"),
             SettingRow(label: "任务失败", kind: .toggle(key: "notify.fail", on: true),
                        desc: "这一轮没弄成，要说原因", value: "开"),
             SettingRow(label: "需要确认", kind: .toggle(key: "notify.approval", on: true),

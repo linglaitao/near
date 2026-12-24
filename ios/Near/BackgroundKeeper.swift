@@ -19,6 +19,8 @@ final class BackgroundKeeper {
     private var startedAt: Date?
     private var silent: AVAudioPlayer?
     private var busy = false
+    private var recording = false
+    private var speaking = false
 
     private init() {}
 
@@ -56,6 +58,17 @@ final class BackgroundKeeper {
 
     // MARK: - 静音保活
 
+    // 三者共用 AVAudioSession。录音和朗读先占用，最后一个退出时再按需恢复。
+    func setRecording(_ on: Bool) {
+        recording = on
+        syncSilent()
+    }
+
+    func setSpeaking(_ on: Bool) {
+        speaking = on
+        syncSilent()
+    }
+
     /// 24 小时常开（默认开）：`设置 → 后台运行`。关掉就只在有活跑着时保活
     static let alwaysKey = "near.bg.always"
     static var alwaysOn: Bool {
@@ -65,12 +78,14 @@ final class BackgroundKeeper {
     }
 
     private func syncSilent() {
+        guard !recording, !speaking else { stopSilent(); return }
         let inBackground = UIApplication.shared.applicationState != .active
         if (busy || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
     }
 
     private func startSilent() {
-        guard silent == nil else { return }
+        guard silent?.isPlaying != true else { return }
+        silent = nil
         do {
             let s = AVAudioSession.sharedInstance()
             try s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -78,10 +93,14 @@ final class BackgroundKeeper {
             let p = try AVAudioPlayer(data: Self.silentWAV)
             p.numberOfLoops = -1
             p.volume = 0
-            p.prepareToPlay()
-            p.play()
+            guard p.prepareToPlay(), p.play() else {
+                NearLog.log("audio", "后台静音播放器未启动")
+                return
+            }
             silent = p
         } catch {
+            let e = error as NSError
+            NearLog.log("audio", "后台音频会话失败 \(e.domain) \(e.code)")
             silent = nil
         }
     }
@@ -93,31 +112,7 @@ final class BackgroundKeeper {
     }
 
     /// 1 秒 8kHz 16-bit 单声道静音 WAV（44 字节头 + 零采样）
-    private static let silentWAV: Data = {
-        let sr: UInt32 = 8000
-        let ch: UInt16 = 1
-        let bits: UInt16 = 16
-        let n: UInt32 = sr
-        let dataSize: UInt32 = n * UInt32(ch) * UInt32(bits / 8)
-        var d = Data()
-        func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
-        func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
-        d.append("RIFF".data(using: .ascii)!)
-        u32(36 + dataSize)
-        d.append("WAVE".data(using: .ascii)!)
-        d.append("fmt ".data(using: .ascii)!)
-        u32(16)
-        u16(1)
-        u16(ch)
-        u32(sr)
-        u32(sr * UInt32(ch) * UInt32(bits / 8))
-        u16(ch * bits / 8)
-        u16(bits)
-        d.append("data".data(using: .ascii)!)
-        u32(dataSize)
-        d.append(Data(count: Int(dataSize)))
-        return d
-    }()
+    private static let silentWAV = SpeechPCM.wave(Data(count: 16000), rate: 8000)
 
     private func finish() {
         guard taskId != .invalid else { return }

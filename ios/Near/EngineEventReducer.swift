@@ -175,26 +175,6 @@ final class EngineEventReducer {
     /// 见过的最大事件时间（毫秒）。elapsed 拿它减 turnStartMs
     private var lastEventMs: Double?
 
-    // MARK: 攻击可视化（`@@EV` 行）
-
-    /// 引擎会在 assistant 正文里吐 `@@EV {…}` 一行一个 JSON（协议见
-    /// `web/攻击可视化-提示词.md`）。**这些行不许进气泡** —— 主人看聊天记录时
-    /// 不该看见一堆 JSON。
-    ///
-    /// 解析器放在 reducer 里而不是 `EngineChatService`，是因为正文真正被攒成
-    /// 气泡的地方就在这个文件（`appendAttempt` / `appendWholeMessage`）。
-    /// 在更上游切会漏掉历史那条路（历史也是同一个 reducer 喂的）。
-    ///
-    /// 上层要拿事件去画地图 / 驱动字幕，挂 `onEvent` 即可；
-    /// 回调在 `feed` 的调用线程上（现在全在主线程），不替你切线程
-    let attackStream = AttackStream()
-
-    /// "turn-step" → 已经喂给 `attackStream` 的正文。
-    ///
-    /// 为什么要它：引擎在同一条 step 上可能**重发全量**（重试 / 一次给全）。
-    /// 直接再喂一遍的话，同一个 `job_start` 会出现两次，字幕和弧线都会重影。
-    /// 靠"新文本是不是以已喂文本开头"判是全量还是增量
-    private var attackFed: [String: String] = [:]
 
     func reset() {
         items = []
@@ -206,8 +186,6 @@ final class EngineEventReducer {
         toolAt = [:]
         turnStartMs = nil
         lastEventMs = nil
-        attackStream.reset()
-        attackFed = [:]
         allEvents = []
     }
 
@@ -311,18 +289,12 @@ final class EngineEventReducer {
 
         case "turn/start":
             let turn = EngineJSON.int(event.data["turn"]) ?? 0
-            // 新的一轮：`@@EV` 的分片账本重新记。不清的话长会话里这张表
-            // 会按 step 一路涨，而且上一轮同号 step 的前缀判断会串味
-            attackFed.removeAll()
             turnStartMs = event.timeMs
             elapsedMs = 0
             state = .running(turnId: turn)
 
         case "turn/end":
             settleOpenTools(into: &delta)
-            // 一轮收尾：`@@EV` 缓冲里可能还压着最后一行（模型常常最后一行不给
-            // 换行就停了，那最后一个 `job_end` 会一直等下一片，永远等不到）
-            flushAttackTail(into: &delta)
             let reason = event.data["reason"] as? [String: Any] ?? [:]
             state = Self.stateAfterTurnEnd(reason)
             if let start = turnStartMs, let end = event.timeMs, end >= start {
@@ -334,12 +306,6 @@ final class EngineEventReducer {
             let turn = EngineJSON.int(event.data["turn"]) ?? 0
             // 一个 turn 里多个 step：状态还是 running，别重复弹"开始了"
             if case .running = state {} else { state = .running(turnId: turn) }
-            // 换 step 之前把这个缓冲的尾巴交出去。
-            // `attackStream` 只有一份缓冲区（按 step 分的是 `attackFed` 那本账），
-            // 两个 step 的 chunk 交错到达时，A 留下的半行会被 B 的正文接上，
-            // 然后整段吐进 B 的气泡 —— 表现是「这段字跑到上一条消息里了」，
-            // 只在长回复 + 多 step 时偶发，很难复现
-            flushAttackTail(into: &delta)
 
         case "step/end":
             // step 结束不代表轮次结束，`turn/end` 才作数。这里什么都不改
@@ -626,26 +592,20 @@ final class EngineEventReducer {
             switch entry["type"] as? String {
             case "chunk":
                 if let chunk = entry["chunk"] as? [String: Any] {
-                    // 正文分片先过 `@@EV` 解析器：命中的事件行被剥出来走
-                    // 回调，剩下的正文才拼进气泡（剩下为空就什么都不加）
                     if (chunk["type"] as? String) == "text-delta",
                        let s = chunk["text"] as? String, !s.isEmpty {
-                        text += feedAttack(s, key: key)
+                        text += s
                         continue
                     }
-                    // **推理分片也要剥。** 模型会在思考里也吐 `@@EV`
-                    // （提示词没限定只写在正文），那几行 JSON 进了 thinking
-                    // 就会在展开的思考块里露出来
                     if let t = chunk["type"] as? String, t.contains("reason") || t.contains("think"),
                        !Self.chunkText(chunk).isEmpty {
-                        thinking += Self.stripAttackLines(Self.chunkText(chunk))
+                        thinking += Self.chunkText(chunk)
                         continue
                     }
                     Self.takeChunk(chunk, text: &text, thinking: &thinking)
                 }
             case "text-chunks":
-                // 批量形态（历史里常见）：整段一次性给，一样要剥
-                text += feedAttack((entry["texts"] as? [String] ?? []).joined(), key: key)
+                text += (entry["texts"] as? [String] ?? []).joined()
             case "reasoning-chunks":
                 thinking += (entry["texts"] as? [String] ?? []).joined()
             case "tool-call-chunks":
@@ -689,10 +649,6 @@ final class EngineEventReducer {
         let message = event.data["message"] as? [String: Any] ?? [:]
         let content = message["content"] as? [[String: Any]] ?? []
 
-        // 这条 step 是不是已经由 `assistant/attempt` 攒出气泡了。是的话
-        // `@@EV` 事件**已经进去过了**，这儿只剥行、不再喂解析器 ——
-        // 不然同一段事件会在字幕和弧线上各走两遍
-        let fedByAttempt = assistantAt[key] != nil
 
         var text = ""
         var thinking = ""
@@ -701,7 +657,7 @@ final class EngineEventReducer {
             case "text":
                 let s = part["text"] as? String ?? ""
                 if s.isEmpty { break }
-                text += fedByAttempt ? Self.stripAttackLines(s) : feedAttack(s, key: key)
+                text += s
             case "reasoning":
                 // **推理内容在这儿，不在 `reasoning-delta` chunk 里。**
                 //
@@ -739,49 +695,7 @@ final class EngineEventReducer {
         return msg
     }
 
-    // MARK: - 攻击可视化的正文剥离
 
-    /// 把一段正文分片喂给 `@@EV` 解析器，返回**该进气泡的正文**。
-    ///
-    /// 同一个 step 重发全量时只喂增量：判据是"新文本以已喂文本开头"。
-    /// 不是前缀关系就按增量拼上去（引擎正常吐的是分片，不会命中这一支）
-    private func feedAttack(_ chunk: String, key: String) -> String {
-        guard !chunk.isEmpty else { return "" }
-        let fed = attackFed[key] ?? ""
-        let isFull = chunk.hasPrefix(fed)
-        let fresh = isFull ? chunk.dropFirst(fed.count) : Substring(chunk)
-        attackFed[key] = isFull ? chunk : fed + chunk
-        guard !fresh.isEmpty else { return "" }
-        return attackStream.feed(String(fresh))
-    }
-
-    /// 只剥行、不产生事件。
-    ///
-    /// 用在"事件已经从别的入口进去过了"的地方（`assistant/message` 与
-    /// `assistant/attempt` 同时来的时候）。逐行判，行数保持不变 ——
-    /// 不然气泡里的空行会跟着变
-    static func stripAttackLines(_ raw: String) -> String {
-        guard raw.contains(AttackStream.marker) else { return raw }
-        let kept = raw.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !String($0).contains(AttackStream.marker) }
-        return kept.joined(separator: "\n")
-    }
-
-    /// 把解析器缓冲里剩下的正文接回本轮最后一条气泡。
-    ///
-    /// 只有"最后一行没收到 `\n`"时才有东西；它本来就是正文，扔了就是
-    /// 主人少看见半句
-    private func flushAttackTail(into delta: inout EngineReduceDelta) {
-        let tail = attackStream.flush()
-        guard !tail.isEmpty else { return }
-        guard let idx = items.lastIndex(where: { item in
-            if case .msg(let m) = item { return m.role == .her }
-            return false
-        }), idx < items.count, case .msg(var msg) = items[idx] else { return }
-        msg.text += tail
-        items[idx] = .msg(msg)
-        delta.upserts.append(.msg(msg))
-    }
 
     // MARK: - 工具
 
@@ -1102,9 +1016,7 @@ enum EngineEventReducerSelfCheck {
             if !ok { failures.append(what) }
         }
 
-        // ⓪ `@@EV` 解析器 / 字幕常数（纯字符串，不依赖 fixture，最先跑）
         failures.append(contentsOf: TaskReportCheck.run())
-        failures.append(contentsOf: AttackFeedSelfCheck.run())
 
         guard let realJSON = records("session-page-records.real") else {
             failures.append("读不到 fixtures/session-page-records.real.json —— 自检等于没跑")
@@ -1184,49 +1096,6 @@ enum EngineEventReducerSelfCheck {
             check(u.unknownTypes == ["brand-new/thing"], "未知事件应记进 unknownTypes：\(u.unknownTypes)")
         }
 
-        // ⑤ `@@EV` 行不许进气泡，事件要从 reducer 里出来（端到端）
-        let a = EngineEventReducer()
-        var attackEvents: [AttackEvent] = []
-        a.attackStream.onEvent = { attackEvents.append($0) }
-        let attempt: [String: Any] = ["event": [
-            "type": "assistant/attempt",
-            "seq": 901, "time": 901,
-            "data": ["turn": 1, "step": 1, "stream": [
-                ["type": "chunk", "chunk": [
-                    "type": "text-delta",
-                    "text": "先看 22。\n@@EV {\"t\":\"think\",\"job\":\"j1\",\"text\":\"先探 22\"}\n"
-                ]]
-            ]]
-        ]]
-        if let event = EngineSessionEvent(record: attempt) {
-            a.feed(event)
-        } else {
-            failures.append("合成的 assistant/attempt 解不开")
-        }
-        let bubbles = textItems(a.items)
-        check(bubbles.count == 1, "带 @@EV 的 attempt 应出 1 条气泡，实际 \(bubbles.count)")
-        check(bubbles.first?.1.contains("@@EV") == false,
-              "气泡里漏了 @@EV：\(bubbles.first?.1 ?? "nil")")
-        check(bubbles.first?.1 == "先看 22。\n",
-              "剥离后的正文不对：\(bubbles.first?.1 ?? "nil")")
-        check(attackEvents.count == 1 && attackEvents.first?.t == "think",
-              "事件没出来：\(attackEvents.map(\.t))")
-
-        // ⑥ 同一段全量重发两次，事件只许出一次（不然字幕和弧线都重影）
-        let a2 = EngineEventReducer()
-        var again: [AttackEvent] = []
-        a2.attackStream.onEvent = { again.append($0) }
-        let full = "先说一句。\n@@EV {\"t\":\"warn\",\"job\":\"j1\",\"text\":\"WAF 拦了\"}\n"
-        for seq in [901, 902] {
-            let record: [String: Any] = ["event": [
-                "type": "assistant/attempt", "seq": seq, "time": Double(seq),
-                "data": ["turn": 1, "step": 1, "stream": [
-                    ["type": "chunk", "chunk": ["type": "text-delta", "text": full]]
-                ]]
-            ]]
-            if let event = EngineSessionEvent(record: record) { a2.feed(event) }
-        }
-        check(again.count == 1, "全量重发两次，事件应只出 1 条，实际 \(again.count)")
 
         // ⑦ **推理内容走的是 content 里的独立 part，不是 chunk 里的 reasoning-delta**
         //

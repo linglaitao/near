@@ -34,6 +34,7 @@ struct Live2DView: UIViewRepresentable {
         cfg.userContentController.add(context.coordinator, name: "nearHost")
 
         let web = WKWebView(frame: .zero, configuration: cfg)
+        web.navigationDelegate = context.coordinator
         web.isOpaque = false
         web.backgroundColor = .clear
         web.layer.backgroundColor = UIColor.clear.cgColor
@@ -196,13 +197,34 @@ struct Live2DView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        if coordinator.parent.bridge?.web === uiView { coordinator.parent.bridge?.web = nil }
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "nearHost")
         uiView.stopLoading()
         coordinator.web = nil
     }
     // MARK: - Coordinator
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        private var recoveredProcess = false
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard webView === web else { return }
+            isReady = false
+            parent.bridge?.ready = false
+            guard !recoveredProcess else { parent.onError("角色页面已中断，请重试"); return }
+            recoveredProcess = true
+            load(character: parent.character, in: webView)
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            isReady = false
+            parent.bridge?.ready = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            guard (error as NSError).code != NSURLErrorCancelled else { return }
+            parent.onError(error.localizedDescription)
+        }
         var parent: Live2DView
         weak var web: WKWebView?
 
@@ -225,6 +247,7 @@ struct Live2DView: UIViewRepresentable {
         func load(character: CharacterID, in web: WKWebView) {
             loadedCharacter = character
             isReady = false
+            parent.bridge?.ready = false
             pending.removeAll()
             guard let url = URL(string: "\(NearSchemeHandler.scheme)://\(NearSchemeHandler.host)/live2d.html?c=\(character.rawValue)") else { return }
             web.load(URLRequest(url: url))
@@ -252,7 +275,11 @@ struct Live2DView: UIViewRepresentable {
 
             switch type {
             case "ready":
+                guard let web = message.webView, web === self.web else { return }
+                if let id = body["character"] as? String, id != loadedCharacter?.rawValue { return }
+                recoveredProcess = false
                 isReady = true
+                if parent.bridge?.web === web { parent.bridge?.ready = true }
                 if let id = body["character"] as? String,
                    let cid = CharacterID(rawValue: id) {
                     DispatchQueue.main.async { self.parent.onReady(cid) }
@@ -267,7 +294,7 @@ struct Live2DView: UIViewRepresentable {
                 if !motions.isEmpty || !exprs.isEmpty {
                     DispatchQueue.main.async { self.parent.onMeta?(motions, exprs) }
                 }
-                if let web = web {
+                do {
                     web.evaluateJavaScript(Live2DScript.face(parent.faceMode), completionHandler: nil)
                     if let s = lastSettings {
                         web.evaluateJavaScript(Live2DScript.config(s), completionHandler: nil)

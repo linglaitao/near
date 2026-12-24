@@ -79,6 +79,12 @@ final class NearBrowser: NSObject, ObservableObject {
     }
 
     private var web: WKWebView?
+    private weak var parkingView: UIView?
+    @Published var folded = false
+    @Published private(set) var progress: Double = 0
+    @Published private(set) var backAvailable = false
+    @Published private(set) var forwardAvailable = false
+    private var observations: [NSKeyValueObservation] = []
     private let lock = NSLock()
     /// 聊天页右下角那个小窗用的页面快照（照鱼袋 `BrowserThumbnail`）
     @Published private(set) var thumbnail: UIImage?
@@ -231,7 +237,7 @@ final class NearBrowser: NSObject, ObservableObject {
     func takeThumbnail() async {
         // **先保证在窗口里**：不在窗口的 WKWebView 拍出来是空图（见 attachIfDetached 注释）
         attachIfDetached()
-        guard !shooting, let w = web, w.window != nil, w.url != nil else { return }
+        guard !folded, !shooting, let w = web, w.window != nil, !w.isLoading, w.url != nil else { return }
         // 记下拍照时这一页的地址：回调回来要核对 —— 中间要是已经导航去别的页面，
         // 这张旧页的快照就不能糊到新页的小窗上（同一个 web，任务本身没被取消）
         let capturedURL = w.url
@@ -250,6 +256,7 @@ final class NearBrowser: NSObject, ObservableObject {
         // 重画整块小窗 —— 静止网页上也像一闪一闪。用 32×32 灰度指纹比一下，
         // 一样就跳过（2 秒一次的小开销，换掉满帧重绘）
         let fp = Self.thumbnailFingerprint(img)
+        if let fp, let low = fp.min(), let high = fp.max(), high - low < 3, thumbnail != nil { return }
         if fp != nil, fp == lastThumbFingerprint { return }
         lastThumbFingerprint = fp
         thumbnail = img
@@ -307,8 +314,15 @@ final class NearBrowser: NSObject, ObservableObject {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let windows = scenes.flatMap(\.windows)
         guard let win = windows.first(where: \.isKeyWindow) ?? windows.first else { return }
-        w.frame = win.bounds
-        win.insertSubview(w, at: 0)
+        let host = parkingView ?? UIView()
+        host.frame = CGRect(x: -win.bounds.width - 8, y: 0, width: win.bounds.width, height: win.bounds.height)
+        host.isUserInteractionEnabled = false
+        host.accessibilityElementsHidden = true
+        host.clipsToBounds = true
+        if host.superview !== win { win.insertSubview(host, at: 0) }
+        parkingView = host
+        w.frame = host.bounds
+        host.addSubview(w)
     }
 
     /// **小窗被主人关掉了。** 关掉之后不再显示（页面还在，浏览器那一页还能看）。
@@ -319,6 +333,7 @@ final class NearBrowser: NSObject, ObservableObject {
     func dismissPreview() {
         UserDefaults.standard.set(true, forKey: Self.previewOffKey)
         onMain {
+            self.folded = false
             self.previewShown = false
             self.thumbnail = nil
             self.lastThumbFingerprint = nil
@@ -532,6 +547,22 @@ final class NearBrowser: NSObject, ObservableObject {
         // 还以为页面没有可点的地方。所以显式给一个视口
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         web = w
+        w.allowsBackForwardNavigationGestures = true
+        observations = [
+            w.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+                self?.onMain { self?.progress = view.estimatedProgress }
+            },
+            w.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
+                self?.onMain { self?.backAvailable = view.canGoBack }
+            },
+            w.observe(\.canGoForward, options: [.new]) { [weak self] view, _ in
+                self?.onMain { self?.forwardAvailable = view.canGoForward }
+            },
+            w.observe(\.url, options: [.new]) { [weak self] view, _ in
+                guard let value = view.url?.absoluteString, !value.isEmpty else { return }
+                self?.onMain { self?.url = value }
+            }
+        ]
         return w
     }
 
@@ -568,6 +599,7 @@ final class NearBrowser: NSObject, ObservableObject {
         // 等加载完（或超时）。**不用轮询 isFinished** ——
         // `load()` 之后 `isLoading` 要下一帧才变 true，立刻判会误以为已完成
         let ok = await waitUntilLoaded(w, timeout: 20)
+        guard web === w else { return "页面已关闭" }
         if !ok {
             return "打开 \(u.absoluteString) 超时了（20 秒）。页面可能很重，或者网不通"
         }
@@ -598,13 +630,27 @@ final class NearBrowser: NSObject, ObservableObject {
 
     // MARK: 清理
 
-    /// 清浏览器的 cookie / 缓存 / 当前页面。
-    ///
-    /// **这是「清理数据」那行该干的事。** 以前写「内置浏览器还没接上，没有可清的数据」——
-    /// 现在真有数据了：登录态就存在 `WKWebsiteDataStore` 里，
-    /// 不清的话主人以为删干净了，其实网站那边还记着他。
-    ///
-    /// 做完回一句话：清了什么、没清什么。**不假装清干净**
+    /// 关闭当前网页，保留站点数据和登录状态。
+    @MainActor
+    func closePage() {
+        observations.removeAll()
+        web?.stopLoading()
+        web?.navigationDelegate = nil
+        web?.uiDelegate = nil
+        web?.removeFromSuperview()
+        web = nil
+        parkingView?.removeFromSuperview()
+        title = ""
+        url = ""
+        thumbnail = nil
+        lastThumbFingerprint = nil
+        progress = 0
+        backAvailable = false
+        forwardAvailable = false
+        folded = false
+    }
+
+    /// 清除浏览器的站点数据并关闭页面。
     @MainActor
     func clearData() async -> String {
         let types: Set<String> = [
@@ -626,9 +672,7 @@ final class NearBrowser: NSObject, ObservableObject {
         // 当前页面也一起清 —— 不清的话屏幕上还是那个页面，
         // 看着像没清（虽然 cookie 已经删了）。
         // **这个函数本身标了 `@MainActor`**，直接赋值就行，不用绕 `onMain`
-        web?.loadHTMLString("<html><body></body></html>", baseURL: nil)
-        title = ""
-        url = ""
+        closePage()
         return "清了 \(before) 个站点的缓存和登录态（cookie / localStorage / IndexedDB）"
     }
 

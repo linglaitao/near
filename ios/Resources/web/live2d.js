@@ -24,12 +24,12 @@
   /// 用户看到的就是「聊天页角色消失了」。
   ///
   /// 现在只有**致命**（Pixi / Cubism Core / 模型加载失败）才往原生报错，
-  /// 其余只写到页面角落那个 #err 里，App 不受影响
+  /// 非致命错误仅记到控制台，避免遮挡模型
   var alive = false;
   function fail(msg, fatal) {
-    if (errCount > 6) return;
+    if (!fatal && errCount > 6) return;
     errCount++;
-    if (errEl) {
+    if (fatal && !alive && errEl) {
       errEl.style.display = "block";
       errEl.textContent += msg + "\n";
     }

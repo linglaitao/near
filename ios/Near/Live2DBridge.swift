@@ -22,10 +22,31 @@ final class Live2DBridge: ObservableObject {
     /// 当前挂着的 bridge（先注册的先算）
     static var shared: Live2DBridge? {
         slots.removeAll { $0.bridge == nil }
-        return slots.first?.bridge
+        return slots.compactMap(\.bridge).first { $0.ready && $0.web != nil } ?? slots.first?.bridge
     }
 
-    weak var web: WKWebView?
+    weak var web: WKWebView? {
+        didSet { if oldValue !== web { ready = false } }
+    }
+    var ready = false
+
+    func apply(_ script: String, done: @escaping (Any?) -> Void) {
+        Task { @MainActor [weak self] in
+            for _ in 0..<80 {
+                if let self, self.ready, let view = self.web {
+                    view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
+                        switch result {
+                        case .success(let value): done(value)
+                        case .failure(let error): done(error)
+                        }
+                    }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            done(nil)
+        }
+    }
     private var lastSent: CFTimeInterval = 0
 
     init() { Live2DBridge.slots.append(Slot(self)) }

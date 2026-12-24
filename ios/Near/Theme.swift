@@ -13,7 +13,7 @@ extension Color {
 }
 
 enum Palette {
-    // `bg` 删了：全项目 0 引用，真正在用的底色是 `AppBackground`（写死 0xF6F7F9）。
+    // 默认主题的舞台底色由 AppBackground 统一绘制。
     // 两个底色并存最坑 —— 谁按 `Palette.bg` 算对比度，跟屏幕上看到的不是一回事
     static var card: Color { VisualTheme.isStudio ? StudioPalette.paper : Color.white }
     static var ink: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x14181D) }
@@ -41,15 +41,10 @@ enum Palette {
     /// 下一轮若要正名，全局替换 `Palette.blue` → `Palette.accent` 即可，那时
     /// 值已经对了，改名就是纯机械动作
     static var blue: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0x0E1218) }
-    /// **主人那句话的气泡：黑色。**
-    ///
-    /// 以前是 `0x8FCCFF → 0x63B4F7` 的蓝色渐变。主人要黑的。
-    /// 两头都压到接近纯黑，留一点点渐变让它在玻璃上有厚度感 ——
-    /// 全平的纯黑在一片浅色界面里像挖了个洞，不像块卡片
-    static var meTop: Color { VisualTheme.isStudio ? StudioPalette.accent : Color(hex: 0x1E2126) }
-    static var meBottom: Color { VisualTheme.isStudio ? StudioPalette.accent : Color(hex: 0x0B0D10) }
-    /// 黑底上的字。纯白（21:1），不用带灰度 —— 黑底上最常见的问题是字发灰
-    static var onMe: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0xF7F8FA) }
+    /// 用户消息使用系统灰底和随外观切换的前景色。
+    static var meTop: Color { Color(hex: 0xF6F0EE) }
+    static var meBottom: Color { Color(hex: 0xEEE6E5) }
+    static var onMe: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(uiColor: .label) }
     // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
     // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
     static let green = Color(hex: 0x34C759)
@@ -123,7 +118,12 @@ struct AppBackground: View {
             if visualTheme == VisualTheme.studio.rawValue {
                 StudioWallpaper()
             } else {
-                Color(hex: 0xF6F7F9)
+                LinearGradient(colors: [Color(hex: 0xF1DEDB), Color(hex: 0xFAF8F6), Color(hex: 0xEEEDEC)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay {
+                        RadialGradient(colors: [.white.opacity(0.85), .clear],
+                                       center: .topTrailing, startRadius: 0, endRadius: 350)
+                    }
             }
         }.ignoresSafeArea()
     }
@@ -178,7 +178,7 @@ struct GlassSurface: View {
     /// 走 UserDefaults（`AppStore.binding(toggle:)` 把 `glassOn` 同步写进去），
     /// 因为这里是 `View` 的 body 里算的，不走 actor 也好
     static var glassEnabled: Bool {
-        if VisualTheme.isStudio { return false }
+        if VisualTheme.isStudio || UIAccessibility.isReduceTransparencyEnabled { return false }
         let d = UserDefaults.standard
         if d.object(forKey: "near.glassOn") == nil { return true }
         return d.bool(forKey: "near.glassOn")
@@ -391,14 +391,16 @@ enum Haptics {
 struct GlassPressStyle: ButtonStyle {
     /// 玻璃按下去必须看得出来。原来只缩 0.965、亮 0.05，肉眼基本没感觉，
     /// 用户会以为按钮是死的。顺手在这儿挂上震动，一处改动覆盖所有玻璃按钮
+    var feedback = true
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.93 : 1)
-            .brightness(configuration.isPressed ? 0.09 : 0)
-            .opacity(configuration.isPressed ? 0.82 : 1)
+            .scaleEffect(configuration.isPressed && Motion.animEnabled && !Motion.reduceMotion ? 0.96 : 1)
+            .brightness(configuration.isPressed ? 0.035 : 0)
+            .opacity(configuration.isPressed ? 0.91 : 1)
             .animation(Motion.spring(response: 0.24, dampingFraction: 0.66), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
-                if pressed { Haptics.soft() }
+                if pressed && feedback { Haptics.soft() }
             }
     }
 }
@@ -408,7 +410,7 @@ struct GlassPressStyle: ButtonStyle {
 struct RowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .scaleEffect(configuration.isPressed && Motion.animEnabled && !Motion.reduceMotion ? 0.985 : 1)
             .brightness(configuration.isPressed ? -0.055 : 0)
             .animation(Motion.spring(response: 0.13, dampingFraction: 0.86), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
@@ -439,6 +441,26 @@ extension View {
 // MARK: - 玻璃控件底
 
 extension View {
+    @ViewBuilder
+    func nearPillButton() -> some View {
+        if #available(iOS 26.0, *), GlassSurface.glassEnabled {
+            self.buttonStyle(.glass).controlSize(.large).buttonBorderShape(.capsule)
+        } else {
+            self.buttonStyle(GlassPressStyle())
+                .frame(minHeight: 44)
+                .background(GlassSurface(radius: 22))
+        }
+    }
+
+    @ViewBuilder
+    func toolbarGlassGroup() -> some View {
+        if #available(iOS 26.0, *), GlassSurface.glassEnabled {
+            GlassEffectContainer(spacing: 4) { self }
+        } else {
+            self
+        }
+    }
+
     /// 圆形玻璃底。关键是玻璃要长在**按钮 label 里面**：
     /// 以前是拿 GlassSurface 垫在 ZStack 背后、还挂了 allowsHitTesting(false)，
     /// 触摸永远到不了玻璃上，按压反馈完全收不到，看着像死的
@@ -460,6 +482,12 @@ extension View {
             self.frame(width: hit, height: hit)
                 .background(StudioPanel(fill: StudioPalette.inset))
                 .contentShape(Rectangle())
+        } else if !GlassSurface.glassEnabled {
+            self.frame(width: size, height: size)
+                .background(Palette.card, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.borderCool))
+                .frame(width: hit, height: hit)
+                .contentShape(Circle())
         } else if #available(iOS 26.0, *) {
             self
                 .frame(width: size, height: size)
@@ -484,6 +512,11 @@ extension View {
             self.padding(.horizontal, 14).padding(.vertical, 8)
                 .background(StudioPanel(fill: StudioPalette.inset))
                 .contentShape(Rectangle())
+        } else if !GlassSurface.glassEnabled {
+            self.padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Palette.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(Palette.borderCool))
+                .contentShape(Capsule())
         } else if #available(iOS 26.0, *) {
             self
                 .padding(.horizontal, 14)
@@ -579,26 +612,12 @@ struct NearSwitch: View {
     }
 
     private var standardSwitch: some View {
-        ZStack(alignment: on ? .trailing : .leading) {
-            Capsule()
-                .fill(on ? Palette.green : Color(hex: 0xD9DDE4))
-                .frame(width: 46, height: 28)
-            Circle()
-                .fill(Color.white)
-                .frame(width: 24, height: 24)
-                .shadow(color: .black.opacity(0.18), radius: 2, x: 0, y: 1)
-                .padding(.horizontal, 2)
-        }
-        .frame(width: 46, height: 28)
-        .animation(Motion.spring(response: 0.2, dampingFraction: 0.86), value: on)
-        // 视觉是 46×28，但这块要能点。往里塞 8pt 纵向内边距，
-        // 命中区才够 44 —— 不然手指老是点空
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Haptics.select()
-            on.toggle()
-        }
+        Toggle(isOn: $on) { EmptyView() }
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .tint(Palette.green)
+            .fixedSize()
+            .frame(minHeight: 44)
     }
 }
 
@@ -621,34 +640,20 @@ struct NearSegment: View {
     }
 
     private var standardSegment: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(options.enumerated()), id: \.offset) { idx, name in
-                Text(name)
-                    .font(.system(.caption))
-                    .foregroundStyle(idx == pick ? Palette.ink : Color(hex: 0x6E7783))
-                    .lineLimit(1)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Group {
-                            if idx == pick {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color.white)
-                                    .shadow(color: Palette.shadow.opacity(0.10), radius: 2, x: 0, y: 1)
-                            } else {
-                                Color.clear
-                            }
-                        }
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(Motion.spring(response: 0.15, dampingFraction: 0.86)) { pick = idx } }
+        Picker("选项", selection: Binding(
+            get: { pick },
+            set: { next in
+                guard next != pick else { return }
+                pick = next
+                Haptics.select()
+            }
+        )) {
+            ForEach(options.indices, id: \.self) { index in
+                Text(options[index]).tag(index)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color(hex: 0x788CAA).opacity(0.10))
-        )
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 }
 
@@ -662,6 +667,7 @@ struct NamePill: View {
         VStack(spacing: 1.5) {
             Text(title)
                 .font(.system(.footnote, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
                 .tracking(0.4)
                 .foregroundStyle(Color(hex: 0x2E343C))
 

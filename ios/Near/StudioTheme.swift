@@ -38,6 +38,7 @@ enum StudioPalette {
     static let title = Color(hex: 0xF0D1F1)
     static let rim = Color(hex: 0x90F4E4)
     static let mine = Color(hex: 0x4CF653)
+    static let sentBubble = Color(hex: 0xDADCE0)
     static let down = Color(hex: 0xCC1415)
     static let chat = [0xE75252, 0xA1B7F0, 0x8BD5FF, 0x8DFFC6, 0xFAFF8D, 0xFFCA10, 0xEAA0E8].map { Color(hex: UInt32($0)) }
 }
@@ -60,7 +61,7 @@ struct StudioBubble: View {
             ctx.fill(CGRect(x: 13, y: 2, width: 1, height: 11))
         }
     }
-    private static let sent = texture(UIColor(StudioPalette.mine))
+    private static let sent = texture(UIColor(StudioPalette.sentBubble))
     private static let received = texture(UIColor(StudioPalette.ocean))
     var body: some View {
         Image(uiImage: mine ? Self.sent : Self.received)

@@ -107,7 +107,14 @@ struct VoicePage: View {
                     NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true, notice: toast)
                 }
                 .buttonStyle(.bordered)
+                Button("播放测试") {
+                    NearSpeaker.shared.testOutput(notice: toast)
+                }
+                .buttonStyle(.bordered)
             }
+            Text("播放测试会离线播放英语数数，使用与朗读相同的播放器。听不到时请检查媒体音量和蓝牙输出。")
+                .font(.caption)
+                .foregroundStyle(Palette.dim)
             Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。选择伶鹊并保存 Key 后，语音输入优先在 iPhone 识别，失败时会将当前录音发给伶鹊云端识别。OpenAI 兼容：POST {model, voice, input} 拿音频；"
                  + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）；"
                  + "伶鹊：WebSocket /api-ws/v1/inference（run-task → task-started → continue-task → finish-task，音频走二进制帧）。"
@@ -249,7 +256,7 @@ struct VoicePage: View {
     private func preview(_ v: AVSpeechSynthesisVoice) {
         guard playing == nil else { return }
         playing = v.identifier
-        NearSpeaker.shared.preview(v)
+        NearSpeaker.shared.preview(v, notice: toast)
         // 一句大概两秒多；到了就放开按钮（不等 delegate，
         // 那个回调拿不到「哪一条结束了」）
         Task { @MainActor in
