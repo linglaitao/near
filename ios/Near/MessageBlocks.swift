@@ -48,7 +48,7 @@ struct MessageBlocks: View {
                     if let image = Equation.image(tex, display: false), image.size.width < 235 {
                         return line + Text(Image(uiImage: image)).baselineOffset(-3)
                     }
-                    return line + Text(verbatim: tex).monospaced()
+                    return line + Text(verbatim: tex).font(.system(.body, design: .monospaced))
                 }
             }
             if level == 0 {

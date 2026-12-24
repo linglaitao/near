@@ -288,7 +288,7 @@ final class ShortcutEntry {
                     askTask = nil
                 }
             }
-            func reject(_ reason: String) {
+            @MainActor func reject(_ reason: String) {
                 if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
                 else if startVoice { voiceStartError = reason }
                 else { store.debugNotice = reason }

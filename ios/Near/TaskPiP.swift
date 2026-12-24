@@ -189,5 +189,5 @@ final class TaskPiP: NSObject, ObservableObject, AVPictureInPictureControllerDel
         drawFrame()
     }
     func pictureInPictureController(_ pip: AVPictureInPictureController, skipByInterval interval: CMTime,
-                                    completionHandler: @escaping () -> Void) { completionHandler() }
+                                    completion: @escaping () -> Void) { completion() }
 }
