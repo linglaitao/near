@@ -16,14 +16,14 @@ enum Palette {
     // 默认主题的舞台底色由 AppBackground 统一绘制。
     // 两个底色并存最坑 —— 谁按 `Palette.bg` 算对比度，跟屏幕上看到的不是一回事
     static var card: Color { VisualTheme.isStudio ? StudioPalette.paper : Color.white }
-    static var ink: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x14181D) }
-    static var inkSoft: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x3B424B) }
+    static var ink: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x191919) }
+    static var inkSoft: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x393939) }
     // `inkNav` 删了：0 引用
     static var dim: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6C737C) }         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
     static var dimSoft: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6B7380) }
     static var dimFaint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697382) }
     static var faint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697384) }       // 原来是 0xB6BCC5，1.80:1，属于看不清
-    static var line: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xEDEFF2) }
+    static var line: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xEDEDED) }
     static var fail: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xD33834) }
     static var failSoft: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xA46056) }
     /// **强调色。不是蓝的。**
@@ -42,8 +42,8 @@ enum Palette {
     /// 值已经对了，改名就是纯机械动作
     static var blue: Color { VisualTheme.isStudio ? StudioPalette.pink : Color(hex: 0x0E1218) }
     /// 用户消息使用系统灰底和随外观切换的前景色。
-    static var meTop: Color { Color(hex: 0xF6F0EE) }
-    static var meBottom: Color { Color(hex: 0xEEE6E5) }
+    static var meTop: Color { Color(hex: 0xF2F2F2) }
+    static var meBottom: Color { Color(hex: 0xF2F2F2) }
     static var onMe: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(uiColor: .label) }
     // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
     // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
@@ -57,7 +57,7 @@ enum Palette {
     // 这种自己引用自己，编译直接挂
     // 下面这批原来都是浅灰，压在 #F7F8FA 上统统不到 4.5:1，
     // 小字（caption / footnote）几乎看不清。这轮按 WCAG AA 压深了一档
-    static var hairline: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x8C9BAF) }     // 分隔线（装饰，不用达标）
+    static var hairline: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x909090) }     // 分隔线（装饰，不用达标）
     static var chevron: Color { VisualTheme.isStudio ? StudioPalette.cyan : Color(hex: 0x8491A6) }      // 右箭头，按组件 3:1 收
     static var iconDeep: Color { VisualTheme.isStudio ? StudioPalette.cyan : Color(hex: 0x111418) }     // 深色图标
     static var iconGray: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6E7885) }     // 次要图标
@@ -67,7 +67,7 @@ enum Palette {
     static var dotGray: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x687382) }      // 小圆点
     static var knob: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x141E2D) }         // 开关滑钮
     static var knobOff: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xCDD3DB) }      // 开关关态
-    static var cardSoft: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF8FAFD) }     // 浅卡片
+    static var cardSoft: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF7F7F7) }     // 浅卡片
     static var veil: Color { VisualTheme.isStudio ? StudioPalette.inset : Color(hex: 0xF4F8FD) }         // 玻璃上那层薄白
     static var orbTop: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF1F2F4) }       // 球面渐变上（原来偏冷蓝，跟着去蓝）
     static var orbBottom: Color { VisualTheme.isStudio ? StudioPalette.paper : Color(hex: 0xFBFBFC) }    // 球面渐变下

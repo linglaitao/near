@@ -1,4 +1,11 @@
 name: Near
+packages:
+  swift-markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.5.0
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath.git
+    exactVersion: 1.8.1
 options:
   bundleIdPrefix: com.near
   deploymentTarget:
@@ -41,6 +48,9 @@ targets:
       - path: Resources/engine-runtime.zip
         buildPhase: resources
     dependencies:
+      - package: swift-markdown
+        product: Markdown
+      - package: SwiftMath
       # 本机引擎：四个都得嵌进去，运行时要靠 dlopen 从 Frameworks 里捞
       - framework: Frameworks/NodeMobile.xcframework
         embed: true

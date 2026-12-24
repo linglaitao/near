@@ -1695,9 +1695,6 @@ struct ChatView: View {
                 RichText(text: m.text, role: m.role, font: studioTheme ? .studio(12, relativeTo: .callout) : nil)
             }
                 .lineSpacing(studioTheme ? 1 : 5.6)
-                // **字色跟气泡底色配套。**
-                // 主人那条现在压成黑底（`meTop` / `meBottom`），字必须是浅的；
-                // 以前是蓝底配深字。她的回复还是透明底 + 深字
                 .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
                 .padding(.horizontal, studioTheme ? 10 : (m.role == .me ? 17 : 2))
                 .padding(.vertical, studioTheme ? 7 : (m.role == .me ? 13 : 4))
@@ -4805,6 +4802,7 @@ final class RichTextCache {
     private static let capacity = 160
 
     private var blocksCache: [String: [(table: Bool, body: String)]] = [:]
+    private var renderCache: [String: [MessageBlock]] = [:]
     private var textCache: [String: AttributedString] = [:]
     /// 访问顺序。末尾是最近用过的 —— 淘汰从头部开始
     private var order: [String] = []
@@ -4839,6 +4837,23 @@ final class RichTextCache {
         return result
     }
 
+    func rendered(_ source: String) -> [MessageBlock] {
+        lock.lock()
+        if let hit = renderCache[source] {
+            touch(source)
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+        let parsed = MessageMarkdown.parse(source)
+        lock.lock()
+        renderCache[source] = parsed
+        touch(source)
+        evict()
+        lock.unlock()
+        return parsed
+    }
+
     /// 一个块解析好的富文本
     func attributed(for s: String) -> AttributedString {
         lock.lock()
@@ -4851,7 +4866,9 @@ final class RichTextCache {
         let fresh = RichText.parse(s)
         lock.lock()
         let result = textCache[s] ?? fresh
-        if textCache[s] == nil { textCache[s] = fresh }
+        textCache[s] = result
+        touch(s)
+        evict()
         lock.unlock()
         return result
     }
@@ -4859,6 +4876,7 @@ final class RichTextCache {
     /// 收到新会话 / 清屏时清掉，别把上一条会话的几兆正文留着
     func clear() {
         lock.lock()
+        renderCache.removeAll()
         blocksCache.removeAll()
         textCache.removeAll()
         order.removeAll()
@@ -4882,6 +4900,7 @@ final class RichTextCache {
         let dropCount = order.count - Self.capacity
         let victims = order.prefix(dropCount)
         for v in victims {
+            renderCache.removeValue(forKey: v)
             blocksCache.removeValue(forKey: v)
             textCache.removeValue(forKey: v)
         }
@@ -4889,14 +4908,7 @@ final class RichTextCache {
     }
 }
 
-/// 气泡里的正文。
-///
-/// 以前就是一句 `Text(m.text)`，于是引擎回来的 markdown **原样显示**：
-/// `**加粗**` 带着星号，表格是一堆 `|---|---|`，正文里全是符号。
-/// 这里分两路：
-///   · 表格行 —— 解析成真的表格（`MarkdownTable`），竖排格子、正常换行、不横滚
-///   · 其余 —— 交给 `AttributedString(markdown:)` 处理行内样式（粗体 / 斜体 / 行内代码 / 链接）
-/// 只用 inline 语法，块级（标题、列表、表格）交给上面那条分支，避免解析出奇怪的空行
+/// 所有模型、历史消息和流式增量共用同一套正文排版。
 struct RichText: View {
     let text: String
     var role: ChatMessage.Role = .her
@@ -4908,60 +4920,10 @@ struct RichText: View {
     var font: Font? = nil
     var color: Color? = nil
 
-    /// 切块 + 解析的结果缓存。
-    ///
-    /// **流式回复时这个缓存是必须的，不是优化。**
-    ///
-    /// 引擎一秒推几十片正文，每一片都会让 `body` 重算。而 `blocks` 是**整段**
-    /// 重新切、`attributed()` 是**整段**重新走 markdown 解析 —— 一条长回复越写越长，
-    /// 每片都要把已经写好的几千字再解析一遍。**这就是「前端比后端慢很多」**。
-    ///
-    /// **缓存不能放 `@State`（这里栽过两次）：**
-    ///
-    ///   ① `@State` 在 `LazyVStack` 的行里 —— **行滚出视口就连缓存一起被回收**，
-    ///      滚回来全量重算。长会话越翻越卡就是这个
-    ///   ② 在 `body` 里写 `@State` 是渲染期改状态：每片都触发下一帧整树重算，
-    ///      主线程被自己的循环打满
-    ///
-    /// 所以改成**进程级缓存**（`RichTextCache`，带容量上限），
-    /// 视图本身不持有任何 `@State`，`body` 里写不写状态都没这回事了
-
-    /// 一块一块切。以前是「整段里只要有一个表格竖线就全按表格排」——
-    /// 结果一段回答里既有正文又有表格时，**连正文的加粗都一起废了**，
-    /// 整屏都是 `|---|` 和 `**星号**`。现在按行切：连续的 | 行归表格，
-    /// 其余归正文，各走各的
-    ///
-    /// **必须是纯静态函数、而且外部可达。** 现在唯一的调用方是
-    /// `RichTextCache`（它算完才填缓存），视图这边只从缓存读 ——
-    /// 「算」和「读缓存」彻底分成两件事，就没有「先改键再读、读到空」那条路了
     static func splitBlocks(_ text: String) -> [(table: Bool, body: String)] {
-        // **元组标签必须跟返回类型一致。** 这里以前写 `[(Bool, String)]` ——
-        // 无标签元组数组往有标签的转，靠的是 Swift 的隐式转换，
-        // 换个上下文（比如后来有人在中间插一层 map / 泛型）就编不过，
-        // 而云端排队二十分钟才发现。标签写全，不当它自动转
-        var out: [(table: Bool, body: String)] = []
-        var buf: [String] = []
-        var inTable = false
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
-            let isTable = MarkdownTableModel.looksLikeRow(line)
-            if isTable != inTable {
-                if !buf.isEmpty {
-                    out.append((table: inTable, body: buf.joined(separator: "\n")))
-                    buf = []
-                }
-                inTable = isTable
-            }
-            buf.append(line)
-        }
-        if !buf.isEmpty { out.append((table: inTable, body: buf.joined(separator: "\n"))) }
-        return out
+        MessageMarkdown.sections(text)
     }
 
-    /// 这一版文本切好的块。**只查进程级缓存，不再有视图内的 @State。**
-    ///
-    /// 未命中就地算一遍（`RichTextCache.blocks` 不返回值也无所谓 ——
-    /// 下一帧必然命中）。这样 `body` 里没有任何写状态的动作
     private var blocks: [(table: Bool, body: String)] {
         RichTextCache.shared.blocks(for: text)
     }
@@ -4974,48 +4936,23 @@ struct RichText: View {
         )) ?? AttributedString(s)
     }
 
-    private func attributed(_ s: String) -> AttributedString {
-        RichTextCache.shared.attributed(for: s)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                if block.table, let model = MarkdownTableModel.parse(block.body) {
-                    MarkdownTable(model: model)
-                } else {
-                    // 表格解析不出来（只有一根竖线的正文、或者根本不是表）就当正文，
-                    // 别为了「有竖线」把一句正常的话塞进格子
-                    // 不挂 `.frame(maxWidth: .infinity)`：那是「有几个字都占满」的意思。
-                    // 外层气泡已经封了 82% 屏宽当上限，这里再撑满，一句「哈喽」也会变成
-                    // 一整条满宽的气泡。左对齐交给外面那个 VStack 就够了
-                    // **只在给了的时候才盖字体/颜色。**
-                    // 无条件写 `.foregroundStyle(color ?? .primary)` 会把正文
-                    // 原来是「跟着角色走」的那套颜色冲成纯主色，气泡配色就变了
-                    Group {
-                        if let color {
-                            Text(attributed(block.body))
-                                .font(font ?? .system(.callout))
-                                .foregroundStyle(color)
-                        } else if let font {
-                            Text(attributed(block.body))
-                                .font(font)
-                        } else {
-                            Text(attributed(block.body))
-                                .font(.system(.callout))
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+        let content = blocks.flatMap { section -> [MessageBlock] in
+            if section.table, let model = MarkdownTableModel.parse(section.body) {
+                return [.table(model)]
             }
+            return RichTextCache.shared.rendered(section.body)
         }
+        return MessageBlocks(blocks: content,
+                      font: font ?? .body,
+                      ink: color ?? (role == .me ? Palette.onMe : Palette.ink))
     }
 }
 
 // MARK: - Markdown 表格
 
 /// 列的对齐标记：`---` / `---:` / `:---` / `:---:`
-private enum TableAlign {
+enum TableAlign {
     case leading, center, trailing
 }
 
@@ -5027,7 +4964,7 @@ private enum TableAlign {
 ///     其它反斜杠转义（`\*`、`\_`）原样留给行内 markdown 去还原
 ///   · 行尾的 `|` 如果是 `\|` 结尾就不剥（那是内容）
 ///   · 短行按最长列数补空串，不补的话各行的均分宽度会各算各的，竖线对不齐
-private struct MarkdownTableModel {
+struct MarkdownTableModel {
     let header: [String]
     let rows: [[String]]
     let aligns: [TableAlign]
@@ -5168,7 +5105,7 @@ private struct MarkdownTableModel {
 /// flexible 尺寸，HStack 就会平分成等宽列，各行之间自然竖着对齐 —— 不用
 /// `Grid`（它的列宽由内容撑，内容一长照样溢出屏），也就不要横向滚动了。
 /// 列太多时（≥4）每列被压得太窄，退回「一行一条」的字段列表。
-private struct MarkdownTable: View {
+struct MarkdownTable: View {
     let model: MarkdownTableModel
 
     private let radius: CGFloat = 12
@@ -5318,10 +5255,7 @@ private struct MarkdownTable: View {
     }
 
     private func inline(_ s: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: s,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(s)
+        RichTextCache.shared.attributed(for: s)
     }
 
     private func swiftAlign(_ a: TableAlign) -> Alignment {
