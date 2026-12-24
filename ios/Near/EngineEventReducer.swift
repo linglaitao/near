@@ -561,14 +561,19 @@ final class EngineEventReducer {
             switch part["type"] as? String {
             case "text":
                 if let t = part["text"] as? String, !t.isEmpty { parts.append(t) }
-            case "image":
-                // 历史里图片只留了引用，正文读不回来（引擎那边是 attachment）。
-                // 这里补一句占位，总比整条消息消失好
-                if let d = part["data"] as? String, let raw = Data(base64Encoded: d) {
-                    images.append(raw)
-                } else {
-                    parts.append("【图片】")
+            case "image", "attachment", "file":
+                let mime = (part["mimeType"] ?? part["mediaType"] ?? part["mime"]) as? String
+                guard part["type"] as? String == "image" || mime?.hasPrefix("image/") == true else {
+                    unknownParts += 1
+                    continue
                 }
+                let source = part["source"] as? [String: Any]
+                var encoded = (part["data"] ?? source?["data"] ?? part["base64"]) as? String
+                if let uri = encoded, uri.hasPrefix("data:image/"), let comma = uri.firstIndex(of: ",") {
+                    encoded = String(uri[uri.index(after: comma)...])
+                }
+                // 引用不当正文拼。空槽保留多图顺序，显示时按请求号和序号取本机缓存。
+                images.append(encoded.flatMap { Data(base64Encoded: $0) } ?? Data())
             default:
                 unknownParts += 1
                 continue

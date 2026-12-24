@@ -492,7 +492,7 @@ enum NearAbilityRegistry {
 
     static let phoneInfo = NearAbility(
         name: "phone_info",
-        summary: "读这台 iPhone 的信息：型号、系统版本、电量这类。这条走 iCTRL 通道，需要先在设置里配对过设备。只想要电量 / 网络 / 存储这类本机数据时，用 device_status（不需要配对、不需要权限）。"
+        summary: "读这台 iPhone 的型号、系统版本和电量。所有 phone_* 工具都需要 iCTRL。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
     ) { _, done in
         // `@MainActor` 不是为了网络请求，是为了**回调回到主线程** ——
         // `done` 现在的实现只是回 HTTP 响应，但那是对外契约：
@@ -517,7 +517,7 @@ enum NearAbilityRegistry {
         ]
     ) { a, done in
         guard let frame = a.str("frame") else {
-            done("请先调用 phone_screenshot 并传入返回的 frame", true); return
+            done("请先调用 phone_screenshot 并传入返回的 frame。未配对时，\(ICTRLClient.pairingHelp)", true); return
         }
         guard let x = a.int("x"), let y = a.int("y"),
               a.num("x") == Double(x), a.num("y") == Double(y) else {

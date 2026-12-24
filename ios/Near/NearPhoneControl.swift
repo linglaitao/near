@@ -119,6 +119,7 @@ final class NearPhoneControl {
     }
 
     func perform(_ input: Input) async throws -> [String: Any] {
+        guard ICTRLClient.hasKey(host) else { throw ICTRLClient.ICTRLError.notPaired }
         guard !acting, capture == nil else { throw busy }
         guard !uncertain else {
             throw Failure("上次动作结果未知，请先用 phone_screenshot 核实，勿直接重试。")

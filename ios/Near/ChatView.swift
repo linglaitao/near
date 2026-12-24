@@ -455,7 +455,7 @@ struct ChatView: View {
             // **`.item` 才是「所有文件都能选」。** 以前给的是 [.plainText, .json,
             // .sourceCode, .pdf, .image, .data]，在真机上整个选择器里文件全是灰的、
             // 一个都点不了。`.data` 是抽象根类型，筛选器并不当它放行
-            allowedContentTypes: [.item],
+            allowedContentTypes: [.item, .data, .content, .archive, .pdf, .image, .text],
             allowsMultipleSelection: false
         ) { result in
             handleFileResult(result)
@@ -1052,7 +1052,7 @@ struct ChatView: View {
     private func speak(_ text: String) {
         let speaker = NearSpeaker.shared
         if speaker.isSpeaking { speaker.stop() }
-        else { speaker.say(text, manual: true) }
+        else { speaker.say(text, manual: true, notice: { toastText = $0 }) }
     }
 
     // MARK: - 滚动联动
@@ -2248,8 +2248,10 @@ struct ChatView: View {
             if m.role == .me { Spacer(minLength: 18) }
 
             VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 6) {
-                ForEach(Array(m.images.enumerated()), id: \.offset) { _, data in
-                    if let ui = UIImage(data: data) {
+                ForEach(Array(m.images.enumerated()), id: \.offset) { index, data in
+                    if data.isEmpty {
+                        CachedSentPicture(request: m.rpcId, index: index)
+                    } else if let ui = UIImage(data: data) {
                         Image(uiImage: ui)
                             .resizable()
                             .scaledToFit()
@@ -3710,33 +3712,27 @@ struct ChatView: View {
     }
 
     private func handleFileResult(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
-        // 选进来的是沙盒外的文件，得先申请访问权限
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-        let name = url.lastPathComponent
-        guard let data = try? Data(contentsOf: url) else {
-            toastText = "这个文件读不出来"
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
+                toastText = "请选择已下载的文件。可先在「文件」中长按 → 立即下载。"
+            }
             return
         }
-
-        // 图片和文本分开处理：图片先挂着，文本直接拼进 prompt
-        if let img = UIImage(data: data) {
-            attachments.append(Attachment(name: name,
-                                          imageData: img.jpegData(compressionQuality: 0.82) ?? data))
-            toastText = "挂了张图"
-            return
-        }
-
-        if let text = String(data: data, encoding: .utf8), !text.isEmpty {
-            attachments.append(Attachment(name: name, text: text))
-            toastText = "读了 \(text.count) 个字"
-        } else if let text = String(data: data, encoding: .isoLatin1), !text.isEmpty {
-            attachments.append(Attachment(name: name, text: text))
-            toastText = "读了 \(text.count) 个字"
-        } else {
-            toastText = "这个格式读不了，试试文本或图片"
+        let session = store.sessionId
+        let workspace = URL(fileURLWithPath: NearEngine.shared.workspacePath, isDirectory: true)
+        toastText = "正在读取文件，云端项目需要先下载"
+        Task { @MainActor in
+            do {
+                let attachment = try await NearFileImport.read(url, workspace: workspace)
+                guard session == store.sessionId else {
+                    toastText = "会话已切换，未添加附件"
+                    return
+                }
+                attachments.append(attachment)
+                toastText = "已添加 \(attachment.name)"
+            } catch {
+                toastText = "导入失败，请在「文件」中长按 → 立即下载，或从飞书存到「我的 iPhone」后再选。"
+            }
         }
     }
 
@@ -3857,6 +3853,10 @@ struct ChatView: View {
                     }
                 }
                 .padding(.horizontal, 16)
+
+                Text("云端文件变灰时，在「文件」中长按 → 立即下载。飞书可先分享 → 存储到「文件」→ 我的 iPhone。二进制文件会复制到工作区。")
+                    .font(.caption).foregroundStyle(Palette.dim).padding(.horizontal, 16)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 // 连发语音指令：一直听着，一句说完就发给 AI 去执行，接着听下一句
                 Button {

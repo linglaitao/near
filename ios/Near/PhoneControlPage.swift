@@ -294,7 +294,7 @@ struct PhoneControlPage: View {
         case .pairing:
             return "请求已经发出去了，等设备那边确认。**这一步可能要等到 90 秒**"
         case .unreachable(let why):
-            return why + "\n先确认手机上的控制服务已经起来（默认 \(ICTRLClient.defaultHost)）"
+            return why + "\n已配对时只需恢复本机 iCTRL 服务。未配对时，" + ICTRLClient.pairingHelp
         case .failed(let why):
             return why
         }

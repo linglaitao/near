@@ -2,6 +2,26 @@ import Foundation
 import AVFoundation
 import Speech
 
+/// 录音线程只在端上任务有效时投递音频。切到云端无需重装 tap。
+private final class NativeSpeechFeed {
+    private let lock = NSLock()
+    private var target: SFSpeechAudioBufferRecognitionRequest?
+
+    init(_ target: SFSpeechAudioBufferRecognitionRequest?) { self.target = target }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        target?.append(buffer)
+    }
+
+    func detach() {
+        lock.lock()
+        target = nil
+        lock.unlock()
+    }
+}
+
 /// 中文听写。单发等用户确认，连发按句提交。所有状态更新都在主线程。
 final class NearEar: ObservableObject {
 
@@ -30,6 +50,10 @@ final class NearEar: ObservableObject {
     private var prefix = ""
     private var paused = false
     private var authorized = false
+    private var backup: LingqueInput?
+    private var feed: NativeSpeechFeed?
+    private var cloud = false
+    private var cloudText = ""
     var capturing: Bool { active }
 
     private init() {}
@@ -78,15 +102,12 @@ final class NearEar: ObservableObject {
     }
 
     private func begin() {
-        guard let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
-              service.isAvailable else {
-            fail("系统中文语音识别暂不可用，请检查网络和听写设置")
-            return
-        }
+        let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+        let local = !cloud && service?.isAvailable == true && service?.supportsOnDeviceRecognition == true
         recognizer = service
         let input = SFSpeechAudioBufferRecognitionRequest()
         input.shouldReportPartialResults = true
-        input.requiresOnDeviceRecognition = service.supportsOnDeviceRecognition
+        input.requiresOnDeviceRecognition = true
         input.taskHint = .dictation
         request = input
         let token = generation
@@ -101,39 +122,93 @@ final class NearEar: ObservableObject {
                 fail("没有可用的麦克风，请检查音频设备")
                 return
             }
-            node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                input.append(buffer)
+            // 只把伶鹊配置下的 Key 用于伶鹊，不能把别家模型的凭据发过去。
+            let key = NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
+            let encode = key.isEmpty ? nil : LingqueInput.encoder(format)
+            if encode != nil { backup = LingqueInput() }
+            let native = NativeSpeechFeed(local ? input : nil)
+            feed = native
+            node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                native.append(buffer)
+                if let encode {
+                    let bytes = encode(buffer)
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == token else { return }
+                        self.backup?.append(bytes)
+                    }
+                }
             }
             tapped = true
+            engine.prepare()
+            try engine.start()
+            guard local, let service else { useCloud(key, reason: "端上识别不可用"); return }
+            notice = "正在使用 iPhone 端上识别"
             recognition = service.recognitionTask(with: input) { [weak self] result, error in
                 DispatchQueue.main.async {
-                    guard let self, self.generation == token else { return }
+                    guard let self, self.generation == token, !self.cloud else { return }
                     if let result {
                         let text = result.bestTranscription.formattedString
                         if !text.isEmpty { self.update(text) }
-                        if result.isFinal { self.complete(); return }
+                        if result.isFinal && error == nil { self.complete(); return }
                     }
                     if let error {
                         let e = error as NSError
                         NearLog.log("asr", "\(e.domain) \(e.code) local=\(input.requiresOnDeviceRecognition)")
-                        if self.finishing && !self.partial.isEmpty { self.complete() }
-                        else if e.code == 1110 && self.continuous && self.partial.isEmpty { self.restart() }
-                        else { self.fail(e.code == 1110 ? "没有听清，请再试一次" : "系统识别失败：\(e.localizedDescription)") }
+                        if e.code != 1110 { self.useCloud(key, reason: "端上识别失败（\(e.code)）") }
+                        else if self.finishing && !self.partial.isEmpty { self.complete() }
+                        else if self.continuous && self.partial.isEmpty { self.restart() }
+                        else if self.backup != nil { self.useCloud(key, reason: "端上未识别出语音") }
+                        else { self.fail("没有听清，请再试一次") }
                     }
                 }
             }
-            engine.prepare()
-            try engine.start()
         } catch {
             fail("开不了麦克风：\(error.localizedDescription)")
         }
+    }
+
+    private func useCloud(_ key: String, reason: String) {
+        guard !key.isEmpty else { fail("\(reason)，请在语音模型选择伶鹊并保存 API Key"); return }
+        guard let backup else { fail("\(reason)，无法转换伶鹊所需的音频"); return }
+        cloud = true
+        feed?.detach()
+        silence?.cancel()
+        recognition?.cancel()
+        recognition = nil
+        request = nil
+        recognizer = nil
+        partial = prefix
+        let token = generation
+        notice = "\(reason)，正在使用伶鹊云端识别"
+        backup.failed = { [weak self] message in
+            guard let self, self.generation == token else { return }
+            self.fail(message)
+        }
+        backup.sentence = { [weak self] text, final in
+            guard let self, self.generation == token else { return }
+            self.update(self.cloudText + text)
+            guard final else { return }
+            if self.continuous {
+                let value = self.partial
+                self.partial = ""
+                self.callback?(value)
+            } else {
+                self.cloudText += text
+            }
+        }
+        backup.finished = { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.complete()
+        }
+        backup.open(key: key)
+        if finishing { backup.finish() }
     }
 
     private func update(_ text: String) {
         guard partial != prefix + text else { return }
         partial = prefix + text
         onPartial?(partial)
-        guard continuous, !finishing else { return }
+        guard continuous, !finishing, !cloud else { return }
         // 系统可能一直返回中间结果，停顿后结束这一句，等待最终校正。
         silence?.cancel()
         let token = generation
@@ -148,13 +223,20 @@ final class NearEar: ObservableObject {
     func endUtterance() {
         guard isListening, !finishing else { return }
         finishing = true
+        if cloud, let backup {
+            stopCapture()
+            backup.finish()
+            return
+        }
         guard let request, tapped else { complete(); return }
         stopCapture()
         request.endAudio()
         let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.complete()
+            guard let self, self.generation == token, !self.cloud else { return }
+            if self.partial == self.prefix, self.backup != nil, NearVoiceConfig.kind == "lingque" {
+                self.useCloud(NearVoiceConfig.apiKey, reason: "端上识别超时")
+            } else { self.complete() }
         }
     }
 
@@ -203,6 +285,7 @@ final class NearEar: ObservableObject {
         releaseInput()
         paused = false
         authorized = false
+        cloud = false
         isListening = false
         continuous = false
         partial = ""
@@ -217,6 +300,8 @@ final class NearEar: ObservableObject {
     }
 
     private func stopCapture() {
+        feed?.detach()
+        feed = nil
         silence?.cancel()
         silence = nil
         if engine.isRunning { engine.stop() }
@@ -229,13 +314,18 @@ final class NearEar: ObservableObject {
     private func releaseInput() {
         generation += 1
         stopCapture()
+        backup?.close()
+        backup = nil
+        cloudText = ""
         recognition?.cancel()
         recognition = nil
         request = nil
         recognizer = nil
         finishing = false
         if active {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if !NearSpeaker.shared.hasAudioOutput {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
             active = false
         }
     }

@@ -1565,9 +1565,17 @@ final class AppStore: ObservableObject {
                                 into list: inout [ChatItem],
                                 optimistic: inout [String: UUID],
                                 loose: inout [String: [UUID]]) {
-        if case .msg(let m) = item, m.role == .me {
+        var item = item
+        if case .msg(var m) = item, m.role == .me {
             if let pid = Self.takeOptimistic(for: m, from: &optimistic, loose: &loose),
                let i = list.firstIndex(where: { $0.id == pid }) {
+                if case .msg(let old) = list[i], !old.images.isEmpty,
+                   m.rpcId == old.rpcId || m.rpcId == nil {
+                    if m.images.isEmpty || m.images.contains(where: { $0.isEmpty }) {
+                        m.images = old.images
+                        item = .msg(m)
+                    }
+                }
                 list.remove(at: i)
             }
         }
@@ -1576,6 +1584,10 @@ final class AppStore: ObservableObject {
         if case .msg(let m) = item, m.role == .me,
            let i = list.firstIndex(where: { Self.sameOwnerMessage($0, m) }) {
             var kept = m
+            if case .msg(let old) = list[i], !old.images.isEmpty,
+               m.images.isEmpty || m.images.contains(where: { $0.isEmpty }) {
+                kept.images = old.images
+            }
             kept.id = list[i].id      // 保住旧 id：视图不重建、入场动画不弹第二下
             list[i] = .msg(kept)
             return
@@ -1667,6 +1679,7 @@ final class AppStore: ObservableObject {
     private func registerOptimistic(_ m: ChatMessage) {
         if let rid = m.rpcId, !rid.isEmpty {
             optimistic[rid] = m.id
+            if !m.images.isEmpty { SentPictures.store(m.images, request: rid) }
         }
         let key = Self.looseKey(m.text)
         optimisticLoose[key, default: []].append(m.id)

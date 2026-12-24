@@ -31,7 +31,6 @@ struct VoicePage: View {
     @State private var apiVoice = ""
     @State private var apiKind = "openai"   // openai | minimax
 
-    @State private var speaker = AVSpeechSynthesizer()
 
     var body: some View {
         VStack(spacing: 18) {
@@ -104,13 +103,12 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
                 Button("试听") {
                     saveAPI()
-                    speaker.stopSpeaking(at: .immediate)
-                    NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true)
                     toast(NearVoiceConfig.isConfigured ? "正在试听，模型不可用时改用系统音色" : "正在试听系统音色")
+                    NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true, notice: toast)
                 }
                 .buttonStyle(.bordered)
             }
-            Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。OpenAI 兼容：POST {model, voice, input} 拿音频；"
+            Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。选择伶鹊并保存 Key 后，语音输入优先在 iPhone 识别，失败时会将当前录音发给伶鹊云端识别。OpenAI 兼容：POST {model, voice, input} 拿音频；"
                  + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）；"
                  + "伶鹊：WebSocket /api-ws/v1/inference（run-task → task-started → continue-task → finish-task，音频走二进制帧）。"
                  + "失败都会退回系统朗读。Key 存在 Keychain 里。")
@@ -224,8 +222,7 @@ struct VoicePage: View {
                     .foregroundStyle(Palette.ink)
             }
 
-            // 试听：**必须自己持一个 synthesizer** ——
-            // 用 `NearSpeaker.shared` 会把它正在念的那句打断
+            // 与正式朗读共用音频会话管理和麦克风暂停逻辑。
             Button {
                 preview(v)
             } label: {
@@ -251,14 +248,8 @@ struct VoicePage: View {
 
     private func preview(_ v: AVSpeechSynthesisVoice) {
         guard playing == nil else { return }
-        NearSpeaker.shared.stop()
         playing = v.identifier
-        // 试听用固定的短句 —— 让它试音色，不是让它念主人的聊天记录
-        let u = AVSpeechUtterance(string: "你好主人，我是这个音色。")
-        u.voice = v
-        u.rate = NearSpeaker.rate
-        if speaker.isSpeaking { speaker.stopSpeaking(at: .immediate) }
-        speaker.speak(u)
+        NearSpeaker.shared.preview(v)
         // 一句大概两秒多；到了就放开按钮（不等 delegate，
         // 那个回调拿不到「哪一条结束了」）
         Task { @MainActor in

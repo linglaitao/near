@@ -44,6 +44,7 @@ enum ICTRLClient {
 
     /// 默认地址。设备把服务开在回环上
     static let defaultHost = "127.0.0.1:8200"
+    static let pairingHelp = "请先在这台 iPhone 上启动 iCTRL 服务（127.0.0.1:8200），再到 near「设置 → 能力 → 操控手机 → 配对」，在 iCTRL 弹窗点「允许」，等显示「已配对」后重试。"
 
     // MARK: 存钥匙
 
@@ -112,7 +113,7 @@ enum ICTRLClient {
         var errorDescription: String? {
             switch self {
             case .serverUnreachable:
-                return "连不上手机控制服务（8200）。先在手机上把它开起来"
+                return "iCTRL 服务未响应，无法判断配对状态。已配对时只需恢复服务。\(ICTRLClient.pairingHelp)"
             case .refused(let code, let body):
                 return "设备拒了这次请求（\(code)）：\(body)"
             case .badPayload(let s):
@@ -120,7 +121,7 @@ enum ICTRLClient {
             case .macMismatch:
                 return "响应的签名对不上，这份数据不采信"
             case .notPaired:
-                return "这台设备还没配对过，先配对"
+                return "本机没有 iCTRL 配对记录。\(ICTRLClient.pairingHelp)"
             }
         }
     }
@@ -140,6 +141,7 @@ enum ICTRLClient {
             "pub": pub.base64EncodedString()
         ]
         let (status, resp) = await post(host: host, path: "/pair", obj: payload, timeout: timeout)
+        guard status != 0 else { throw ICTRLError.serverUnreachable }
         guard status == 200 else {
             throw ICTRLError.refused(status, textOf(resp))
         }
@@ -237,6 +239,7 @@ enum ICTRLClient {
         ]
 
         let (status, resp) = await post(host: host, path: "/rpc", obj: envelope, timeout: timeout)
+        guard status != 0 else { throw ICTRLError.serverUnreachable }
         guard status == 200 else { throw ICTRLError.refused(status, textOf(resp)) }
 
         guard let respCTB64 = resp["ct"] as? String,
