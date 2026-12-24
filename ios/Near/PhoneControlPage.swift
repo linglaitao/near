@@ -155,6 +155,7 @@ struct PhoneControlPage: View {
         VStack(spacing: 18) {
             Color.clear.frame(height: 8)
 
+            NearTunnelPanel()
             statusCard
             hostCard
             whatItDoes

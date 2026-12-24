@@ -66,6 +66,9 @@ targets:
         codeSign: false
       # 桌面小组件 + 灵动岛/锁屏实时活动（WidgetKit 扩展）
       - target: NearWidget
+      - target: NearTunnel
+        embed: true
+      - sdk: NetworkExtension.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app
@@ -97,6 +100,24 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: NO
         # ActivityKit 那套（ActivityContent）16.2 起才有；主 App 仍是 16.0
         IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+
+  NearTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NearTunnel
+    dependencies:
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.near.app.NearTunnel
+        INFOPLIST_FILE: NearTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: NearTunnel/NearTunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: NO
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 
 schemes:
   Near:
