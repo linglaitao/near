@@ -39,18 +39,37 @@ final class NearPhoneControl {
     private let busy = Failure("手机正在执行其他操作，本次未排队。请等结果后再观察屏幕。")
     private let stale = Failure("截图已失效或前台已变化，未点击。请重新调用 phone_screenshot。")
 
-    // iCTRL 的 device_info 把前台 bundle 和锁屏状态放在 system 下，没有 PID。
-    private func screen() async throws -> Screen {
-        let info = try await ICTRLClient.call(host, method: "device_info", timeout: 2)
-        guard let system = info["system"] as? [String: Any],
-              let app = system["foreground_app"] as? String, !app.isEmpty,
-              system["screen_locked"] as? Bool == false,
-              let width = (info["point_width"] ?? info["screen_width"]) as? Double,
-              let height = (info["point_height"] ?? info["screen_height"]) as? Double,
-              width > 0, height > 0 else {
-            throw Failure("无法确认前台 App、解锁状态或屏幕尺寸，未执行动作。")
+    // 只看 device_info 的前台、点尺寸和锁屏状态。语音波形、聊天内容等画面变化不参与判断。
+    private func screen(matching expected: Screen? = nil) async throws -> Screen {
+        // 前台 bundle 偶尔缺失或 RPC 短暂超时，只补读一次。已观察到变化时立即拒绝。
+        for attempt in 0...1 {
+            if attempt > 0 { try await clock.sleep(for: .milliseconds(100)) }
+            let info: [String: Any]
+            do {
+                info = try await ICTRLClient.call(host, method: "device_info", timeout: 2)
+            } catch ICTRLClient.ICTRLError.serverUnreachable where attempt == 0 {
+                continue
+            }
+            let system = info["system"] as? [String: Any]
+            let locked = system?["screen_locked"] as? Bool
+            if locked == true { throw Failure("设备已锁屏。") }
+            let app = system?["foreground_app"] as? String
+            let width = (info["point_width"] ?? info["screen_width"]) as? Double
+            let height = (info["point_height"] ?? info["screen_height"]) as? Double
+            if let expected {
+                if let app, !app.isEmpty, app != expected.app { throw Failure("前台 App 已切换。") }
+                if let width, width != expected.width { throw Failure("屏幕宽度已变化。") }
+                if let height, height != expected.height { throw Failure("屏幕高度已变化。") }
+            }
+            guard locked != nil, let app, !app.isEmpty,
+                  let width, let height, width > 0, height > 0 else {
+                if attempt == 0 { continue }
+                let missing = locked == nil ? "锁屏状态" : ((app ?? "").isEmpty ? "前台 App" : "屏幕尺寸")
+                throw Failure("iCTRL device_info 未提供有效的\(missing)。")
+            }
+            return Screen(app: app, width: width, height: height)
         }
-        return Screen(app: app, width: width, height: height)
+        throw Failure("无法读取 iCTRL device_info。")
     }
 
     private func invalidate() {
@@ -73,7 +92,7 @@ final class NearPhoneControl {
                     invalidate()
                     return
                 }
-                let observed = try? await self.screen()
+                let observed = try? await self.screen(matching: screen)
                 guard !Task.isCancelled, frame?.id == id else { return }
                 guard observed == screen, current.valid(at: clock.now) else {
                     invalidate()
@@ -91,14 +110,19 @@ final class NearPhoneControl {
         // 重叠的读请求共享一次 RPC、一次落盘和同一个帧号，不缓存已完成的图片。
         let job = Task<String, Error> {
             defer { self.capture = nil }
-            let before = try? await self.screen()
+            let before: Result<Screen, Error>
+            do { before = .success(try await self.screen()) }
+            catch { before = .failure(error) }
             let data = try await ICTRLClient.screenshot(self.host, scale: 2)
             let id = UUID().uuidString
             let url = directory.appendingPathComponent("shot-\(id).jpg")
             try await Self.write(data, to: url)
             let result = "截好了：\(url.path)（\(data.count) 字节）"
-            guard let before, let after = try? await self.screen(), before == after else {
-                return result + "。前台不稳定、已锁屏或 iCTRL 缺少状态字段，本图不可用于点击。"
+            let after: Screen
+            do {
+                after = try await self.screen(matching: before.get())
+            } catch {
+                return result + "。\(error.localizedDescription) 本图不可用于点击。"
             }
             self.uncertain = false
             self.watch(after, id: id)
@@ -136,7 +160,7 @@ final class NearPhoneControl {
             defer { invalidate() }
             await monitor?.value
             guard frame?.id == id, current.valid(at: clock.now),
-                  try await screen() == current.screen,
+                  try await screen(matching: current.screen) == current.screen,
                   current.valid(at: clock.now) else { throw stale }
         case .launch:
             invalidate()
