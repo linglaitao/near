@@ -97,7 +97,7 @@ final class NearLiveActivity {
             .containerURL(forSecurityApplicationGroupIdentifier: Self.suite) != nil
         if groupOK, let d = UserDefaults(suiteName: Self.suite) {
             d.set(key, forKey: "near.widget.key")
-            d.set(text, forKey: "near.widget.text")
+            d.set(key == "idle" ? "在呢" : text, forKey: "near.widget.text")
             d.set(name, forKey: "near.widget.session")
             WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
         }
@@ -137,7 +137,14 @@ final class NearLiveActivity {
             // 跑完 / 失败：把活动收掉（系统也会在 8 小时后自己收）
             let a = current as? Activity<NearActivityAttributes>
             current = nil
-            Task { await a?.end(nil, dismissalPolicy: .immediate) }
+            let sameSession = a?.attributes.sessionId == sid
+            Task {
+                if sameSession {
+                    await a?.end(content, dismissalPolicy: .after(Date().addingTimeInterval(12)))
+                } else {
+                    await a?.end(nil, dismissalPolicy: .immediate)
+                }
+            }
         }
     }
 

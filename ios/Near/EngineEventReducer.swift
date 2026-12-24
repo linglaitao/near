@@ -131,6 +131,9 @@ final class EngineEventReducer {
 
     private(set) var items: [ChatItem] = []
     private(set) var state: EngineRunState = .idle
+    private(set) var taskStep: Int?
+    private(set) var taskTool: String?
+    private(set) var taskOutcome: String?
     private(set) var elapsedMs: Double?
 
     /// **已经喂过的全部事件（按到达顺序）。**
@@ -177,6 +180,9 @@ final class EngineEventReducer {
 
 
     func reset() {
+        taskStep = nil
+        taskTool = nil
+        taskOutcome = nil
         items = []
         state = .idle
         elapsedMs = nil
@@ -288,6 +294,9 @@ final class EngineEventReducer {
         switch event.type {
 
         case "turn/start":
+            taskStep = nil
+            taskTool = nil
+            taskOutcome = nil
             let turn = EngineJSON.int(event.data["turn"]) ?? 0
             turnStartMs = event.timeMs
             elapsedMs = 0
@@ -297,12 +306,24 @@ final class EngineEventReducer {
             settleOpenTools(into: &delta)
             let reason = event.data["reason"] as? [String: Any] ?? [:]
             state = Self.stateAfterTurnEnd(reason)
+            taskTool = nil
+            switch reason["kind"] as? String {
+            case "completed": taskOutcome = "已完成"
+            case "error": taskOutcome = "失败"
+            case "blocked": taskOutcome = "受阻"
+            case "max-tokens": taskOutcome = "已截断"
+            case "aborted", "interrupted": taskOutcome = "已停止"
+            default: taskOutcome = "已结束"
+            }
             if let start = turnStartMs, let end = event.timeMs, end >= start {
                 elapsedMs = end - start
             }
             turnStartMs = nil
 
         case "step/start":
+            taskStep = EngineJSON.int(event.data["step"])
+            taskTool = nil
+            taskOutcome = nil
             let turn = EngineJSON.int(event.data["turn"]) ?? 0
             // 一个 turn 里多个 step：状态还是 running，别重复弹"开始了"
             if case .running = state {} else { state = .running(turnId: turn) }
@@ -334,11 +355,13 @@ final class EngineEventReducer {
             }
 
         case "tool/call":
+            taskTool = event.data["name"] as? String
             if let line = startTool(event, into: &delta) {
                 delta.upserts.append(.tool(line))
             }
 
         case "tool/result":
+            taskTool = nil
             if let line = finishTool(event, into: &delta) {
                 delta.upserts.append(.tool(line))
             }

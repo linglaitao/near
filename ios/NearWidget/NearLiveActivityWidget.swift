@@ -22,7 +22,7 @@ struct NearLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(phaseText(context.state.phase))
+                    Text(statusLabel(context.state))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -36,7 +36,7 @@ struct NearLiveActivityWidget: Widget {
                     .frame(width: 7, height: 7)
                     .padding(.leading, 6)
             } compactTrailing: {
-                Text(phaseShort(context.state.phase))
+                Text(compactLabel(context.state))
                     .font(.system(size: 11, weight: .medium))
                     .padding(.trailing, 4)
             } minimal: {
@@ -51,7 +51,7 @@ struct NearLiveActivityWidget: Widget {
         HStack(spacing: 10) {
             Circle().fill(tint(state.key)).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(state.session.isEmpty ? "Near" : state.session) · \(phaseText(state.phase))")
+                Text("\(state.session.isEmpty ? "Near" : state.session) · \(statusLabel(state))")
                     .font(.system(size: 13, weight: .semibold))
                 Text(state.text)
                     .font(.system(size: 12))
@@ -69,6 +69,25 @@ struct NearLiveActivityWidget: Widget {
         case "fail": return .red
         default: return .gray
         }
+    }
+
+    private func statusLabel(_ state: NearActivityAttributes.ContentState) -> String {
+        switch state.key {
+        case "idle": return "结束"
+        case "fail": return "失败"
+        case "waiting": return "等待"
+        default: return phaseText(state.phase)
+        }
+    }
+
+    private func compactLabel(_ state: NearActivityAttributes.ContentState) -> String {
+        if state.key == "waiting" || state.key == "idle" || state.key == "fail" {
+            return statusLabel(state)
+        }
+        if state.text.hasPrefix("第"), let end = state.text.firstIndex(of: "步") {
+            return String(state.text[...end])
+        }
+        return phaseShort(state.phase)
     }
 
     private func phaseText(_ phase: String) -> String {

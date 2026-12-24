@@ -1736,11 +1736,23 @@ final class AppStore: ObservableObject {
         // 那边只搬运不编状态（见 NearLiveActivity.swift）。
         // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
         // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
-        let liveActivityKey = [key, text, characterPhase, sessionName, sessionId].joined(separator: "|")
+        let detail: String
+        switch state {
+        case .running(let turn) where turn >= 0:
+            detail = reducer.taskTool.map { "执行 " + String($0.prefix(24)) }
+                ?? (characterPhase == "writing" ? "正在回复" : "思考中")
+        case .failed: detail = "失败"
+        case .idle: detail = reducer.taskOutcome ?? "空闲"
+        default: detail = text
+        }
+        let step = state == .running(turnId: -1) ? nil : reducer.taskStep
+        let progress = (step.map { "第\($0)步 · " } ?? "") + detail
+        let liveActivityKey = [key, progress, characterPhase, sessionName, sessionId].joined(separator: "|")
         if liveActivityLast != liveActivityKey {
             liveActivityLast = liveActivityKey
-            let ak = key, at = text, ap = characterPhase, asid = sessionId, anm = sessionName
+            let ak = key, at = progress, ap = characterPhase, asid = sessionId, anm = sessionName
             Task { @MainActor in
+                TaskPiP.shared.update(key: ak, title: anm, progress: at)
                 NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)
             }
         }

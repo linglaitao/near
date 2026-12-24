@@ -3357,6 +3357,8 @@ struct ChatView: View {
             .buttonStyle(GlassPressStyle(feedback: false))
             .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.isListening ? "说完了，发送" : "语音输入"))
 
+            TaskPiPButton(busy: store.busy) { store.approvalNotice = $0 }
+
             Button {
                 // **忙的时候这颗按钮一分为二。**
                 //
