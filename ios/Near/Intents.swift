@@ -75,17 +75,16 @@ struct AskNearIntent: AppIntent {
 
 // MARK: - 连续语音
 
-/// 先打开聊天页，再由 App 接管麦克风。快捷指令本身不等待每一句的回复。
 struct StartContinuousVoiceIntent: AppIntent {
     static var title: LocalizedStringResource = "开始连续语音输入"
-    static var description = IntentDescription("打开 near，按停顿逐句发送到快捷指令会话。未指定时使用当前会话。")
+    static var description = IntentDescription("后台连续听写，按停顿逐句发送到快捷指令会话。未指定时使用当前会话。")
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground(.immediate) }
-    static var openAppWhenRun: Bool { true }
+    static var supportedModes: IntentModes { .background }
+    static var openAppWhenRun: Bool { false }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppBus.shared.requestVoice(.start)
+        try await ShortcutEntry.shared.start()
         return .result()
     }
 }
@@ -99,10 +98,15 @@ struct StopContinuousVoiceIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppBus.shared.requestVoice(.stop)
+        ShortcutEntry.shared.stop()
         return .result()
     }
 }
+
+@available(iOS 18.0, *)
+extension StartContinuousVoiceIntent: AudioRecordingIntent, LiveActivityIntent {}
+@available(iOS 18.0, *)
+extension StopContinuousVoiceIntent: AudioRecordingIntent, LiveActivityIntent {}
 
 // MARK: - 开个新会话
 
@@ -386,28 +390,6 @@ final class AppBus {
     var pendingTasks = false
     /// 深链进来的目标设置页
     var pendingSettings: String?
-
-    // 冷启动时先记住最后一次操作。Siri 尚未让出前台时，只有停止能立即执行。
-    enum VoiceCommand { case start, stop }
-    private(set) var pendingVoice: VoiceCommand?
-
-    @MainActor
-    func requestVoice(_ command: VoiceCommand) {
-        pendingVoice = command
-        NotificationCenter.default.post(name: .nearAskQueued, object: nil)
-    }
-
-    @MainActor
-    func takeVoice(active: Bool) -> VoiceCommand? {
-        guard active || pendingVoice == .stop else { return nil }
-        defer { pendingVoice = nil }
-        return pendingVoice
-    }
-
-    @MainActor
-    func discardVoiceStart() {
-        if pendingVoice == .start { pendingVoice = nil }
-    }
 
     func drain() -> (newSession: Bool, ask: String?, openEngine: Bool, settings: String?, tasks: Bool) {
         let r = (pendingNewSession, pendingAsk, pendingOpenEngine, pendingSettings, pendingTasks)

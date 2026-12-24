@@ -2,6 +2,45 @@ import Foundation
 import WidgetKit
 import ActivityKit
 
+// 录音的生命周期独立于每一轮问答。结束一轮不能收掉录音指示。
+@MainActor
+enum VoiceActivity {
+    static let id = "near.continuous.recording"
+    private static var current: AnyObject?
+
+    static func begin() throws {
+        guard #available(iOS 18.0, *) else {
+            throw NSError(domain: "Near.Voice", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "后台启动录音需要 iOS 18，请先在 near 内开启连续语音。"])
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw NSError(domain: "Near.Voice", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "请在系统设置中允许 near 显示实时活动，再开启后台录音。"])
+        }
+        let state = NearActivityAttributes.ContentState(key: "running", text: "连续语音输入中",
+                                                         phase: "listening", session: "Near")
+        let activity = try Activity<NearActivityAttributes>.request(
+            attributes: NearActivityAttributes(sessionId: id),
+            content: ActivityContent(state: state, staleDate: nil), pushType: nil)
+        current = activity
+        Task {
+            for await state in activity.activityStateUpdates {
+                guard current === activity else { return }
+                if state == .ended || state == .dismissed {
+                    AppStore.shared?.stopContinuousVoice()
+                    return
+                }
+            }
+        }
+    }
+
+    static func end() {
+        guard #available(iOS 18.0, *), let activity = current as? Activity<NearActivityAttributes> else { return }
+        current = nil
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+}
+
 /// 灵动岛 / 锁屏实时活动 + 桌面小组件的「App 这一端」。
 ///
 /// 只管两件事：
@@ -69,6 +108,7 @@ final class NearLiveActivity {
         // **重启后的旧活动**：先接管（同一个会话的那条），别的一律收掉
         if current == nil {
             for a in Activity<NearActivityAttributes>.activities {
+                if a.attributes.sessionId == VoiceActivity.id { continue }
                 if current == nil, a.attributes.sessionId == sid {
                     current = a
                 } else {

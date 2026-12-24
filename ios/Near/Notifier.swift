@@ -94,7 +94,7 @@ final class Notifier {
     }
 
     /// 她说完了。只有在后台才推，前台有界面看
-    func reply(session: String, preview: String) {
+    func reply(session: String, preview: String, id: UUID) {
         guard !AppVisibility.isForeground else { return }
         // 总开关 / 分类开关关着就别发（`设置 → 通用 → 通知` 那四行）
         guard NearNotifyPrefs.allows(NearNotifyPrefs.doneKey) else { return }
@@ -103,9 +103,10 @@ final class Notifier {
         // 不写死名字 —— 改一次应用名，通知标题自动跟上
         let fallback = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Near"
         Task {
-            await post(title: session.isEmpty ? fallback : session,
-                       body: String(t.prefix(80)),
-                       id: "near.reply.\(session)")
+            let ok = await post(title: session.isEmpty ? fallback : session,
+                                body: String(t.prefix(80)),
+                                id: "near.reply.\(id.uuidString)")
+            if !ok { NearLog.log("notify", "回复通知提交失败，请检查系统通知授权") }
         }
     }
 
@@ -159,7 +160,7 @@ final class Notifier {
 /// 记一下 App 在不在前台。scenePhase 是 SwiftUI 的，这里是给单例用的
 enum AppVisibility {
     /// 默认当后台：只有 RootView 明确报告 active 才改
-    static var isForeground = true
+    static var isForeground = false
 }
 
 // MARK: - 通知的开关

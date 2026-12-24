@@ -112,7 +112,11 @@ struct VoicePage: View {
                 }
                 .buttonStyle(.bordered)
             }
-            Text("播放测试会离线播放英语数数，使用与朗读相同的播放器。听不到时请检查媒体音量和蓝牙输出。")
+            Button("系统直读测试（中文）") {
+                NearSpeaker.shared.preview(AVSpeechSynthesisVoice(language: "zh-CN"), notice: toast)
+            }
+            .buttonStyle(.bordered)
+            Text("系统直读测试跳过语音模型。播放测试会离线播放英语数数。听不到时请调高媒体音量，并检查蓝牙输出。")
                 .font(.caption)
                 .foregroundStyle(Palette.dim)
             Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。选择伶鹊并保存 Key 后，语音输入优先在 iPhone 识别，失败时会将当前录音发给伶鹊云端识别。OpenAI 兼容：POST {model, voice, input} 拿音频；"

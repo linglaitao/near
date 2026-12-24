@@ -701,9 +701,6 @@ struct ChatView: View {
                         emptyHero.padding(.top, 26)
                     }
                 }
-                .background(Color.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .shadow(color: Palette.shadow.opacity(0.055), radius: 16, y: -3)
             }
             .zIndex(2)
 
@@ -2927,22 +2924,14 @@ struct ChatView: View {
     private var topBar: some View {
         HStack(spacing: 6) {
             Button { store.showSessions = true } label: {
-                Image(systemName: "sidebar.left").glassCircle(44)
+                Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("会话列表")
-            if !compactStage, let frac = store.usageFraction {
-                Button { showUsageSheet = true } label: {
-                    Text("\(Int((frac * 100).rounded()))%").font(.caption.monospacedDigit())
-                        .foregroundStyle(frac >= 0.9 ? Palette.failDeep : Palette.iconDeep)
-                        .glassCapsule()
-                        .frame(minHeight: 44).contentShape(Capsule())
-                }.accessibilityLabel("上下文用量")
-            }
             Spacer()
             Button {
                 NearBrowser.shared.showPreview()
                 showBrowser = true
             } label: {
-                Image(systemName: "globe").glassCircle(44)
+                Image(systemName: "globe").frame(width: 44, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("浏览器")
             Menu {
                 Text(store.sessionName)
@@ -2952,15 +2941,15 @@ struct ChatView: View {
                     Label("复制会话 ID", systemImage: "doc.on.doc")
                 }
                 Button { showJobsSheet = true } label: { Label("任务", systemImage: "checklist") }
-                Button { showUsageSheet = true } label: { Label("上下文用量", systemImage: "chart.pie") }
+                Button { showUsageSheet = true } label: { Label(store.usageFraction.map { "上下文用量 \(Int(($0 * 100).rounded()))%" } ?? "上下文用量", systemImage: "chart.pie") }
                 if engineReady {
                     Button { showEngineUI = true } label: { Label("引擎界面", systemImage: "bolt") }
                 }
             } label: {
-                Image(systemName: "ellipsis").glassCircle(44)
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("会话选项")
         }
-        .toolbarGlassGroup()
+        .font(.system(size: 18, weight: .medium))
         .buttonStyle(GlassPressStyle()).foregroundStyle(Palette.ink)
         .padding(.horizontal, 14).padding(.top, Screen.top + 4)
     }
@@ -2996,13 +2985,6 @@ struct ChatView: View {
         //
         // 现在：有键盘就贴 0（系统已经让到位了），没键盘才留那 12pt 缝
         .padding(.bottom, kbHeight > 0 ? 0 : composerBottom)
-        .background {
-            if !studioTheme {
-                LinearGradient(colors: [.white, Color(hex: 0xF3EEEC)],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea(.container, edges: .bottom)
-            }
-        }
         // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
         // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
         // 自己再撑满的话整块会被算成全屏

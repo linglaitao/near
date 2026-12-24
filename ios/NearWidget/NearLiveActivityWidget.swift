@@ -73,6 +73,7 @@ struct NearLiveActivityWidget: Widget {
 
     private func phaseText(_ phase: String) -> String {
         switch phase {
+        case "listening": return "在听"
         case "thinking": return "在想"
         case "tool": return "在跑命令"
         case "writing": return "在写"
@@ -82,6 +83,7 @@ struct NearLiveActivityWidget: Widget {
 
     private func phaseShort(_ phase: String) -> String {
         switch phase {
+        case "listening": return "听"
         case "thinking": return "想"
         case "tool": return "跑"
         case "writing": return "写"

@@ -8,7 +8,14 @@ private final class NativeSpeechFeed {
     private var target: SFSpeechAudioBufferRecognitionRequest?
     private var paused = false
 
-    init(_ target: SFSpeechAudioBufferRecognitionRequest?) { self.target = target }
+    private var generation = 0
+
+    func attach(_ request: SFSpeechAudioBufferRecognitionRequest?, generation: Int) {
+        lock.lock()
+        target = request
+        self.generation = generation
+        lock.unlock()
+    }
 
     func setPaused(_ value: Bool) {
         lock.lock()
@@ -16,12 +23,12 @@ private final class NativeSpeechFeed {
         lock.unlock()
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) -> Bool {
+    func append(_ buffer: AVAudioPCMBuffer) -> (Bool, Int) {
         lock.lock()
         defer { lock.unlock() }
-        guard !paused else { return false }
+        guard !paused else { return (false, generation) }
         target?.append(buffer)
-        return true
+        return (true, generation)
     }
 
     func detach() {
@@ -66,6 +73,11 @@ final class NearEar: ObservableObject {
     private var cloud = false
     private var cloudText = ""
     var capturing: Bool { active }
+    var onRecordingStopped: (() -> Void)?
+    static var canRecord: Bool {
+        AVAudioSession.sharedInstance().recordPermission == .granted &&
+        SFSpeechRecognizer.authorizationStatus() == .authorized
+    }
 
     private init() {}
 
@@ -87,6 +99,11 @@ final class NearEar: ObservableObject {
         if repeatMode { continuousHint = "正在准备麦克风…" }
         onPartial = update
         callback = done
+        if Self.canRecord {
+            authorized = true
+            begin()
+            return
+        }
         let token = generation
         let record: (Bool) -> Void = { [weak self] ok in
             DispatchQueue.main.async {
@@ -124,12 +141,14 @@ final class NearEar: ObservableObject {
         request = input
         let token = generation
         do {
-            let session = AVAudioSession.sharedInstance()
-            BackgroundKeeper.shared.setRecording(true)
-            try session.setCategory(.playAndRecord, mode: continuous ? .default : .measurement,
-                                    options: [.defaultToSpeaker, .allowBluetooth])
-            try session.setActive(true)
-            active = true
+            if !engine.isRunning {
+                let session = AVAudioSession.sharedInstance()
+                BackgroundKeeper.shared.setRecording(true)
+                try session.setCategory(.playAndRecord, mode: continuous ? .default : .measurement,
+                                        options: [.defaultToSpeaker, .allowBluetooth])
+                try session.setActive(true)
+                active = true
+            }
             let node = engine.inputNode
             let format = node.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -140,22 +159,27 @@ final class NearEar: ObservableObject {
             let key = NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
             let encode = key.isEmpty ? nil : LingqueInput.encoder(format)
             if encode != nil { backup = LingqueInput() }
-            let native = NativeSpeechFeed(local ? input : nil)
+            let native = feed ?? NativeSpeechFeed()
             feed = native
-            node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                let listening = native.append(buffer)
-                if let encode {
-                    // 朗读期间只给在线 ASR 送等长静音，锁屏下不用关掉再重新申请麦克风。
-                    let bytes = listening ? encode(buffer) : Data(count: Int(Double(buffer.frameLength) * 16000 / format.sampleRate) * 2)
-                    DispatchQueue.main.async {
-                        guard let self, self.generation == token else { return }
-                        self.backup?.append(bytes)
+            native.attach(local ? input : nil, generation: token)
+            if !tapped {
+                node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                    let (listening, frameGeneration) = native.append(buffer)
+                    if let encode {
+                        // 朗读期间只给在线 ASR 送等长静音，锁屏下不用关掉再重新申请麦克风。
+                        let bytes = listening ? encode(buffer) : Data(count: Int(Double(buffer.frameLength) * 16000 / format.sampleRate) * 2)
+                        DispatchQueue.main.async {
+                            guard let self, self.generation == frameGeneration else { return }
+                            self.backup?.append(bytes)
+                        }
                     }
                 }
+                tapped = true
             }
-            tapped = true
-            engine.prepare()
-            try engine.start()
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
             if continuous { continuousHint = "正在听，说完一句自动发送" }
             guard local, let service else { useCloud(key, reason: "端上识别不可用"); return }
             notice = "正在使用 iPhone 端上识别"
@@ -252,7 +276,7 @@ final class NearEar: ObservableObject {
             return
         }
         guard let request, tapped else { complete(); return }
-        stopCapture()
+        if continuous { feed?.detach() } else { stopCapture() }
         request.endAudio()
         let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -306,11 +330,13 @@ final class NearEar: ObservableObject {
         paused = false
         feed?.setPaused(false)
         continuousHint = "正在听，说完一句自动发送"
-        if !engine.isRunning { restart() }
+        if request == nil || !engine.isRunning { restart() }
     }
 
     func stop() {
         releaseInput()
+        onRecordingStopped?()
+        onRecordingStopped = nil
         paused = false
         authorized = false
         cloud = false
@@ -342,7 +368,13 @@ final class NearEar: ObservableObject {
 
     private func releaseInput(keepSession: Bool = false) {
         generation += 1
-        stopCapture()
+        if keepSession {
+            silence?.cancel()
+            silence = nil
+            feed?.detach()
+        } else {
+            stopCapture()
+        }
         backup?.close()
         backup = nil
         cloudText = ""

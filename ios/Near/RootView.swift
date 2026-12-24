@@ -7,7 +7,7 @@ import UIKit
 /// 往下滚还会自己收起来。这些都不用我们画。
 struct RootView: View {
 
-    @StateObject private var store = AppStore()
+    @StateObject private var store = AppStore.shared ?? AppStore()
     @State private var tab: AppTab = .chat
     @State private var projectionExpanded = false
     @State private var showStudioBoot = VisualTheme.isStudio
@@ -17,10 +17,6 @@ struct RootView: View {
     /// 上一次真正在后台过（`inactive` 不算）。下拉通知中心、来电、切 App 过程中
     /// 都会先 `.inactive` 再 `.active`，那不是「回前台」，不该触发重连
     @State private var wasBackground = false
-    @State private var askTask: Task<Void, Never>?
-    @State private var pendingTicket: Int?
-    @State private var startingVoice = false
-    @State private var voiceStartError: String?
     @State private var newSessionBlocked = false
     /// 回前台那趟对齐（connect + restoreRunningState）的句柄。连续抖动只留最后一次
     @State private var foregroundTask: Task<Void, Never>?
@@ -50,33 +46,10 @@ struct RootView: View {
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
         .preferredColorScheme(.light)
-        .overlay(alignment: .top) {
-            if startingVoice {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("正在准备连续语音…")
-                    Button("取消") { cancelVoiceStart() }
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .font(.subheadline)
-                .foregroundStyle(Palette.ink)
-                .padding(.horizontal)
-                .background(Palette.card, in: RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 12))
-                .shadow(color: Palette.ink.opacity(0.15), radius: 4, y: 2)
-            }
-        }
         .alert("已保留当前会话", isPresented: $newSessionBlocked) {
             Button("知道了", role: .cancel) {}
         } message: {
             Text("请先处理未发送的文字和附件，或等待当前任务和会话加载结束，再新建会话。")
-        }
-        .alert("未开启连续语音", isPresented: Binding(
-            get: { voiceStartError != nil },
-            set: { if !$0 { voiceStartError = nil } }
-        )) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text(voiceStartError ?? "")
         }
         // 形态那个 tab 只是块跳板：一落到它身上就切形态，然后立刻弹回会话
         .onChange(of: tab) { newValue in
@@ -95,12 +68,6 @@ struct RootView: View {
                 wasBackground = true
                 foregroundTask?.cancel()
                 foregroundTask = nil
-                // 已开听的连发可以继续。仍在等切换会话时离开，不在后台新开麦。
-                AppBus.shared.discardVoiceStart()
-                cancelVoiceStart()
-                if NearEar.shared.continuous && !NearEar.shared.capturing {
-                    store.stopContinuousVoice()
-                }
                 // 争取几十秒把会话写完，别让写入卡在被挂起的半路
                 BackgroundKeeper.shared.enterBackground()
                 // 切后台那一刻记一笔链路状态：回来卡死时对照用
@@ -160,8 +127,6 @@ struct RootView: View {
         // 深链与快捷指令都落在这儿：near://settings/model、near://new、near://engine
         .task(id: phase) {
             guard phase == .active else { return }
-            // Siri 退出可能只经历 inactive → active，不能依赖 wasBackground。
-            if AppBus.shared.pendingVoice != nil { drainBus() }
             while !Task.isCancelled {
                 await TaskDesk.shared.refreshAll()
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
@@ -217,38 +182,9 @@ struct RootView: View {
     }
 
     @MainActor
-    private func cancelVoiceStart() {
-        guard startingVoice else { return }
-        askTask?.cancel()
-        askTask = nil
-        startingVoice = false
-    }
-
-    // 冷启动时 NearApp 在首帧之后才安装、启动引擎。此时直接刷新会话会因
-    // baseUrl 尚未生成而失败，直接开麦则可能丢掉第一句。
-    @MainActor
-    private func waitForVoiceEngine() async -> Bool {
-        let engine = NearEngine.shared
-        let chat = EngineChatService.shared
-        if engine.phase == .running, chat.connection == .offline { chat.connect() }
-        let states = engine.$phase.combineLatest(chat.$connection)
-            .filter { phase, link in phase == .error || (phase == .running && link.isUsable) }
-            .timeout(.seconds(60), scheduler: RunLoop.main)
-        for await (phase, _) in states.values {
-            return phase == .running && chat.isAvailable
-        }
-        return false
-    }
-
-    @MainActor
     private func drainBus() {
         let bus = AppBus.shared.drain()
-        let voice = AppBus.shared.takeVoice(active: phase == .active)
-        if voice == .stop {
-            cancelVoiceStart()
-            store.stopContinuousVoice()
-        }
-        if bus.tasks || bus.newSession || voice == .start {
+        if bus.tasks || bus.newSession {
             projectionExpanded = false
             store.showSessions = false
             tab = .chat
@@ -268,126 +204,185 @@ struct RootView: View {
         // 从 Siri 说的那句话到这儿就丢了
         let fromIntent = AskBridge.shared.takeQuestion()
         let ask = fromIntent?.text ?? bus.ask ?? ""
-        var startVoice = false
-        if voice == .start, !startingVoice, !NearEar.shared.continuous {
-            if NearEar.shared.isListening {
-                voiceStartError = "请先结束当前的单次语音输入。"
-            } else if !ask.isEmpty || askTask != nil {
-                voiceStartError = "正在处理另一条快捷指令，请稍后重试。"
-            } else {
-                startVoice = true
-            }
-        }
-        // 连续语音与 Ask Near 共用同一套目标会话、草稿和加载检查，只在最后分流。
-        if !ask.isEmpty || startVoice {
-            askTask?.cancel()
-            if let previous = pendingTicket {
-                AskBridge.shared.deliver("请求已被新消息替换。", for: previous)
-            }
-            let ticket = fromIntent?.ticket
-            pendingTicket = ticket
-            startingVoice = startVoice
-            let target = ticket != nil || startVoice ? ShortcutSessionStore.target : ""
-            let generation = store.sessionGeneration
+        if !ask.isEmpty {
             tab = .chat
-            askTask = Task { @MainActor [startVoice] in
-                guard !Task.isCancelled else { return }
-                defer {
-                    if !Task.isCancelled {
-                        pendingTicket = nil
-                        startingVoice = false
-                        askTask = nil
-                    }
-                }
-                func reject(_ reason: String) {
-                    if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
-                    else if startVoice { voiceStartError = reason }
-                    else { store.debugNotice = reason }
-                }
-                let changed = startVoice ? "会话已切换，请重新开启连续语音。" : "会话已切换，问题没有发送。"
-                let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
-                if startVoice {
-                    guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
-                    let ready = await waitForVoiceEngine()
-                    guard !Task.isCancelled else { return }
-                    guard ready else {
-                        reject("本机引擎尚未连接，请到设置检查引擎状态。")
-                        return
-                    }
-                }
-                guard !store.hasExternalEntryDraft else {
-                    reject(draftWarning)
-                    return
-                }
-                guard store.sessionGeneration == generation else {
-                    reject(changed)
-                    return
-                }
-                if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
-                if !target.isEmpty, target != store.sessionId {
-                    if !EngineState.shared.sessions.contains(where: { $0.id == target }) {
-                        await EngineState.shared.refreshSessions(force: true)
-                        guard !Task.isCancelled else { return }
-                        if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
-                        guard store.sessionGeneration == generation else {
-                            reject(changed)
-                            return
-                        }
-                        guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
-                    }
-                    guard !store.busy else {
-                        reject("当前任务还在执行，未切换到快捷指令会话。")
-                        return
-                    }
-                    guard let row = EngineState.shared.sessions.first(where: { $0.id == target }) else {
-                        if EngineState.shared.lastError != nil {
-                            reject("暂时无法读取会话列表，请检查引擎连接后再试。")
-                            return
-                        }
-                        reject("找不到指定的快捷指令会话，请刷新会话列表或重新选择。")
-                        return
-                    }
-                    store.openEngineSession(row)
-                }
-                // 切换开始时 ID 就已写入，即使 ID 相同也要等加载完成。
-                let openedGeneration = store.sessionGeneration
-                let opening = store.openingSession
-                await opening?.value
-                guard !Task.isCancelled else { return }
-                if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
-                guard opening?.isCancelled != true, store.sessionGeneration == openedGeneration,
-                      target.isEmpty || store.sessionId == target else {
-                    reject(changed)
-                    return
-                }
-                if let error = store.historyError, opening != nil || !target.isEmpty {
-                    reject("会话加载失败：\(error)")
-                    return
-                }
-                guard !store.hasExternalEntryDraft else {
-                    reject(draftWarning)
-                    return
-                }
-                if startVoice {
-                    guard AppVisibility.isForeground else {
-                        // Siri 或系统授权弹窗会短暂进入 inactive。真正进入后台会取消这个 Task。
-                        AppBus.shared.requestVoice(.start)
-                        return
-                    }
-                    guard !NearEar.shared.isListening else {
-                        if !NearEar.shared.continuous { reject("请先结束当前的单次语音输入。") }
-                        return
-                    }
-                    store.startContinuousVoice()
-                } else {
-                    store.input = ask
-                    store.send(siriTicket: ticket)
-                }
-            }
+            ShortcutEntry.shared.submit(ask, ticket: fromIntent?.ticket)
         }
         if bus.openEngine { openSettings("engine") }
         if let s = bus.settings { openSettings(s) }
     }
+}
+
+@MainActor
+final class ShortcutEntry {
+    static let shared = ShortcutEntry()
+    private var askTask: Task<Void, Never>?
+    private var pendingTicket: Int?
+    private var startingVoice = false
+    private var voiceStartError: String?
+
+    func stop() {
+        if startingVoice {
+            askTask?.cancel()
+            askTask = nil
+            startingVoice = false
+        }
+        AppStore.shared?.stopContinuousVoice()
+    }
+
+    func start() async throws {
+        if NearEar.shared.continuous { return }
+        guard NearEar.canRecord else { throw failure("请先在 near 内授权麦克风和语音识别。") }
+        guard askTask == nil, !NearEar.shared.isListening else {
+            throw failure("正在处理其他语音或快捷指令，请稍后重试。")
+        }
+        voiceStartError = nil
+        submit("", ticket: nil)
+        if let task = askTask {
+            await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+            if task.isCancelled {
+                if askTask == task { stop() }
+                throw CancellationError()
+            }
+        }
+        if let error = voiceStartError { throw failure(error) }
+    }
+
+    private func failure(_ message: String) -> NSError {
+        NSError(domain: "Near.Voice", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    // 冷启动时 NearApp 在首帧之后才安装、启动引擎。此时直接刷新会话会因
+    // baseUrl 尚未生成而失败，直接开麦则可能丢掉第一句。
+    @MainActor
+    private func waitForVoiceEngine() async -> Bool {
+        let engine = NearEngine.shared
+        let chat = EngineChatService.shared
+        if engine.phase == .running, chat.connection == .offline { chat.connect() }
+        let states = engine.$phase.combineLatest(chat.$connection)
+            .filter { phase, link in phase == .error || (phase == .running && link.isUsable) }
+            .timeout(.seconds(60), scheduler: RunLoop.main)
+        for await (phase, _) in states.values {
+            return phase == .running && chat.isAvailable
+        }
+        return false
+    }
+
+    func submit(_ ask: String, ticket: Int?) {
+        let store = AppStore.shared ?? AppStore()
+        let startVoice = ask.isEmpty
+        askTask?.cancel()
+        if let previous = pendingTicket {
+            AskBridge.shared.deliver("请求已被新消息替换。", for: previous)
+        }
+        pendingTicket = ticket
+        startingVoice = startVoice
+        let target = ticket != nil || startVoice ? ShortcutSessionStore.target : ""
+        let generation = store.sessionGeneration
+        askTask = Task { @MainActor [self] in
+            guard !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled {
+                    pendingTicket = nil
+                    startingVoice = false
+                    askTask = nil
+                }
+            }
+            func reject(_ reason: String) {
+                if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
+                else if startVoice { voiceStartError = reason }
+                else { store.debugNotice = reason }
+            }
+            let changed = startVoice ? "会话已切换，请重新开启连续语音。" : "会话已切换，问题没有发送。"
+            let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
+            if startVoice {
+                guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
+                let ready = await waitForVoiceEngine()
+                guard !Task.isCancelled else { return }
+                guard ready else {
+                    reject("本机引擎尚未连接，请到设置检查引擎状态。")
+                    return
+                }
+            }
+            guard !store.hasExternalEntryDraft else {
+                reject(draftWarning)
+                return
+            }
+            guard store.sessionGeneration == generation else {
+                reject(changed)
+                return
+            }
+            if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+            if !target.isEmpty, target != store.sessionId {
+                if !EngineState.shared.sessions.contains(where: { $0.id == target }) {
+                    await EngineState.shared.refreshSessions(force: true)
+                    guard !Task.isCancelled else { return }
+                    if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+                    guard store.sessionGeneration == generation else {
+                        reject(changed)
+                        return
+                    }
+                    guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
+                }
+                guard !store.busy else {
+                    reject("当前任务还在执行，未切换到快捷指令会话。")
+                    return
+                }
+                guard let row = EngineState.shared.sessions.first(where: { $0.id == target }) else {
+                    if EngineState.shared.lastError != nil {
+                        reject("暂时无法读取会话列表，请检查引擎连接后再试。")
+                        return
+                    }
+                    reject("找不到指定的快捷指令会话，请刷新会话列表或重新选择。")
+                    return
+                }
+                store.openEngineSession(row)
+            }
+            // 切换开始时 ID 就已写入，即使 ID 相同也要等加载完成。
+            let openedGeneration = store.sessionGeneration
+            let opening = store.openingSession
+            await opening?.value
+            guard !Task.isCancelled else { return }
+            if let ticket, !AskBridge.shared.isWaiting(for: ticket) { return }
+            guard opening?.isCancelled != true, store.sessionGeneration == openedGeneration,
+                  target.isEmpty || store.sessionId == target else {
+                reject(changed)
+                return
+            }
+            if let error = store.historyError, opening != nil || !target.isEmpty {
+                reject("会话加载失败：\(error)")
+                return
+            }
+            guard !store.hasExternalEntryDraft else {
+                reject(draftWarning)
+                return
+            }
+            if startVoice {
+                guard !NearEar.shared.isListening else {
+                    if !NearEar.shared.continuous { reject("请先结束当前的单次语音输入。") }
+                    return
+                }
+                do {
+                    try Task.checkCancellation()
+                    try VoiceActivity.begin()
+                    store.startContinuousVoice()
+                    guard NearEar.shared.capturing else {
+                        store.stopContinuousVoice()
+                        VoiceActivity.end()
+                        reject(NearEar.shared.notice ?? "无法启动录音")
+                        return
+                    }
+                    NearEar.shared.onRecordingStopped = { VoiceActivity.end() }
+                } catch { reject(error.localizedDescription) }
+            } else {
+                store.input = ask
+                store.send(siriTicket: ticket)
+            }
+        }
+    }
+}
+
+extension RootView {
 
     private var tabs: some View {
         Group {

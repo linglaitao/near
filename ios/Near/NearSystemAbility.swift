@@ -355,7 +355,10 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             guard self.synth === s, self.utterance != nil else { return }
             self.didStartSpeech = true
             NearLog.log("tts", "系统直读 didStart，应用会话=\(s.usesApplicationAudioSession)")
-            self.playbackNotice?("正在使用系统直读")
+            let session = AVAudioSession.sharedInstance()
+            let route = session.currentRoute.outputs.first?.portName ?? "无输出设备"
+            NearLog.log("tts", "isSpeaking=\(s.isSpeaking) route=\(route) volume=\(session.outputVolume)")
+            self.playbackNotice?(session.outputVolume == 0 ? "媒体音量为零，请按音量加键" : "系统直读 · \(route)")
             Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
         }
     }
@@ -364,6 +367,10 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         DispatchQueue.main.async {
             guard self.synth === s, self.utterance != nil else { return }
             NearLog.log("tts", "系统直读 didFinish，收到启动回调=\(self.didStartSpeech)")
+            if !self.didStartSpeech, s.usesApplicationAudioSession {
+                self.renderSpeech(utterance.speechString, voice: utterance.voice)
+                return
+            }
             if !self.didStartSpeech { self.playbackNotice?("系统直读未启动，请检查中文音色并运行播放测试") }
             self.utterance = nil
             self.endPlayback()
@@ -552,7 +559,7 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         speakSystem(text, voice: Self.currentVoice)
     }
 
-    func preview(_ voice: AVSpeechSynthesisVoice, notice: @escaping (String) -> Void) {
+    func preview(_ voice: AVSpeechSynthesisVoice?, notice: @escaping (String) -> Void) {
         stop()
         playbackNotice = notice
         speakSystem("你好主人，我是这个音色。", voice: voice)
@@ -571,6 +578,13 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     }
 
     private func speakSystem(_ text: String, voice: AVSpeechSynthesisVoice?) {
+        directSpeech(text, reason: "系统音色", applicationVoice: voice, useAppSession: true)
+    }
+
+    private func renderSpeech(_ text: String, voice: AVSpeechSynthesisVoice?) {
+        synth.delegate = nil
+        synth.stopSpeaking(at: .immediate)
+        NearLog.log("tts", "直读未启动，改用 PCM 渲染")
         let current = AVSpeechSynthesizer()
         synth = current
         let u = AVSpeechUtterance(string: text)
@@ -599,20 +613,22 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         }
     }
 
-    // 渲染器或播放器不可用时，最后一次交由系统管理会话并直接朗读。
-    private func directSpeech(_ text: String, reason: String) {
-        NearLog.log("tts", "\(reason)，切换独立会话直读")
+    // 首选激活应用音频会话直读。PCM 也失败才交由系统独立管理会话。
+    private func directSpeech(_ text: String, reason: String,
+                              applicationVoice: AVSpeechSynthesisVoice? = nil, useAppSession: Bool = false) {
+        NearLog.log("tts", "\(reason)，准备直读")
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
         utterance = nil
         guard reserveOutput() else { return }
         let current = AVSpeechSynthesizer()
+        let useApp = useAppSession && activateSession()
         current.delegate = self
-        current.usesApplicationAudioSession = false
+        current.usesApplicationAudioSession = useApp
         synth = current
         didStartSpeech = false
         let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.voice = applicationVoice ?? AVSpeechSynthesisVoice(language: "zh-CN")
         u.volume = 1
         u.rate = Self.rate
         utterance = u
@@ -620,14 +636,19 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak current] in
             guard let self, let current, self.synth === current, self.utterance != nil,
                   !self.didStartSpeech else { return }
-            NearLog.log("tts", "独立会话直读未收到 didStart")
-            self.playbackNotice?("系统朗读未启动，请检查中文音色与音频输出")
-            self.stop()
+            NearLog.log("tts", "未收到 didStart，isSpeaking=\(current.isSpeaking)")
+            guard !current.isSpeaking else { return }
+            if current.usesApplicationAudioSession {
+                self.renderSpeech(text, voice: u.voice)
+            } else {
+                self.playbackNotice?("系统朗读未启动，请检查中文音色与音频输出")
+                self.stop()
+            }
         }
         let limit = max(20.0, Double(text.count) * 1.5 + 10)
         DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self, weak current] in
             guard let self, let current, self.synth === current, self.utterance != nil else { return }
-            NearLog.log("tts", "独立会话未收到结束回调，恢复录音")
+            NearLog.log("tts", "直读未收到结束回调，恢复录音")
             self.stop()
         }
     }

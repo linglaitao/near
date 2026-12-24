@@ -118,8 +118,8 @@ struct AppBackground: View {
             if visualTheme == VisualTheme.studio.rawValue {
                 StudioWallpaper()
             } else {
-                LinearGradient(colors: [Color(hex: 0xF1DEDB), Color(hex: 0xFAF8F6), Color(hex: 0xEEEDEC)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: [Color(hex: 0xF5E6E3), Color(hex: 0xFFFEFD), Color(hex: 0xF6F3F2)],
+                               startPoint: .top, endPoint: .bottom)
                     .overlay {
                         RadialGradient(colors: [.white.opacity(0.85), .clear],
                                        center: .topTrailing, startRadius: 0, endRadius: 350)

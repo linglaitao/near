@@ -1395,6 +1395,10 @@ final class AppStore: ObservableObject {
         //
         // 80ms 是折中：视觉上还是流式的，一帧内最多刷一次
         pendingEvents.append(event)
+        if event.type == "turn/end" {
+            flushEvents()
+            return
+        }
         guard !flushScheduled else { return }
         flushScheduled = true
         // 用 Task 睡，不用 `DispatchQueue.main.asyncAfter`：
@@ -1404,11 +1408,15 @@ final class AppStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 80_000_000)
             guard let self else { return }
             self.flushScheduled = false
-            let batch = self.pendingEvents
-            self.pendingEvents.removeAll(keepingCapacity: true)
-            guard !batch.isEmpty else { return }
-            self.applyEngineBatch(batch)
+            self.flushEvents()
         }
+    }
+
+    private func flushEvents() {
+        guard !pendingEvents.isEmpty else { return }
+        let batch = pendingEvents
+        pendingEvents.removeAll(keepingCapacity: true)
+        applyEngineBatch(batch)
     }
 
     /// 一条 `assistant/attempt` 里有没有推理正文。
@@ -1436,6 +1444,7 @@ final class AppStore: ObservableObject {
     /// 一批事件一次性收口：**只在最后写一次 `items`**
     private func applyEngineBatch(_ batch: [EngineSessionEvent]) {
         var collected: [ChatItem] = []
+        var ended = false
         var state = runState
         var elapsedMs: Double?
         /// 这一批里最后一句压缩提示（一条就够，一批不该有两条压缩）
@@ -1465,6 +1474,7 @@ final class AppStore: ObservableObject {
             }
 
             let delta = reducer.feed(event)
+            if event.type == "turn/end", delta.changed { ended = true }
             if !delta.upserts.isEmpty { collected.append(contentsOf: delta.upserts) }
             // **压缩要说一句。** 上下文被删了一截换成摘要 ——
             // 不吭声主人只会觉得「她怎么忘了我刚说过什么」。
@@ -1492,6 +1502,7 @@ final class AppStore: ObservableObject {
         // 游标跟着 reducer 往前走：兜底轮询拿它要"这之后"的记录
         seqCursor.store(reducer.maxSeq)
         applyRunState(state, elapsedMs: elapsedMs)
+        if ended, case .idle = state { deliverReply() }
         let empty = items.isEmpty
         if isEmptySession != empty { isEmptySession = empty }
     }
@@ -2440,6 +2451,8 @@ final class AppStore: ObservableObject {
     /// `PinStore.prune` 还在后台改 `SessionsView` 观察着的那份集合
     @MainActor
     private func finishRound() async {
+        // 流结束有时早于 80ms 的 UI 合批，先提交尾帧。
+        flushEvents()
         // 引擎没给结局（断线 / 流异常退出）时别一直转圈
         if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
 
@@ -2463,23 +2476,28 @@ final class AppStore: ObservableObject {
         // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
         if case .failed = runState {
             Notifier.shared.failed("这轮没答完，进来看看")
-        } else if let last = lastAssistantText(), !last.isEmpty {
-            Notifier.shared.reply(session: sessionName, preview: last)
-            // 后台语音：人不在屏幕前时把这一轮回答念出来（AVSpeechSynthesizer）。
-            // 音频会话已在 NearSpeaker.say 里切到 playback，后台也出得了声
-            if !AppVisibility.isForeground {
-                NearSpeaker.shared.say(last)
-            }
+        } else {
+            deliverReply()
         }
     }
 
-    /// 最后一条她说的正文
-    private func lastAssistantText() -> String? {
+    private var handledReply: UUID?
+
+    private func deliverReply() {
+        guard let message = lastAssistantMessage(), handledReply != message.id else { return }
+        handledReply = message.id
+        guard !AppVisibility.isForeground else { return }
+        Notifier.shared.reply(session: sessionName, preview: message.text, id: message.id)
+        NearSpeaker.shared.say(message.text)
+    }
+
+    private func lastAssistantText() -> String? { lastAssistantMessage()?.text }
+
+    private func lastAssistantMessage() -> ChatMessage? {
         for item in items.reversed() {
             guard case .msg(let m) = item else { continue }
-            // 本轮尚无正文时，不能把上一轮的回答念给 Siri。
             if m.role == .me { return nil }
-            if !m.text.isEmpty { return m.text }
+            if !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return m }
         }
         return nil
     }
