@@ -575,14 +575,14 @@ enum SettingsData {
     static let ttsPage = SettingPage(title: "朗读", groups: [
         SettingGroup(title: "朗读", rows: [
             SettingRow(label: "朗读开关", kind: .toggle(key: "tts.enabled", on: true),
-                       desc: "关掉后 speak 工具不说话（回一句「朗读关了」）", value: "开"),
+                       desc: "关闭后停止自动播报和 speak 工具朗读，仍可手动朗读及试听。", value: "开"),
             SettingRow(label: "语速", kind: .segment(key: "tts.rate",
                                                     options: ["慢", "标准", "快"], pick: 1),
                        desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准"),
             // 音色是真能选的：列表装不进静态行，走子页
             SettingRow(label: "音色", kind: .sub(go: "voice"), value: ""),
             SettingRow(label: "语音模型", kind: .sub(go: "voice"),
-                       desc: "配了就走 OpenAI 兼容的 /audio/speech 语音模型（地址 / Key / 模型 / 音色）；空着用系统音色",
+                       desc: "支持伶鹊、MiniMax 和 OpenAI 兼容接口。未配置或合成失败时使用系统音色。",
                        value: "")
         ]),
         SettingGroup(rows: [
@@ -601,24 +601,14 @@ enum SettingsData {
         ])
     ])
 
-    /// **语音输入：App 里真没有。**
-    ///
-    /// 核实过：全仓 grep `SFSpeechRecognizer` / `AVAudioRecorder` 零命中 ——
-    /// 输入条现在是纯打字，没有麦克风按钮。所以这几行不该摆开关
-    /// （摆了也不会有反应），要说清「没有」以及「做起来要什么」：
-    ///
-    ///   ① `NSSpeechRecognitionUsageDescription` + `NSMicrophoneUsageDescription`
-    ///      —— Info.plist 里现在**没有**这两条，不声明就一调就崩
-    ///   ② 授权是异步的（`SFSpeechRecognizer.requestAuthorization`）
-    ///   ③ 实时识别要 `AVAudioEngine` 那条 tap 一路喂进去
+    /// 单发手动确认，连发在停顿后分句。
     static let sttPage = SettingPage(title: "语音输入", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "语音输入", kind: .readonly(value: "已接"),
-                       desc: "输入条右边的麦克风：点一下开听（中文，支持端上识别就端上），"
-                           + "说完自动填进输入框并发出去。权限说明（语音识别 / 麦克风）已加进 Info.plist",
-                       value: "已接"),
-            SettingRow(label: "松手发送", kind: .readonly(value: "说完自动发"),
-                       desc: "识别出完整一句（isFinal）就填字并发送；再点一下麦克风可随时收", value: "说完自动发")
+            SettingRow(label: "语音输入", kind: .readonly(value: "iOS 原生"),
+                       desc: "需允许麦克风和语音识别。优先在设备上识别中文，不支持时使用系统在线识别。",
+                       value: "iOS 原生"),
+            SettingRow(label: "发送方式", kind: .readonly(value: "单发 / 连发"),
+                       desc: "点麦克风开始，再点麦克风确认发送。附件菜单里可开启连发，停顿后逐句发送，再点麦克风停止。", value: "单发 / 连发")
         ])
     ])
 

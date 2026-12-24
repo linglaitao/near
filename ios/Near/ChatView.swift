@@ -137,7 +137,6 @@ struct ChatView: View {
     /// 按钮 += 1 → messageLayer 的 onChange 收到就去 scrollTo("bottom")
     @State private var jumpBottomTick = 0
 
-    @State private var speaker = AVSpeechSynthesizer()
     /// 「选择文本」页要摊开的那一段。
     ///
     /// **用 `sheet(item:)`，不用 `@State String` + `isPresented`。**
@@ -1051,14 +1050,9 @@ struct ChatView: View {
 
     /// 朗读：再点一次就停
     private func speak(_ text: String) {
-        if speaker.isSpeaking {
-            speaker.stopSpeaking(at: .immediate)
-            return
-        }
-        let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        u.rate = 0.5
-        speaker.speak(u)
+        let speaker = NearSpeaker.shared
+        if speaker.isSpeaking { speaker.stop() }
+        else { speaker.say(text, manual: true) }
     }
 
     // MARK: - 滚动联动
@@ -2313,80 +2307,50 @@ struct ChatView: View {
     /// 为什么不在流里就地摊：思考一段几百上千字，一轮里她可能想七八次，
     /// 全摊开之后满屏灰字，正经回答被埋了 —— 主人说的「太长太乱」。
     /// 摊在 sheet 里还有个好处：正文一直跟着长，sheet 自己能滚。
-    // MARK: - 一整轮（照 fish-pocket 的 AssistantTurnView）
-
-    /// **一轮收一行，点开才看到里面所有步骤。**
-    ///
-    /// 布局照鱼袋：
-    ///   跑着 —— 转圈 + 「正在跑命令 · nmap -sV …」或思考摘要 + 右箭头
-    ///   跑完 —— 「已调用工具并执行了命令 · 已完成，用时 41 秒」+ 右箭头
-    ///   点开 —— 逐条摊出：思考块（自己再点开看全文）、工具卡
-    ///
-    /// 答案单独画在下面，永远看得见 —— 折起来的只有过程。
-    ///
-    /// 跟鱼袋的差别只有一处：它能按「收起时机」设置自动折/自动开，
-    /// 这边固定「一开跑就自动摊开，跑完主人点过就听他的（`openTurns`）」
+    // 一轮一张卡。工具结果决定步数，思考和过渡文字不参与计数。
     @ViewBuilder
     private func turnView(_ t: WorkTurn) -> some View {
-        // 展开状态**只认 openTurns**。以前写成 `openTurns.contains(t.id) || t.running`，
-        // 跑着的轮永远折不上、点箭头也白点（审计第 4 条）。
-        // 跑着自动摊开、跑完自动折回，都由 `autoOpenIfRunning` 负责；
-        // 主人手动点过的轮记在 `userToggled` 里，自动行为不再插手
         let open = openTurns.contains(t.id)
-
-        VStack(alignment: .leading, spacing: 6) {
-            // 那一行
-            Button {
-                Haptics.tap()
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    let nowOpen = !openTurns.contains(t.id)
-                    if nowOpen {
-                        openTurns.insert(t.id)
-                    } else {
-                        openTurns.remove(t.id)
+        let calls = t.steps.compactMap { step -> ToolLine? in
+            if case .tool(let line) = step { return line }
+            return nil
+        }
+        let summary = Self.turnSummary(t, calls: calls)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    Haptics.tap()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if open { openTurns.remove(t.id) }
+                        else { openTurns.insert(t.id) }
+                        userToggled[t.id] = !open
                     }
-                    userToggled[t.id] = nowOpen
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if t.running {
-                        ProgressView()
-                            .scaleEffect(0.45)
-                            .frame(width: 11, height: 11)
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        executionHeader(summary, running: t.running)
+                        Spacer(minLength: 0)
+                        Image(systemName: studioTheme ? "square" : "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(Palette.dim)
+                            .rotationEffect(.degrees(open ? 90 : 0))
                     }
-                    Text(Self.turnSummary(t))
-                        .font(.system(.caption2, weight: .medium))
-                        .foregroundStyle(t.running ? Palette.dimSoft : Palette.dimFaint)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: VisualTheme.isStudio ? "square" : "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Palette.faint)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                    Spacer(minLength: 0)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                // HIG 最小可点面积
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(open ? "收起步骤" : "展开步骤")
-
-            if open {
-                // **步骤之间别那么空。** 主人说「思考过程每条间隔太宽」——
-                // 原因是每行都 `.frame(minHeight: 44)`（HIG 的最小命中区），
-                // 而字高只有 16pt：一行撑到 44 再加 4 的间距，看着像隔了一行空白。
-                // 命中区仍在（按钮整行可点），只是把「空出来的那块」收掉
-                VStack(alignment: .leading, spacing: 0) {
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "收起步骤" : "展开步骤")
+                if open {
+                    Divider()
                     ForEach(t.steps) { step in
-                        workStepView(step)
+                        executionStep(step, turn: t, current: summary.current)
                     }
                 }
-                .padding(.leading, 4)
-                .transition(.opacity)
             }
-
-            // 答案永远在，不折
+            .padding(studioTheme ? 8 : 13)
+            .background {
+                if studioTheme { StudioPanel(fill: StudioPalette.ocean) }
+                else { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(hex: 0xE7EFFB)) }
+            }
             if let answer = t.answer {
                 bubble(answer)
             }
@@ -2413,36 +2377,119 @@ struct ChatView: View {
         openTurns.insert(t.id)
     }
 
-    /// 那一行写什么。照鱼袋 `summaryLine`，说法跟圆脸下面那行对齐：
-    ///   跑着 —— 「思考中 · <最后一句思考摘要>」或「工作中 · <那个工具>」
-    ///   完了 —— 「已调用工具并执行了 8 步 · 已完成，用时 41 秒」
-    ///
-    /// **跑着时不写秒数**：秒数在圆脸下面那行跳（`faceStatus`），
-    /// 两处一起跳就是两处都在吵
-    private static func turnSummary(_ t: WorkTurn) -> String {
-        let calls = t.steps.filter { if case .tool = $0 { return true }; return false }.count
-        if t.running {
-            // 有工具在跑 → 工作中，把那个工具说出来
-            if let last = t.steps.last, case .tool(let line) = last, line.style == .running {
-                return "工作中 · " + Self.oneLine(line.text, limit: 30)
-            }
-            // 没有工具 → 在思考，把最后一句思考摘要摆出来
-            if let last = t.steps.last, case .thought(_, let text) = last {
-                let s = Self.cleanThinkingSummary(Self.lastThinkingLine(text))
-                if !s.isEmpty { return "思考中 · " + Self.oneLine(s, limit: 40) }
-            }
-            return "思考中"
+    private struct TurnSummary {
+        let title: String
+        let progress: String
+        let detail: String
+        let icon: String
+        let warning: Bool
+        let current: String?
+    }
+
+    private static func operationName(_ line: ToolLine) -> String {
+        let parts = splitToolText(line.text)
+        let raw = rawToolName(line.text).lowercased()
+        // device(name, args) 的摘要通常就是实际操作名。不要把原始参数搬上卡片。
+        if raw == "device" || raw.hasSuffix("__device"),
+           !parts.detail.isEmpty, parts.detail.count <= 64,
+           parts.detail.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) {
+            return humanToolName(parts.detail)
         }
-        // 跑完了
-        let head: String
-        if calls > 0 { head = "已调用工具并执行了 \(calls) 步" }
-        else if !t.steps.isEmpty { head = "想过 \(t.steps.count) 段" }
-        else { return "已完成" }
-        // 历史轮拿不到自己的耗时（seconds == nil），只写「已完成」，别拿本轮的秒表冒充
-        if let secs = t.seconds, secs >= 1 {
-            return head + " · 已完成，用时 " + Self.durationText(secs)
+        return parts.name
+    }
+
+    private static func turnSummary(_ t: WorkTurn, calls: [ToolLine]) -> TurnSummary {
+        let done = calls.filter { $0.style == .done }.count
+        let failed = calls.filter { $0.style == .failed }.count
+        let pending = calls.count - done - failed
+        let active = t.running ? calls.last(where: { $0.style == .running }) : nil
+        let warning = failed > 0 || (!t.running && pending > 0)
+        let title: String
+        var detail = ""
+        var icon = "checkmark.circle"
+        if let active {
+            let name = rawToolName(active.text).lowercased()
+            let phone = name == "device" || name.hasSuffix("__device")
+                || ["ictrl", "phone_", "device_", "mobile_"].contains { name.contains($0) }
+            title = phone ? "正在执行手机操作" : "正在执行任务"
+            icon = phone ? "iphone" : "bolt.circle"
+            detail = "工作中 · " + oneLine(operationName(active), limit: 34)
+        } else if t.running {
+            let phase = t.answer == nil ? "分析请求" : "组织回复"
+            title = calls.isEmpty ? "思考中 · " + phase : "正在整理结果"
+            icon = "ellipsis.bubble"
+        } else if warning {
+            title = failed > 0 ? "有步骤失败" : "部分步骤未确认"
+            icon = "exclamationmark.triangle"
+        } else {
+            title = calls.isEmpty ? "思考记录" : "操作已完成"
         }
-        return head + " · 已完成"
+        var progress = calls.isEmpty ? "查看过程" : "已完成 \(done) / \(calls.count) 步"
+        if failed > 0 { progress += " · \(failed) 步失败" }
+        if pending > 0 { progress += t.running ? " · \(pending) 步进行中" : " · \(pending) 步未确认" }
+        if !t.running, !warning, !calls.isEmpty {
+            if let secs = t.seconds, secs >= 1 {
+                detail = "已完成，用时 " + durationText(secs)
+            }
+        }
+        if !t.running, let line = calls.last(where: { $0.style == .failed }) ?? calls.last {
+            let label = operationName(line)
+            let status = line.style == .failed ? "失败" : (line.style == .done ? "完成" : "未确认")
+            detail = oneLine(label, limit: 32) + " · " + (detail.isEmpty ? status : detail)
+        }
+        var current = active?.id.uuidString
+        if t.running, current == nil, let last = t.steps.last {
+            if case .thought = last { current = last.id }
+            if case .text = last { current = last.id }
+        }
+        return TurnSummary(title: title, progress: progress, detail: detail,
+                           icon: icon, warning: warning, current: current)
+    }
+
+    private func executionHeader(_ info: TurnSummary, running: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: info.icon)
+                Text(info.title)
+                if running { ProgressView().controlSize(.small) }
+            }
+            .font(studioTheme ? .studio(14) : .system(.subheadline, weight: .semibold))
+            .foregroundStyle(info.warning ? Palette.failDeep : Palette.ink)
+            Text(info.progress)
+                .font(studioTheme ? .studio() : .system(.caption))
+                .monospacedDigit()
+                .foregroundStyle(Palette.inkMuted)
+            if !info.detail.isEmpty {
+                Text(info.detail)
+                    .font(studioTheme ? .studio() : .system(.footnote))
+                    .foregroundStyle(Palette.inkSoft)
+                    .lineLimit(2)
+            }
+        }
+        .multilineTextAlignment(.leading)
+    }
+
+    private func executionStep(_ step: WorkStep, turn: WorkTurn, current: String?) -> some View {
+        let live = step.id == current
+        return HStack(spacing: 6) {
+            if live {
+                Image(systemName: "arrow.right.circle.fill")
+                    .foregroundStyle(studioTheme ? StudioPalette.cyan : Color.blue)
+                    .accessibilityLabel("当前步骤")
+            }
+            if case .tool(let line) = step, !turn.running, line.style == .running {
+                toolDetailRow(line, unconfirmed: true)
+            } else {
+                workStepView(step)
+            }
+        }
+        .padding(.horizontal, 5)
+        .background {
+            if live {
+                if studioTheme { StudioPanel(fill: StudioPalette.accent, recessed: true) }
+                else { RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.82)) }
+            }
+        }
     }
 
     private static func oneLine(_ s: String, limit: Int) -> String {
@@ -2640,7 +2687,7 @@ struct ChatView: View {
     ///
     /// 摘要被截断是故意的，但**点一下能摊开看全文**：完整命令 + 引擎回来的输出。
     /// 不然主人只能看见「跑命令 pwd && echo …」，它到底跑了什么、回了什么全看不到
-    private func toolDetailRow(_ line: ToolLine) -> some View {
+    private func toolDetailRow(_ line: ToolLine, unconfirmed: Bool = false) -> some View {
         let parts = Self.splitToolText(line.text)
         // 能不能点开，看的是「有没有东西可看」，不是「detail 非空」。
         //
@@ -2662,6 +2709,8 @@ struct ChatView: View {
             } label: {
                 HStack(spacing: 6) {
                     switch line.style {
+                    case .running where unconfirmed:
+                        Text("未确认").font(.caption2).foregroundStyle(Palette.failDeep)
                     case .running:
                         ProgressView()
                             .scaleEffect(0.4)
@@ -2708,7 +2757,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel({
-                let state = line.style == .failed ? "失败" : (line.style == .running ? "在跑" : "完成")
+                let state = unconfirmed ? "未确认" : (line.style == .failed ? "失败" : (line.style == .running ? "在跑" : "完成"))
                 let detail = parts.detail.isEmpty ? "" : "，\(parts.detail)"
                 return "工具 \(parts.name) \(state)\(detail)"
             }())

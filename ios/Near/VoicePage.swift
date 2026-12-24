@@ -73,7 +73,7 @@ struct VoicePage: View {
     /// 语音模型卡片：OpenAI 兼容 /audio/speech。地址空着就用下面那堆系统音色
     private var apiCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("语音模型（OpenAI 兼容 /audio/speech）")
+            Text("语音模型")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
@@ -104,12 +104,13 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
                 Button("试听") {
                     saveAPI()
-                    _ = NearSpeaker.shared.say("你好主人，我是这个音色。")
-                    toast(NearVoiceConfig.isConfigured ? "发去语音模型了…" : "这条还是系统音色")
+                    speaker.stopSpeaking(at: .immediate)
+                    NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true)
+                    toast(NearVoiceConfig.isConfigured ? "正在试听，模型不可用时改用系统音色" : "正在试听系统音色")
                 }
                 .buttonStyle(.bordered)
             }
-            Text("地址空着就退回下面那堆系统音色。OpenAI 兼容：POST {model, voice, input} 拿音频；"
+            Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。OpenAI 兼容：POST {model, voice, input} 拿音频；"
                  + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）；"
                  + "伶鹊：WebSocket /api-ws/v1/inference（run-task → task-started → continue-task → finish-task，音频走二进制帧）。"
                  + "失败都会退回系统朗读。Key 存在 Keychain 里。")
@@ -250,6 +251,7 @@ struct VoicePage: View {
 
     private func preview(_ v: AVSpeechSynthesisVoice) {
         guard playing == nil else { return }
+        NearSpeaker.shared.stop()
         playing = v.identifier
         // 试听用固定的短句 —— 让它试音色，不是让它念主人的聊天记录
         let u = AVSpeechUtterance(string: "你好主人，我是这个音色。")

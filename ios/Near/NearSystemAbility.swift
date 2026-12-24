@@ -334,10 +334,8 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     private var apiTask: URLSessionDataTask?
     /// 伶鹊 WebSocket 合成（wss://…/api-ws/v1/inference）用的那条连接 + 这一轮的任务 id / 收的音频 / 要念的字
     private var lingqueWS: URLSessionWebSocketTask?
-    private var lingqueTid = ""
-    private var lingqueStarted = false
-    private var lingqueAudio = Data()
-    private var lingqueText = ""
+    private var utterance: AVSpeechUtterance?
+    private var playingText = ""
     /// 每说一句 +1 —— 老请求的回调对不上就丢（别把旧句念一遍，也别让旧音频顶掉新的）
     private var sayGen = 0
     private override init() {
@@ -345,27 +343,43 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         synth.delegate = self
     }
 
-    // 口型联动：朗读开始/结束 → 通知 Live2D 张嘴 / 合嘴
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)") }
+        DispatchQueue.main.async {
+            guard self.utterance === utterance else { return }
+            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
+        }
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)") }
+        DispatchQueue.main.async {
+            guard self.utterance === utterance else { return }
+            self.utterance = nil
+            self.endPlayback()
+        }
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)") }
+        speechSynthesizer(s, didFinish: utterance)
     }
 
-    // 模型 TTS 的音频播完 → 合嘴
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        audioPlayerDidFinishPlaying(player, successfully: false)
+    }
+
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async {
-            // 只认当前这个 player：旧 player 的迟到回调别把新音频的嘴闭掉（Kimi 复审）
             guard self.apiPlayer === player else { return }
             self.apiPlayer = nil
-            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
+            let text = self.playingText
+            self.playingText = ""
+            if flag { self.endPlayback() }
+            else { self.fallback(text, "音频解码或播放中断") }
         }
+    }
+
+    private func endPlayback() {
+        Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
+        NearEar.shared.resumeAfterPlayback()
     }
 
     /// 朗读开关 / 语速（`设置 → 通用 → 朗读`）。走 UserDefaults：
@@ -431,47 +445,65 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         UserDefaults.standard.set(id, forKey: voiceKey)
     }
 
-    /// 真的开说。**返回说不说得出来**（关了就是 false，别让调用方以为说了）
-    ///
-    /// 配了语音模型（`设置 → 朗读 → 语音模型`，见 `NearVoiceConfig`）就先走模型：
-    /// POST `/audio/speech` 拿回音频 → AVAudioPlayer 播；没配才退回系统 AVSpeechSynthesizer。
+    /// 自动播报遵守开关。主动点击试听或朗读也走已配置的音色。
     @discardableResult
-    func say(_ text: String) -> Bool {
-        guard Self.isEnabled else { return false }
-        sayGen += 1
-        let my = sayGen
-        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        apiTask?.cancel()
-        apiTask = nil
-        if apiPlayer != nil {
-            apiPlayer?.stop()
-            apiPlayer = nil
-            // stop() 不会触发 audioPlayerDidFinishPlaying → 嘴要自己合上
-            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
-        }
-        if let ws = lingqueWS { ws.cancel(with: .goingAway, reason: nil); lingqueWS = nil }
-        lingqueTid = ""
-        if NearVoiceConfig.isConfigured {
-            speakViaModel(text, gen: my)
+    func say(_ text: String, manual: Bool = false) -> Bool {
+        guard manual || Self.isEnabled else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.say(text, manual: manual) }
             return true
         }
-        speakSystem(text)
+        stop()
+        if NearVoiceConfig.isConfigured {
+            speakViaModel(text, gen: sayGen)
+        } else {
+            fallback(text, "未配置模型地址")
+        }
         return true
     }
 
-    private func activateSession() {
-        // 后台朗读：切到 playback 并激活音频会话。Info.plist 里 UIBackgroundModes 有 audio，
-        // 后台任务跑完时也能念出来，进程也跟着活着
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers, .duckOthers])
-        try? session.setActive(true)
+    func stop() {
+        sayGen += 1
+        let wasPlaying = utterance != nil || apiPlayer != nil
+        utterance = nil
+        synth.stopSpeaking(at: .immediate)
+        apiTask?.cancel()
+        apiTask = nil
+        apiPlayer?.stop()
+        apiPlayer = nil
+        playingText = ""
+        lingqueWS?.cancel(with: .goingAway, reason: nil)
+        lingqueWS = nil
+        if wasPlaying { endPlayback() }
     }
 
-    private func speakSystem(_ text: String) {
+    private func activateSession() {
+        NearEar.shared.pauseForPlayback()
+        let session = AVAudioSession.sharedInstance()
+        do {
+            if !NearEar.shared.capturing {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+            }
+            try session.setActive(true)
+        } catch {
+            NearLog.log("tts", "音频会话激活失败 \((error as NSError).code)")
+            do {
+                if !NearEar.shared.capturing { try session.setCategory(.playback) }
+                try session.setActive(true)
+            } catch {
+                NearLog.log("tts", "重试激活失败 \((error as NSError).code)")
+            }
+        }
+    }
+
+    private func fallback(_ text: String, _ reason: String) {
+        NearLog.log("tts", "\(reason)，改用系统朗读")
         activateSession()
         let u = AVSpeechUtterance(string: text)
         u.voice = Self.currentVoice
         u.rate = Self.rate
+        utterance = u
         synth.speak(u)
     }
 
@@ -480,9 +512,13 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     /// 请求失败别装死 —— 退回系统朗读，别一声不出
     private func speakViaModel(_ text: String, gen my: Int) {
         if NearVoiceConfig.kind == "lingque" { speakViaLingque(text); return }
-        guard let url = URL(string: NearVoiceConfig.url) else { speakSystem(text); return }
+        guard let url = URL(string: NearVoiceConfig.url),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            fallback(text, "模型地址无效")
+            return
+        }
         let kind = NearVoiceConfig.kind
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, timeoutInterval: 12)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !NearVoiceConfig.apiKey.isEmpty {
@@ -514,11 +550,12 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             DispatchQueue.main.async {
                 // 这一句已经被新的一句顶掉了（say 里 cancel 旧请求）→ 什么都不做，
                 // 别把旧句用系统音再念一遍
-                guard self.sayGen == my else { return }
-                if let e = err as? URLError, e.code == .cancelled { return }
+                guard self.sayGen == my, self.apiTask != nil else { return }
+                self.apiTask = nil
                 let ok = (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
                 guard ok, let data, !data.isEmpty else {
-                    self.speakSystem(text)
+                    let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    self.fallback(text, "模型请求失败 HTTP \(status) 错误 \((err as NSError?)?.code ?? 0)")
                     return
                 }
                 if kind == "minimax" {
@@ -526,7 +563,7 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
                           let dd = j["data"] as? [String: Any],
                           let hex = dd["audio"] as? String,
                           let raw = Self.hexData(hex) else {
-                        self.speakSystem(text)
+                        self.fallback(text, "MiniMax 音频格式无效")
                         return
                     }
                     self.playModelAudio(raw, text: text)
@@ -537,6 +574,12 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         }
         apiTask = task
         task.resume()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.sayGen == my, self.apiTask != nil else { return }
+            self.apiTask?.cancel()
+            self.apiTask = nil
+            self.fallback(text, "模型请求超时")
+        }
     }
 
     /// 把 MiniMax 回的 hex 音频解成字节
@@ -566,144 +609,131 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         do {
             let p = try AVAudioPlayer(data: data)
             p.delegate = self
-            p.prepareToPlay()
-            p.play()
+            guard p.prepareToPlay(), p.play() else {
+                fallback(text, "播放器启动失败，音频 \(data.count) 字节")
+                return
+            }
             apiPlayer = p
+            playingText = text
             Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
         } catch {
-            // 回来的不是它能认的音频（比如 json 错误 / 别的格式）：退回系统朗读
-            speakSystem(text)
+            fallback(text, "音频无法解码 \(data.count) 字节，错误 \((error as NSError).code)")
         }
     }
 
     // MARK: - 伶鹊 WebSocket 合成（wss://convai-platform.aliyuncs.com/api-ws/v1/inference）
 
     /// 帧结构：`header{action, task_id, streaming:"duplex"}` + `payload`。
-    /// 流程：run-task → 等 task-started → continue-task(text) → finish-task（payload 要带 `input:{}`）
+    /// 首轮发送完整参数。重试使用本地协议样例的精简参数和空结束帧。
     ///       → 收 BINARY 音频帧 → task-finished（收到它才算完，提前关会丢尾巴）
     /// **回调全在主线程**（Kimi 复审：ws.receive 的 completion 在后台队列，Data/String 跨线程读写会崩）
-    private func speakViaLingque(_ text: String) {
-        guard let url = URL(string: NearVoiceConfig.url) else { speakSystem(text); return }
-        guard !NearVoiceConfig.voice.isEmpty else {
-            NearLog.log("tts", "伶鹊：没填音色 ID，退回系统朗读")
-            speakSystem(text)
+    private func speakViaLingque(_ text: String, retry: Bool = true) {
+        let key = NearVoiceConfig.apiKey
+        let voice = NearVoiceConfig.voice
+        guard !key.isEmpty, !voice.isEmpty else {
+            fallback(text, "伶鹊缺少 API Key 或音色 ID")
             return
         }
-        var req = URLRequest(url: url)
-        if !NearVoiceConfig.apiKey.isEmpty {
-            req.setValue("Bearer \(NearVoiceConfig.apiKey)", forHTTPHeaderField: "Authorization")
+        guard let url = URL(string: NearVoiceConfig.url), url.scheme?.lowercased() == "wss", url.host != nil else {
+            fallback(text, "伶鹊需要有效的 wss 地址")
+            return
         }
-        req.setValue("enable", forHTTPHeaderField: "X-TTS-TN")
-
+        var endpoint = url
+        if !retry, url.absoluteString == NearVoiceConfig.lingqueURL {
+            endpoint = url.appending(queryItems: [URLQueryItem(name: "requestId", value: UUID().uuidString)])
+        }
+        var req = URLRequest(url: endpoint)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if retry { req.setValue("enable", forHTTPHeaderField: "X-TTS-TN") }
         let ws = URLSession.shared.webSocketTask(with: req)
         lingqueWS = ws
         let tid = UUID().uuidString
-        lingqueTid = tid
-        lingqueStarted = false
-        lingqueAudio = Data()
-        lingqueText = text
-        ws.resume()
-
-        // 语速：慢/标准/快 三档映射到伶鹊的 0.5~2.0
-        let r = Self.rate
-        let pace: Double = r < 0.4 ? 0.85 : (r > 0.55 ? 1.2 : 1.0)
-
-        lingqueSend([
-            "header": ["action": "run-task", "task_id": tid, "streaming": "duplex"],
-            "payload": [
-                "parameters": [
-                    "voice": NearVoiceConfig.voice, "format": "mp3", "sample_rate": 24000,
-                    "rate": pace, "enable_markdown_filter": true
-                ],
-                "input": [String: Any]()
-            ]
-        ])
-        lingqueReceive(ws, tid: tid)
-
-        // 超时兜底：10 秒没等到 task-started 就当作废（官方说合成等待没有服务端超时）
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.lingqueTid == tid, !self.lingqueStarted else { return }
-            NearLog.log("tts", "伶鹊：10 秒没等到 task-started")
-            self.lingqueFail(tid)
+        let pace: Double = Self.rate < 0.4 ? 0.85 : (Self.rate > 0.55 ? 1.2 : 1.0)
+        var started = false
+        func fail(_ reason: String, transient: Bool = true) {
+            guard self.lingqueWS === ws else { return }
+            self.lingqueWS = nil
+            ws.cancel(with: .goingAway, reason: nil)
+            if retry && transient {
+                NearLog.log("tts", "伶鹊 \(reason)，重连一次")
+                self.speakViaLingque(text, retry: false)
+            } else {
+                self.fallback(text, "伶鹊 \(reason)")
+            }
         }
-    }
-
-    private func lingqueSend(_ obj: [String: Any]) {
-        guard let ws = lingqueWS,
-              let d = try? JSONSerialization.data(withJSONObject: obj),
-              let s = String(data: d, encoding: .utf8) else { return }
-        ws.send(.string(s)) { _ in }
-    }
-
-    private func lingqueReceive(_ ws: URLSessionWebSocketTask, tid: String) {
-        ws.receive { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self, self.lingqueTid == tid else { return }
-                switch result {
-                case .failure:
-                    self.lingqueFail(tid)
-                case .success(let m):
-                    switch m {
-                    case .data(let d):
-                        self.lingqueAudio.append(d)
-                    case .string(let s):
-                        if let o = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any],
-                           let h = o["header"] as? [String: Any],
-                           let ev = h["event"] as? String {
-                            if ev == "task-started" {
-                                self.lingqueStarted = true
-                                self.lingqueSend([
-                                    "header": ["action": "continue-task", "task_id": tid, "streaming": "duplex"],
-                                    "payload": ["input": ["text": self.lingqueText]]
-                                ])
-                                // **finish-task 的 payload 必须带 input**（官方文档：必填 Object，正常结束传 {}）
-                                self.lingqueSend([
-                                    "header": ["action": "finish-task", "task_id": tid, "streaming": "duplex"],
-                                    "payload": ["input": [String: Any]()]
-                                ])
-                                // 合成等太久（45 秒）也当作废
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-                                    guard let self, self.lingqueTid == tid else { return }
-                                    NearLog.log("tts", "伶鹊：45 秒没等到 task-finished")
-                                    self.lingqueFail(tid)
-                                }
-                            } else if ev == "task-finished" {
-                                self.lingqueFinish(tid)
-                                return
-                            } else if ev == "task-failed" {
-                                NearLog.log("tts", "伶鹊 task-failed：\(String(s.prefix(300)))")
-                                self.lingqueFail(tid)
-                                return
-                            }
-                        }
-                    default:
-                        break
-                    }
-                    self.lingqueReceive(ws, tid: tid)
+        func frame(_ action: String, _ payload: [String: Any]) throws -> URLSessionWebSocketTask.Message {
+            let body: [String: Any] = [
+                "header": ["action": action, "task_id": tid, "streaming": "duplex"],
+                "payload": payload
+            ]
+            return .string(String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+        }
+        ws.resume()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if !started { fail("等待 task-started 超时") }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            fail("等待 task-finished 超时")
+        }
+        Task { @MainActor in
+            var audio = Data()
+            do {
+                guard self.lingqueWS === ws else { return }
+                var parameters: [String: Any] = ["voice": voice, "format": "mp3", "sample_rate": 24000]
+                if retry {
+                    parameters["rate"] = pace
+                    parameters["enable_markdown_filter"] = true
                 }
+                try await ws.send(frame("run-task", [
+                    "parameters": parameters,
+                    "input": [String: Any]()
+                ]))
+                while self.lingqueWS === ws {
+                    let message = try await ws.receive()
+                    guard self.lingqueWS === ws else { return }
+                    switch message {
+                    case .data(let bytes):
+                        audio.append(bytes)
+                    case .string(let line):
+                        guard let body = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                              let header = body["header"] as? [String: Any],
+                              let event = header["event"] as? String else { continue }
+                        if let id = header["task_id"] as? String, id != tid { continue }
+                        switch event {
+                        case "task-started":
+                            guard !started else { continue }
+                            started = true
+                            try await ws.send(frame("continue-task", ["input": ["text": text]]))
+                            guard self.lingqueWS === ws else { return }
+                            let end: [String: Any] = retry ? ["input": [String: Any]()] : [:]
+                            try await ws.send(frame("finish-task", end))
+                        case "task-finished":
+                            guard !audio.isEmpty else { fail("未收到音频"); return }
+                            self.lingqueWS = nil
+                            ws.cancel(with: .normalClosure, reason: nil)
+                            NearLog.log("tts", "伶鹊收到音频 \(audio.count) 字节")
+                            self.playModelAudio(audio, text: text)
+                            return
+                        case "task-failed":
+                            let code = header["error_code"] as? String ?? "unknown"
+                            let retryable = ["InvalidParameter", "ServiceUnavailable", "InternalError"].contains(code)
+                            fail("task-failed \(code.prefix(64))", transient: retryable)
+                            return
+                        default: continue
+                        }
+                    @unknown default: continue
+                    }
+                }
+            } catch {
+                let status = (ws.response as? HTTPURLResponse)?.statusCode ?? 0
+                let e = error as NSError
+                fail("WebSocket HTTP \(status) \(e.domain) \(e.code)，收到 \(audio.count) 字节",
+                     transient: status != 401 && status != 403)
             }
         }
     }
 
-    private func lingqueFinish(_ tid: String) {
-        guard lingqueTid == tid else { return }
-        let data = lingqueAudio
-        let text = lingqueText
-        lingqueTid = ""
-        lingqueWS?.cancel(with: .normalClosure, reason: nil)
-        lingqueWS = nil
-        if data.isEmpty { speakSystem(text); return }
-        playModelAudio(data, text: text)
+    var isSpeaking: Bool {
+        utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil
     }
-
-    private func lingqueFail(_ tid: String) {
-        guard lingqueTid == tid else { return }
-        let text = lingqueText
-        lingqueTid = ""
-        lingqueWS?.cancel(with: .goingAway, reason: nil)
-        lingqueWS = nil
-        speakSystem(text)
-    }
-
-    var isSpeaking: Bool { synth.isSpeaking || (apiPlayer?.isPlaying ?? false) }
 }
