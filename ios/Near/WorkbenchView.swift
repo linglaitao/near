@@ -97,16 +97,15 @@ private struct WorkspaceFiles: View {
             Section(directory.lastPathComponent) {
                 if !error.isEmpty { Text(error) }
                 if error.isEmpty && entries.isEmpty { Text("文件夹为空") }
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, url in
-                    if url.hasDirectoryPath {
-                        NavigationLink {
-                            WorkspaceFiles(directory: url)
-                        } label: { Label(url.lastPathComponent, systemImage: "folder") }
-                    } else {
-                        ReplyFileCard(file: ReplyFile(name: url.lastPathComponent,
-                            image: ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains(url.pathExtension.lowercased()),
-                            encoded: nil, location: url.path))
-                    }
+                ForEach(entries.filter(\.hasDirectoryPath), id: \.self) { url in
+                    NavigationLink {
+                        WorkspaceFiles(directory: url)
+                    } label: { Label(url.lastPathComponent, systemImage: "folder") }
+                }
+                ForEach(entries.filter { !$0.hasDirectoryPath }, id: \.self) { url in
+                    ReplyFileCard(file: ReplyFile(name: url.lastPathComponent,
+                        image: ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains(url.pathExtension.lowercased()),
+                        encoded: nil, location: url.path))
                 }
             }
         }
