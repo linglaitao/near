@@ -7,6 +7,13 @@ private final class NativeSpeechFeed {
     private let lock = NSLock()
     private var target: SFSpeechAudioBufferRecognitionRequest?
     private var paused = false
+    private var received = false
+
+    var receivedInput: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return received
+    }
 
     private var generation = 0
 
@@ -27,6 +34,7 @@ private final class NativeSpeechFeed {
         lock.lock()
         defer { lock.unlock() }
         guard !paused else { return (false, generation) }
+        if buffer.frameLength > 0 { received = true }
         target?.append(buffer)
         return (true, generation)
     }
@@ -57,6 +65,9 @@ final class NearEar: ObservableObject {
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var nextRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var nextBackup: LingqueInput?
+    private(set) var recordingID = UUID()
     @Published private var recognition: SFSpeechRecognitionTask?
     private var callback: ((String) -> Void)?
     private var onPartial: ((String) -> Void)?
@@ -73,7 +84,8 @@ final class NearEar: ObservableObject {
     private var feed: NativeSpeechFeed?
     private var cloud = false
     private var cloudText = ""
-    var capturing: Bool { active }
+    var capturing: Bool { active && engine.isRunning }
+    var receivedInput: Bool { feed?.receivedInput == true }
     var onRecordingStopped: (() -> Void)?
     static var canRecord: Bool {
         AVAudioSession.sharedInstance().recordPermission == .granted &&
@@ -95,6 +107,7 @@ final class NearEar: ObservableObject {
     private func start(_ repeatMode: Bool, _ update: ((String) -> Void)?, _ done: @escaping (String) -> Void) {
         stop()
         NearSpeaker.shared.stop()
+        notice = nil
         continuous = repeatMode
         isListening = true
         if repeatMode { continuousHint = "正在准备麦克风…" }
@@ -131,14 +144,29 @@ final class NearEar: ObservableObject {
         }
     }
 
-    private func begin() {
-        let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-        let local = !cloud && service?.isAvailable == true && service?.supportsOnDeviceRecognition == true
-        recognizer = service
+    private func makeRequest() -> SFSpeechAudioBufferRecognitionRequest {
         let input = SFSpeechAudioBufferRecognitionRequest()
         input.shouldReportPartialResults = true
         input.requiresOnDeviceRecognition = true
         input.taskHint = .dictation
+        return input
+    }
+
+    // 在等待上一句 final 之前就把 tap 切到下一句。Speech 请求可以先收音，再启动识别。
+    private func prepareNextSentence() {
+        guard continuous, !cloud, nextRequest == nil, let feed else { return }
+        let next = makeRequest()
+        nextRequest = next
+        nextBackup = backup == nil ? nil : LingqueInput()
+        feed.attach(next, generation: generation + 1)
+    }
+
+    private func begin() {
+        let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+        let local = !cloud && service?.isAvailable == true && service?.supportsOnDeviceRecognition == true
+        recognizer = service
+        let input = nextRequest ?? makeRequest()
+        nextRequest = nil
         request = input
         let token = generation
         do {
@@ -159,7 +187,8 @@ final class NearEar: ObservableObject {
             // 只把伶鹊配置下的 Key 用于伶鹊，不能把别家模型的凭据发过去。
             let key = NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
             let encode = key.isEmpty ? nil : LingqueInput.encoder(format)
-            if encode != nil { backup = LingqueInput() }
+            if encode != nil { backup = nextBackup ?? LingqueInput() }
+            nextBackup = nil
             let native = feed ?? NativeSpeechFeed()
             feed = native
             native.attach(local ? input : nil, generation: token)
@@ -170,8 +199,12 @@ final class NearEar: ObservableObject {
                         // 朗读期间只给在线 ASR 送等长静音，锁屏下不用关掉再重新申请麦克风。
                         let bytes = listening ? encode(buffer) : Data(count: Int(Double(buffer.frameLength) * 16000 / format.sampleRate) * 2)
                         DispatchQueue.main.async {
-                            guard let self, self.generation == frameGeneration else { return }
-                            self.backup?.append(bytes)
+                            guard let self else { return }
+                            if self.generation == frameGeneration {
+                                self.backup?.append(bytes)
+                            } else if frameGeneration == self.generation + 1 {
+                                self.nextBackup?.append(bytes)
+                            }
                         }
                     }
                 }
@@ -194,8 +227,8 @@ final class NearEar: ObservableObject {
                     if let error {
                         let e = error as NSError
                         NearLog.log("asr", "\(e.domain) \(e.code) local=\(input.requiresOnDeviceRecognition)")
-                        if e.code != 1110 { self.useCloud(key, reason: "端上识别失败（\(e.code)）") }
-                        else if self.finishing && !self.partial.isEmpty { self.complete() }
+                        if self.finishing && !self.partial.isEmpty { self.complete() }
+                        else if e.code != 1110 { self.useCloud(key, reason: "端上识别失败（\(e.code)）") }
                         else if self.continuous && self.partial.isEmpty { self.restart() }
                         else if self.backup != nil { self.useCloud(key, reason: "端上未识别出语音") }
                         else { self.fail("没有听清，请再试一次") }
@@ -206,7 +239,7 @@ final class NearEar: ObservableObject {
             let e = error as NSError
             NearLog.log("asr", "录音启动失败 \(e.domain) \(e.code)")
             if (error as NSError).code == 560557684 {
-                fail("系统暂不允许启用麦克风，请结束通话或其他录音，回到 near 后重试")
+                fail("系统暂不允许启用麦克风，请结束通话或其他录音后重试（\(e.code)）")
             } else {
                 fail("开不了麦克风：\(error.localizedDescription)")
             }
@@ -280,7 +313,7 @@ final class NearEar: ObservableObject {
             return
         }
         guard let request, tapped else { complete(); return }
-        if continuous { feed?.detach() } else { stopCapture() }
+        if continuous { prepareNextSentence() } else { stopCapture() }
         request.endAudio()
         let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -311,12 +344,9 @@ final class NearEar: ObservableObject {
     }
 
     private func restart() {
+        prepareNextSentence()
         releaseInput(keepSession: true)
-        let token = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, self.generation == token, !self.paused else { return }
-            self.begin()
-        }
+        if !paused { begin() }
     }
 
     // 暂停投递而非拆除录音会话。正在说话时优先保住这一句。
@@ -338,6 +368,7 @@ final class NearEar: ObservableObject {
     }
 
     func stop() {
+        recordingID = UUID()
         releaseInput()
         onRecordingStopped?()
         onRecordingStopped = nil
@@ -375,9 +406,11 @@ final class NearEar: ObservableObject {
         if keepSession {
             silence?.cancel()
             silence = nil
-            feed?.detach()
+            if nextRequest == nil { feed?.detach() }
         } else {
             stopCapture()
+            nextRequest = nil
+            nextBackup = nil
         }
         backup?.close()
         backup = nil

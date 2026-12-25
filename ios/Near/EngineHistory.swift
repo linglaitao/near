@@ -83,7 +83,9 @@ final class EngineHistory {
         guard let value = reply.value as? [String: Any] else {
             throw HistoryFailure.badPayload("session/page 回的不是对象")
         }
-        let records = value["records"] as? [[String: Any]] ?? []
+        guard let records = value["records"] as? [[String: Any]] else {
+            throw HistoryFailure.badPayload("session/page 缺少有效的 records 数组")
+        }
         var page = HistoryParser.parse(records: records)
         page.rawCount = records.count
         page.hasMore = (value["hasMore"] as? Bool) ?? false

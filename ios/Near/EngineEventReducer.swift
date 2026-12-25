@@ -46,7 +46,17 @@ struct EngineSessionEvent {
     /// 引擎给的时间，**毫秒**（实测 1796821528752）。
     /// 不是 Date() —— 前端不许拿本地钟当引擎的时间
     let timeMs: Double?
-    let data: [String: Any]
+    private(set) var data: [String: Any]
+
+    // request/context 等可能携带完整上下文。重放只需要它们的序号、时间和类型。
+    var replayRecord: EngineSessionEvent {
+        let source = data["source"] as? [String: Any]
+        let internalPrompt = type == "user/message" && (source?["kind"] as? String ?? "user") != "user"
+        guard internalPrompt || EngineEventReducer.silentTypes.contains(type) else { return self }
+        var record = self
+        record.data = internalPrompt ? ["source": source ?? [:]] : [:]
+        return record
+    }
     /// 只有 message 类事件带：`append` / 其它 surface 意图。
     /// 实测 `user/message` / `system/message` 上是 `"append"`
     let surfaceOp: String?
@@ -147,14 +157,10 @@ final class EngineEventReducer {
     /// 现在 `rebuild(inserting:)` 拿它和一批历史事件按 `seq` 排序后整体重放：
     /// 不管谁先到，时间线都只有一种顺序。
     ///
-    /// 只存还没进 `items` 的事件？不 —— 要重排就得留全量。
-    /// 上限 2000 条：一屏历史 30 条消息，够翻很多页；超了从头截。
-    /// **只追加不带 seq 的活字分片不进这里**（它们不参与排序）。
+    /// 保留本会话已加载的消息。单轮可超过 2000 个事件，按事件数裁头会切断正文。
     private var allEvents: [EngineSessionEvent] = []
-    private static let allEventsLimit = 2000
-    var historyFull: Bool { allEvents.count >= Self.allEventsLimit }
-    /// 正在整段重放中（`rebuild` 调 `feed` 时）→ 别再往 `allEvents` 里塞一遍
-    private var replaying = false
+    // 同一 step 的无序号活字只保留最后一份全量快照，落盘后由正式记录接管。
+    private var liveAt: [String: Int] = [:]
 
     /// 认不出来的事件类型（去重、保序）。给调试面板看"缺口"长什么样 ——
     /// 以前 `default: continue` 把不认识的扔了，查都没法查
@@ -196,6 +202,7 @@ final class EngineEventReducer {
         turnStartMs = nil
         lastEventMs = nil
         allEvents = []
+        liveAt = [:]
     }
 
     // MARK: 按 seq 重排重放
@@ -221,36 +228,47 @@ final class EngineEventReducer {
                 if have.contains(s) { continue }
                 have.insert(s)
             }
-            allEvents.append(e)
+            remember(e)
         }
-        // ② 排序键：有 seq 用 seq；无 seq 的贴在前一条的 seq 后面（递增小数保序）
-        var keys: [(Double, Int)] = []
+        // ② 重连可能先收到活字，再收到历史页。优先使用引擎提供的起点，
+        // 同序号时落盘事件排在活字前，不用浮点偏移模拟序号。
+        var keys: [(seq: Int, live: Bool, index: Int)] = []
         keys.reserveCapacity(allEvents.count)
-        var lastSeq = 0.0
-        var bump = 0
+        var lastSeq = Int.max
         for (i, e) in allEvents.enumerated() {
             if let s = e.seq {
-                lastSeq = Double(s)
-                bump = 0
-                keys.append((lastSeq, i))
+                lastSeq = s
+                keys.append((s, false, i))
             } else {
-                bump += 1
-                keys.append((lastSeq + Double(bump) / 1000.0, i))
+                keys.append((EngineJSON.int(e.data["startedAfterSeq"]) ?? lastSeq, true, i))
             }
         }
         let order = keys.sorted { a, b in
-            if a.0 != b.0 { return a.0 < b.0 }
-            return a.1 < b.1
+            if a.seq != b.seq { return a.seq < b.seq }
+            if a.live != b.live { return !a.live }
+            return a.index < b.index
         }
-        // 旧分页后到。按到达顺序截断会删掉当前轮次，只能在排好序后保留最新记录。
-        let ordered = order.suffix(Self.allEventsLimit).map { allEvents[$0.1] }
+        let ordered = order.map { allEvents[$0.index] }
 
         // ③ 整段重放（先抄一份，reset 会清空账本）
         reset()
-        allEvents = ordered
-        replaying = true
+        allEvents.reserveCapacity(ordered.count)
         for e in ordered { _ = feed(e) }
-        replaying = false
+    }
+
+    private func remember(_ event: EngineSessionEvent) {
+        if event.type == "assistant/attempt" || event.type == "assistant/message" {
+            let key = Self.stepKey(event)
+            if let index = liveAt[key] {
+                if event.seq != nil { liveAt.removeValue(forKey: key) }
+                allEvents[index] = event
+                return
+            }
+            if event.seq == nil { liveAt[key] = allEvents.count }
+        } else if event.seq == nil {
+            return
+        }
+        allEvents.append(event.replayRecord)
     }
 
     // MARK: 喂一条事件
@@ -269,18 +287,7 @@ final class EngineEventReducer {
             seenSeqs.insert(seq)
             if seq > maxSeq { maxSeq = seq }
         }
-        // **留全量账本，供按 seq 重排。**
-        //
-        // 只收带 `seq` 的落盘事件：活字分片合成的 `assistant/attempt` 没有 seq、
-        // 每几十毫秒就再来一条（全量），收进来只会把账本撑爆，而且重排后
-        // 它们的位置跟历史里那条真正落盘的 `assistant/attempt` 重叠。
-        // 重放时不再记（账本里本来就有）
-        if !replaying, event.seq != nil {
-            allEvents.append(event)
-            if allEvents.count > Self.allEventsLimit {
-                allEvents.removeFirst(allEvents.count - Self.allEventsLimit)
-            }
-        }
+        remember(event)
 
         // ② 时间线：只往前走（引擎重启后 seq 会从 0 再来，时间也可能回退）
         if let ms = event.timeMs, ms > (lastEventMs ?? -Double.greatestFiniteMagnitude) {
@@ -310,7 +317,11 @@ final class EngineEventReducer {
             case "completed": taskOutcome = "已完成"
             case "error": taskOutcome = "失败"
             case "blocked": taskOutcome = "受阻"
-            case "max-tokens": taskOutcome = "已截断"
+            case "max-tokens":
+                taskOutcome = "已截断"
+                let note = ChatNote(text: "回复达到模型输出上限，已停止生成。可发送「继续」接着写。")
+                items.append(.note(note))
+                delta.upserts.append(.note(note))
             case "aborted", "interrupted": taskOutcome = "已停止"
             default: taskOutcome = "已结束"
             }
@@ -602,10 +613,10 @@ final class EngineEventReducer {
     /// 一次给全量）。不猜，用前缀关系判：
     ///   新文本以旧文本开头 → 是同一份的更完整版本，替换
     ///   旧文本以新文本开头 → 新的更短，保留旧的
-    ///   互不为前缀         → 是增量分片，拼上去
+    ///   互不为前缀         → 重试给出的新全量，采用新版本
     private func appendAttempt(_ event: EngineSessionEvent,
                                into delta: inout EngineReduceDelta) -> ChatMessage? {
-        let key = Self.stepKey(event.data)
+        let key = Self.stepKey(event)
         let stream = event.data["stream"] as? [[String: Any]] ?? []
 
         var text = ""
@@ -676,12 +687,13 @@ final class EngineEventReducer {
     /// 结构 { turn, step, message:{content:[…]}, stream:[…], usage? }
     private func appendWholeMessage(_ event: EngineSessionEvent,
                                     into delta: inout EngineReduceDelta) -> ChatMessage? {
-        let key = Self.stepKey(event.data)
+        let key = Self.stepKey(event)
         let message = event.data["message"] as? [String: Any] ?? [:]
-        let content = (message["content"] ?? event.data["content"]) as? [[String: Any]] ?? []
+        let raw = message["content"] ?? event.data["content"]
+        let content = raw as? [[String: Any]] ?? []
         let files = ReplyFile.parts(in: event.data)
 
-        var text = ""
+        var text = raw as? String ?? ""
         var thinking = ""
         for part in content {
             switch part["type"] as? String {
@@ -907,9 +919,12 @@ final class EngineEventReducer {
         return new
     }
 
-    /// "turn-step"。没有 turn/step 的老格式退化成一条
-    static func stepKey(_ data: [String: Any]) -> String {
-        "\(EngineJSON.int(data["turn"]) ?? -1)-\(EngineJSON.int(data["step"]) ?? -1)"
+    /// 老记录没有轮次或步骤时，用日志身份隔开，不能把不同答案都覆盖到 -1/-1。
+    private static func stepKey(_ event: EngineSessionEvent) -> String {
+        let turn = EngineJSON.int(event.data["turn"])
+        let step = EngineJSON.int(event.data["step"])
+        if let seq = event.seq, turn == nil || step == nil { return "seq-\(seq)" }
+        return "\(turn ?? -1)-\(step ?? -1)"
     }
 
     /// `tool/result` 失败时说人话：优先 `error.code`，其次结果正文首行
@@ -1050,6 +1065,7 @@ enum EngineEventReducerSelfCheck {
         }
 
         failures.append(contentsOf: TaskReportCheck.run())
+        failures.append(contentsOf: replayChecks())
 
         let probe = EngineEventReducer()
         func start(_ seq: Int) -> EngineSessionEvent? {
@@ -1210,6 +1226,43 @@ enum EngineEventReducerSelfCheck {
         }
 
         return failures
+    }
+
+    private static func replayChecks() -> [String] {
+        let reducer = EngineEventReducer()
+        func attempt(_ texts: [String], seq: Int? = nil) -> EngineSessionEvent? {
+            let stream: [[String: Any]] = [["type": "text-chunks", "texts": texts, "index": 1]]
+            let data: [String: Any] = ["turn": 1, "step": 2, "startedAfterSeq": 2010, "stream": stream]
+            var record: [String: Any] = ["type": "assistant/attempt", "data": data]
+            if let seq { record["seq"] = seq }
+            return EngineSessionEvent(record: record)
+        }
+        guard let first = attempt(["甲"]), let live = attempt(["甲", "乙"]),
+              let final = attempt(["甲乙", "丙"], seq: 2011),
+              let older = EngineSessionEvent(record: ["type": "assistant/message", "seq": 1,
+                                                       "data": ["content": "前一条"]]),
+              let end = EngineSessionEvent(record: ["type": "turn/end", "seq": 2012,
+                                                     "data": ["reason": ["kind": "max-tokens"]]]) else {
+            return ["重连测试记录解析失败"]
+        }
+        reducer.feed(first)
+        reducer.feed(live)
+        var page = [older]
+        #if DEBUG
+        // 长历史仅在调试版跑，避免拖慢后台快捷指令冷启动。
+        page += (2...2010).compactMap { EngineSessionEvent(record: ["type": "request/context", "seq": $0]) }
+        #endif
+        reducer.rebuild(inserting: page)
+        guard textItems(reducer.items).map({ $0.1 }) == ["前一条", "甲乙"] else {
+            return ["翻页时丢失旧消息或正在生成的正文"]
+        }
+        reducer.feed(final)
+        reducer.feed(end)
+        reducer.rebuild(inserting: [older, final, end])
+        guard textItems(reducer.items).map({ $0.1 }) == ["前一条", "甲乙丙"],
+              reducer.items.count == 3, case .note(let note) = reducer.items.last,
+              note.text.contains("输出上限") else { return ["落盘去重或输出上限提示失败"] }
+        return []
     }
 
     /// 启动时跑一遍（只在 DEBUG 里，release 不编译这段）

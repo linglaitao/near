@@ -475,51 +475,30 @@ final class AppStore: ObservableObject {
             // 这份结果属于上一屏，扔掉
             guard !Task.isCancelled, sid == sessionId, myEpoch == historyEpoch else { return }
 
+            // 换会话时 resetEngineSession 已清空旧账本。请求飞行期间 follow 可能
+            // 先带回最新消息，不能在第一页回包时再清一次。
+            let events = page.records.compactMap { EngineSessionEvent(record: $0) }
             if reset {
-                // 整片换掉 = 从这条引擎会话的日志重新推一遍，前端的账本必须一起清
-                reducer.reset()
-                optimistic.removeAll()
-                optimisticLoose.removeAll()
-                // **重放给主 reducer，不用独立实例的结果。**
-                //
-                // 以前是 `items = page.items`，而 `page.items` 是 `HistoryParser`
-                // 里一个**临时新建的 **`EngineEventReducer` 解出来的：UUID 是另一套，
-                // `seenSeqs` 是另一本账。紧接着 `restoreRunningState` → `ensureFollowing`
-                // → `session/follow` 的首帧快照会把**同一段 records 再喂一遍**主 reducer，
-                // 而主 reducer 刚被上面那行清空过 seenSeqs —— 于是同一条
-                // `user/message` 被建成第二条 `.me`，`upsert` 只按 UUID 比认不出来，
-                // 屏幕上就是主人说的「退出会话重新进会显示两条我的消息」。
-                //
-                // 现在历史也走主 reducer：一本账、一套身份，快照后到会被 seq 幂等挡掉。
-                //
-                // **而且必须按 seq 重排**（`rebuild(inserting:)`）——
-                // 重进会话时 follow 快照常常先到，先把最新一段灌进 items，
-                // 历史页后到的旧记录被 append 到尾部 → 「第一条消息跑下面」
-                let events = page.records.compactMap { EngineSessionEvent(record: $0) }
                 reducer.rebuild(inserting: events)
-                items = reducer.items
-                // 游标跟着真账本走。以前这里不存，`seqCursor` 停在 reset 后的 nil，
-                // 兜底轮询的 `afterSeq` 就是 nil = 从日志开头重放一遍，同样的病
                 seqCursor.store(reducer.maxSeq)
             } else if !page.items.isEmpty {
-                // **往更早翻的页也要过主 reducer。**
-                //
-                // 以前这里是 `items = page.items + items`，那些 `page.items` 同样是
-                // `HistoryParser` 用临时 reducer 造的 —— UUID 跟主账本不同源。
-                // 后果：之后 follow 的快照/重连把这段旧记录重放一遍时，
-                // 主 reducer 因为「没见过这些 seq」用另一套 UUID 又建一遍，
-                // 屏幕上同一个问题被问两遍。跟 reset 那条是同一个病，只是晚一步发作。
-                //
-                // 做法：**并入账本、按 seq 重排、整段重放**（同 reset 那条）——
-                // 翻页只是把起点往前挪，时间线顺序始终只由 seq 决定
-                let events = page.records.compactMap { EngineSessionEvent(record: $0) }
                 reducer.rebuild(inserting: events)
-                items = reducer.items
+            } else if !events.isEmpty {
+                // 只有轮次边界等事件的页，也参与重放。
+                reducer.rebuild(inserting: events)
             }
+            var timeline = reducer.items
+            // 仍在等确认的本机输入不在日志中，翻页不能让它们消失。
+            let pending = Set(optimistic.values).union(optimisticLoose.values.flatMap { $0 })
+            for case .msg(let m) in items where pending.contains(m.id) {
+                if !timeline.contains(where: { Self.sameOwnerMessage($0, m) }) {
+                    timeline.append(.msg(m))
+                }
+            }
+            items = timeline
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
-            // 服务端没有给出更早的游标，或重放缓存已满时，不再重复请求同一页。
             let advanced = page.oldestSeq.map { seq in before.map { seq < $0 } ?? true } ?? false
-            historyHasMore = page.hasMore && advanced && !reducer.historyFull
+            historyHasMore = page.hasMore && advanced
             historyUnknownTypes = page.unknownTypes
             isEmptySession = items.isEmpty
             historyError = nil
@@ -908,7 +887,7 @@ final class AppStore: ObservableObject {
         // **Release 也跑**，结果摆到「设置 → 引擎」页。
         // 以前只在 DEBUG 跑，而主人装的是 Release 包 —— 自检等于没写，
         // 「改没改对」只能靠他自己在手机上试
-        selfCheckFailures = EngineEventReducerSelfCheck.run()
+        selfCheckFailures = EngineEventReducerSelfCheck.run() + NearVoiceConfig.selfCheck()
     }
 
     /// 盯住引擎那几样"真值"，一变就刷新 App 上的显示。

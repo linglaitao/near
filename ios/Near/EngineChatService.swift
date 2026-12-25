@@ -642,6 +642,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 诊断页刷了 100 条 `stream/gap {"expect":1,"got":2}`。
     /// 它只用来区分「同时到了三条不同块的分片」。
     private var liveAttempt: String?
+    private var liveTurn = 0
+    private var liveStep = 0
+    private var liveAfterSeq: Int?
     private var liveText: [Int: String] = [:]
     private var liveReason: [Int: String] = [:]
     private var observer: Task<Void, Never>?
@@ -1977,6 +1980,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 表现就是「新会话第一句里混着上一段的尾巴」。
     private func clearLiveAttempt() {
         liveAttempt = nil
+        liveTurn = 0
+        liveStep = 0
+        liveAfterSeq = nil
         liveText.removeAll()
         liveReason.removeAll()
     }
@@ -3095,6 +3101,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             liveReason.removeAll()
             let turn = EngineJSON.int(f["turn"]) ?? 0
             let step = EngineJSON.int(f["step"]) ?? 0
+            liveTurn = turn
+            liveStep = step
+            liveAfterSeq = EngineJSON.int(f["startedAfterSeq"])
             // 让 reducer 知道新一轮开始了（它按 turn-step 记账）
             let startEvent: [String: Any] = [
                 "event": ["type": "step/start", "time": Date().timeIntervalSince1970 * 1000,
@@ -3160,27 +3169,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 一条 text-chunks。**给全量不是增量** —— reducer 的 `merge`
             // 用前缀关系判累积，给全量它才认得「这是同一份的更完整版本」；
             // 给增量会把上一次的也拼进去，边跑边长成两倍
-            let turn = EngineJSON.int(f["turn"]) ?? 0
-            let step = EngineJSON.int(f["step"]) ?? 0
-            var stream: [[String: Any]] = []
-            let reasonAll = liveReason.sorted(by: { $0.key < $1.key })
-                .map(\.value).joined()
-            let textAll = liveText.sorted(by: { $0.key < $1.key })
-                .map(\.value).joined()
-            if !reasonAll.isEmpty { stream.append(["type": "reasoning-chunks", "texts": [reasonAll]]) }
-            if !textAll.isEmpty { stream.append(["type": "text-chunks", "texts": [textAll]]) }
-            guard !stream.isEmpty else { return }
-            let synth: [String: Any] = [
-                "event": ["type": "assistant/attempt",
-                          "time": Date().timeIntervalSince1970 * 1000,
-                          "data": ["turn": turn, "step": step, "stream": stream]]
-            ]
-            if let wire = EngineSessionEvent(record: synth) { emitEngineEvent(wire) }
+            liveTurn = EngineJSON.int(f["turn"]) ?? liveTurn
+            liveStep = EngineJSON.int(f["step"]) ?? liveStep
+            emitLiveAttempt()
 
         case "end":
             if attempt.isEmpty || attempt == liveAttempt {
                 flushChunkCounts()
-                resetLive()
+                clearLiveAttempt()
             }
 
         default:
@@ -3188,11 +3184,39 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// 清掉活字缓冲
-    private func resetLive() {
-        liveAttempt = nil
-        liveText.removeAll()
-        liveReason.removeAll()
+    private func emitLiveAttempt() {
+        var stream: [[String: Any]] = []
+        let reason = liveReason.sorted(by: { $0.key < $1.key }).map(\.value).joined()
+        let text = liveText.sorted(by: { $0.key < $1.key }).map(\.value).joined()
+        if !reason.isEmpty { stream.append(["type": "reasoning-chunks", "texts": [reason]]) }
+        if !text.isEmpty { stream.append(["type": "text-chunks", "texts": [text]]) }
+        guard !stream.isEmpty else { return }
+        var data: [String: Any] = ["turn": liveTurn, "step": liveStep, "stream": stream]
+        if let liveAfterSeq { data["startedAfterSeq"] = liveAfterSeq }
+        let synth: [String: Any] = ["type": "assistant/attempt",
+                                    "time": Date().timeIntervalSince1970 * 1000,
+                                    "data": data]
+        if let wire = EngineSessionEvent(record: synth) { emitEngineEvent(wire) }
+    }
+
+    // 快照的 records 只有已落盘事件，正在生成的前缀在 activeAttempt.stream。
+    private func restoreLiveAttempt(_ active: [String: Any]) {
+        clearLiveAttempt()
+        liveAttempt = active["attemptId"] as? String
+        liveTurn = EngineJSON.int(active["turn"]) ?? 0
+        liveStep = EngineJSON.int(active["step"]) ?? 0
+        liveAfterSeq = EngineJSON.int(active["startedAfterSeq"])
+        for entry in active["stream"] as? [[String: Any]] ?? [] {
+            let chunk = entry["chunk"] as? [String: Any] ?? entry
+            let index = EngineJSON.int(chunk["index"]) ?? 0
+            let text = (chunk["texts"] as? [String])?.joined() ?? EngineEventReducer.chunkText(chunk)
+            switch chunk["type"] as? String {
+            case "text-chunks", "text-delta": liveText[index, default: ""] += text
+            case "reasoning-chunks", "reasoning-delta": liveReason[index, default: ""] += text
+            default: continue
+            }
+        }
+        emitLiveAttempt()
     }
 
     /// 最近一次「中断没送出去」的原因。nil = 上一次送出去了。
@@ -3330,12 +3354,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 //     新来的 chunk 因为 attemptId 对不上全被丢掉，界面停在半截）
                 let stream = value["assistantStream"] as? [String: Any] ?? [:]
                 if let active = stream["activeAttempt"] as? [String: Any] {
-                    liveAttempt = active["attemptId"] as? String
-                    // 这一轮的文字从快照的 records 里已经有了，缓冲从空开始接
-                    liveText.removeAll()
-                    liveReason.removeAll()
+                    restoreLiveAttempt(active)
                 } else {
-                    resetLive()
+                    clearLiveAttempt()
                 }
                 setConnection(.connected)
                 continue

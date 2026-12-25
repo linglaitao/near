@@ -1155,7 +1155,7 @@ struct ChatView: View {
     /// （审计第 5 条）。现在三种分支各自带后缀
     private enum WorkStep: Identifiable {
         case thought(UUID, String)
-        case text(UUID, String)
+        case text(UUID, ChatMessage)
         case tool(ToolLine)
 
         var id: String {
@@ -1223,9 +1223,8 @@ struct ChatView: View {
                 guard case .msg(let m) = item, m.role == .her else { return nil }
                 return m
             }
-            var answer = hers.last { !$0.text.isEmpty || !$0.images.isEmpty || !$0.replyFiles.isEmpty }
-            // 中间步骤会折叠，把整轮附件按发送顺序放到答案旁。
-            answer?.replyFiles = hers.flatMap { $0.replyFiles }
+            let replies = hers.filter { !$0.text.isEmpty || !$0.images.isEmpty || !$0.replyFiles.isEmpty }
+            let answer = replies.last
             // 有没有「工作」：思考或工具。没有的话这就是一句干聊，不套轮壳
             let hasWork = seg.contains { item in
                 switch item {
@@ -1244,8 +1243,8 @@ struct ChatView: View {
             }
 
             guard hasWork else {
-                // 只有一句她的话：直接画，不折
-                if let answer { out.append(.msg(answer)) }
+                // 多个 step 也可能都没有工具和思考，不能只留下最后一条。
+                out.append(contentsOf: replies.map { .msg($0) })
                 continue
             }
 
@@ -1266,12 +1265,13 @@ struct ChatView: View {
                         flushTools()
                         steps.append(.thought(m.id, m.thinking))
                     }
-                    // 不是最后那条 → 中间的过渡正文，算一步。
-                    // 用 `.text` 不是 `.thought` —— 它本来就是正文，
-                    // 混进思考里点开弹的却是「思考全文」，读起来莫名其妙
+                    // 保留原消息和附件，过程收起时正文仍要完整可读。
                     if let answer, m.id != answer.id, !m.text.isEmpty {
                         flushTools()
-                        steps.append(.text(m.id, m.text))
+                        steps.append(.text(m.id, m))
+                    } else if m.id != answer?.id, !m.images.isEmpty || !m.replyFiles.isEmpty {
+                        flushTools()
+                        steps.append(.text(m.id, m))
                     }
                 case .note:
                     continue
@@ -1467,16 +1467,6 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
-            // 过渡只占顶部留白。滚到开头时首行完全不透明，底部不遮罩。
-            .mask {
-                VStack(spacing: 0) {
-                    if !studioTheme {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                            .frame(height: topInset)
-                    }
-                    Color.black
-                }
-            }
             .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
@@ -1633,7 +1623,9 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
         } else if store.historyHasMore {
-            Text("往上翻看更早的消息")
+            Button("加载更早的消息") {
+                Task { @MainActor in await store.loadHistoryPage() }
+            }
                 .font(.system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity)
@@ -1722,6 +1714,7 @@ struct ChatView: View {
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
+                            .clipShape(BubbleShape(mine: true))
                         } else {
                             // 她的回复**不套卡片**：主人要的是「她说的话」，不是
                             // 一张张堆起来的白框。markdown / 表格 / 代码块那些
@@ -1730,7 +1723,6 @@ struct ChatView: View {
                         }
                     }
                 )
-                .clipShape(AnyShape(studioTheme ? AnyShape(Rectangle()) : AnyShape(BubbleShape(mine: m.role == .me))))
                 .shadow(
                     // 黑色气泡不该配蓝光。中性一层压深，让它像块黑玻璃；
                     // 带蓝的 glow 在黑底周围会泛出一圈怪色
@@ -1793,6 +1785,8 @@ struct ChatView: View {
                     Button {
                         if let data = renderMessagePNG(m) {
                             sharePNG = SharedPNG(data: data)
+                        } else {
+                            toastText = "无法生成完整长图，请复制正文分享"
                         }
                     } label: {
                         Label("分享为图片", systemImage: "photo")
@@ -2151,14 +2145,14 @@ struct ChatView: View {
     /// 只画正文和图片数，不画思考块、不画工具行 —— 预览是「你按的是哪条」，
     /// 不需要把整条消息再摊一遍。**关键是有固定宽度**：
     /// 不给宽度的话它以理想尺寸去排，窄到几十 pt，字全挤成一列
-    private func bubblePreview(_ m: ChatMessage) -> some View {
+    private func bubblePreview(_ m: ChatMessage, menu: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if !m.text.isEmpty {
                 Text(m.text)
                     .font(.system(.callout))
                     .lineSpacing(5.6)
                     .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
-                    .lineLimit(14)
+                    .lineLimit(menu ? 14 : nil)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !m.images.isEmpty {
@@ -2176,27 +2170,27 @@ struct ChatView: View {
                     LinearGradient(colors: [Palette.meTop, Palette.meBottom],
                                    startPoint: .topLeading,
                                    endPoint: .bottomTrailing)
+                        .clipShape(BubbleShape(mine: true))
                 } else {
                     Color.clear
                 }
             }
         )
-        .clipShape(BubbleShape(mine: m.role == .me))
     }
 
     /// 把一条气泡画成 PNG。
     ///
     /// `ImageRenderer` 是 SwiftUI 自己的离屏渲染（iOS 16 起），
     /// 比手工拿 `UIGraphicsImageRenderer` 重画一遍省事，排版跟屏幕上一模一样。
-    /// `scale = 3`：发出去的图不能糊
+    /// 菜单预览可以限行，分享时必须渲染完整正文。长图降低倍率，限制位图内存。
     @MainActor
     private func renderMessagePNG(_ m: ChatMessage) -> Data? {
-        let renderer = ImageRenderer(content:
-            bubblePreview(m)
-                .padding(18)
-                .background(Color.white)
-        )
-        renderer.scale = 3
+        let content = bubblePreview(m, menu: false).padding(18).background(Color.white)
+        let size = UIHostingController(rootView: content).sizeThatFits(
+            in: CGSize(width: bubbleMaxWidth + 72, height: .greatestFiniteMagnitude))
+        guard size.height > 0, size.height <= 12000 else { return nil }
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = min(3, 12000 / size.height, sqrt(10_000_000 / max(1, size.width * size.height)))
         return renderer.uiImage?.pngData()
     }
 
@@ -2312,6 +2306,11 @@ struct ChatView: View {
             .background {
                 if studioTheme { StudioPanel(fill: StudioPalette.ocean) }
                 else { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(hex: 0xE7EFFB)) }
+            }
+            if !open {
+                ForEach(t.steps) { step in
+                    if case .text(_, let message) = step { bubble(message) }
+                }
             }
             if let answer = t.answer {
                 bubble(answer)
@@ -2467,30 +2466,11 @@ struct ChatView: View {
         switch step {
         case .thought(_, let text):
             thoughtStep(text)
-        case .text(_, let body):
-            transitionStep(body)
+        case .text(_, let message):
+            bubble(message)
         case .tool(let line):
             toolDetailRow(line)
         }
-    }
-
-    /// 一轮中间的过渡正文（调完工具又说的那句话）。不是最终答案，
-    /// 所以收在过程里当一行灰字，不抢答案的位置
-    private func transitionStep(_ body: String) -> some View {
-        let summary = Self.cleanThinkingSummary(Self.firstThinkingLine(body))
-        return HStack(spacing: 8) {
-            Image(systemName: "text.alignleft")
-                .font(.system(size: 10))
-                .foregroundStyle(Palette.dimFaint)
-                .frame(width: 20)
-            Text(summary.isEmpty ? "说了几句" : summary)
-                .font(.system(.caption2))
-                .foregroundStyle(Palette.dimSoft)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: 24)
     }
 
     /// 摊开的一步思考：一行摘要，点开弹 sheet 看全文

@@ -231,7 +231,11 @@ final class ShortcutEntry {
     }
 
     func start() async throws {
-        if NearEar.shared.continuous { return }
+        if NearEar.shared.continuous {
+            if NearEar.shared.capturing && NearEar.shared.receivedInput { return }
+            guard !startingVoice else { throw failure("连续语音正在启动。") }
+            AppStore.shared?.stopContinuousVoice()
+        }
         guard NearEar.canRecord else { throw failure("请先在 near 内授权麦克风和语音识别。") }
         guard askTask == nil, !NearEar.shared.isListening else {
             throw failure("正在处理其他语音或快捷指令，请稍后重试。")
@@ -364,16 +368,6 @@ final class ShortcutEntry {
                 }
                 do {
                     try Task.checkCancellation()
-                    // 快捷指令冷启动时，场景可能尚未完成激活。
-                    for _ in 0..<50 {
-                        if UIApplication.shared.applicationState == .active { break }
-                        try await Task.sleep(nanoseconds: 100_000_000)
-                    }
-                    try Task.checkCancellation()
-                    guard UIApplication.shared.applicationState == .active else {
-                        reject("请解锁并打开 near 后再启动连续语音")
-                        return
-                    }
                     guard store.sessionGeneration == openedGeneration, !store.hasExternalEntryDraft,
                           !NearEar.shared.isListening else { reject(changed); return }
                     try VoiceActivity.begin()
@@ -384,7 +378,24 @@ final class ShortcutEntry {
                         reject(NearEar.shared.notice ?? "无法启动录音")
                         return
                     }
-                    NearEar.shared.onRecordingStopped = { VoiceActivity.end() }
+                    let ear = NearEar.shared
+                    ear.onRecordingStopped = { VoiceActivity.end() }
+                    // 后台不等场景激活。音频引擎启动成功也可能没有输入，等到首个非空缓冲才确认。
+                    let recording = ear.recordingID
+                    for _ in 0..<40 {
+                        if Task.isCancelled || recording != ear.recordingID || ear.receivedInput { break }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    guard recording == ear.recordingID, ear.continuous else {
+                        reject(ear.notice ?? "连续语音已停止")
+                        return
+                    }
+                    guard !Task.isCancelled, ear.capturing, ear.receivedInput else {
+                        store.stopContinuousVoice()
+                        reject("麦克风没有返回音频，请检查通话或其他录音占用")
+                        return
+                    }
+                    NearLog.log("asr", "快捷指令录音已收到音频")
                 } catch { reject(error.localizedDescription) }
             } else {
                 store.input = ask

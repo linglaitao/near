@@ -25,11 +25,12 @@ struct VoicePage: View {
     @State private var playing: String?
 
     // 语音模型（OpenAI 兼容 /audio/speech）配置
-    @State private var apiURL = ""
-    @State private var apiKey = ""
-    @State private var apiModel = ""
-    @State private var apiVoice = ""
-    @State private var apiKind = "openai"   // openai | minimax
+    @ObservedObject private var speaker = NearSpeaker.shared
+    @State private var api = NearVoiceConfig(provider: "openai")
+    @State private var drafts: [String: NearVoiceConfig] = [:]
+    @State private var loaded = false
+    @State private var configError = ""
+    private var apiKind: String { api.provider }
 
 
     var body: some View {
@@ -53,24 +54,28 @@ struct VoicePage: View {
             // 缓存一份就会看到过期的列表
             voices = NearSpeaker.chineseVoices
             selected = NearSpeaker.currentVoice?.identifier ?? ""
-            apiURL = NearVoiceConfig.url
-            apiKey = NearVoiceConfig.apiKey
-            apiModel = NearVoiceConfig.model
-            apiVoice = NearVoiceConfig.voice
-            apiKind = NearVoiceConfig.kind
+            if !loaded { selectProvider(NearVoiceConfig.kind) }
         }
     }
 
+    private func selectProvider(_ kind: String) {
+        do {
+            if loaded { drafts[apiKind] = api }
+            api = try drafts[kind] ?? NearVoiceConfig.load(kind)
+            loaded = true
+            configError = ""
+        } catch { configError = error.localizedDescription }
+    }
+
     private func saveAPI() -> Bool {
-        guard NearVoiceConfig.setAPIKey(apiKey) else {
-            toast("钥匙串写入失败，语音设置未更改")
+        do {
+            try api.save()
+            configError = ""
+            return true
+        } catch {
+            configError = error.localizedDescription
             return false
         }
-        NearVoiceConfig.setURL(apiURL)
-        NearVoiceConfig.setModel(apiModel)
-        NearVoiceConfig.setVoice(apiVoice)
-        NearVoiceConfig.setKind(apiKind)
-        return true
     }
 
     /// 语音模型卡片：OpenAI 兼容 /audio/speech。地址空着就用下面那堆系统音色
@@ -80,7 +85,7 @@ struct VoicePage: View {
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
-            Picker("接口类型", selection: $apiKind) {
+            Picker("接口类型", selection: Binding(get: { apiKind }, set: selectProvider)) {
                 Text("OpenAI 兼容").tag("openai")
                 Text("MiniMax").tag("minimax")
                 Text("伶鹊").tag("lingque")
@@ -89,27 +94,37 @@ struct VoicePage: View {
             field("接口地址",
                   apiKind == "lingque" ? "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
                   : (apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech"),
-                  $apiURL)
-            field("API Key", "sk-…", $apiKey)
-            field("模型",
-                  apiKind == "lingque" ? "伶鹊不用填（由音色决定）"
-                  : (apiKind == "minimax" ? "speech-2.8-hd" : "默认 tts-1，可填兼容模型名"),
-                  $apiModel)
+                  $api.address)
+            field("API Key", "sk-…", $api.key, secure: true)
+            if apiKind != "lingque" {
+                field("模型", apiKind == "minimax" ? "speech-2.8-hd" : "默认 tts-1，可填兼容模型名", $api.model)
+            }
             field("音色",
                   apiKind == "lingque" ? "平台音色 ID（UUID）"
-                  : (apiKind == "minimax" ? "voice_id，例如 nearling01" : "例如 alloy / 中文女声"),
-                  $apiVoice)
+                  : (apiKind == "minimax" ? "voice_id，例如 male-qn-qingse" : "音色 ID，例如 alloy"),
+                  $api.voice)
+            if !configError.isEmpty {
+                Text(configError).font(.caption).foregroundStyle(.red)
+                Button("重新读取已保存的设置") {
+                    drafts.removeAll()
+                    loaded = false
+                    selectProvider(NearVoiceConfig.kind)
+                }
+            } else if let status = speaker.modelStatus {
+                Text(status).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 10) {
                 Button("保存") {
                     guard saveAPI() else { return }
-                    toast(NearVoiceConfig.isConfigured ? "存好了，之后朗读走语音模型" : "存好了，地址空着 —— 还是用系统音色")
+                    toast(api.usesSystem ? "已选择系统朗读" : "设置已保存，可点试听验证合成和播放")
                 }
+                .disabled(!loaded)
                 .buttonStyle(.bordered)
                 Button("试听") {
                     guard saveAPI() else { return }
-                    toast(NearVoiceConfig.isConfigured ? "正在试听，模型不可用时改用系统音色" : "正在试听系统音色")
-                    NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true, notice: toast)
+                    speaker.say("你好主人，我是这个音色。", manual: true, notice: toast)
                 }
+                .disabled(!loaded)
                 .buttonStyle(.bordered)
                 Button("播放测试") {
                     NearSpeaker.shared.testOutput(notice: toast)
@@ -123,10 +138,8 @@ struct VoicePage: View {
             Text("系统直读测试跳过语音模型。播放测试会离线播放英语数数。听不到时请调高媒体音量，并检查蓝牙输出。")
                 .font(.caption)
                 .foregroundStyle(Palette.dim)
-            Text("伶鹊地址留空使用默认地址，需填写 API Key 和音色 ID。选择伶鹊并保存 Key 后，语音输入优先在 iPhone 识别，失败时会将当前录音发给伶鹊云端识别。OpenAI 兼容：POST {model, voice, input} 拿音频；"
-                 + "MiniMax：POST /v1/t2a_v2（{model, text, voice_setting.voice_id}，回包 data.audio 是 hex 音频）；"
-                 + "伶鹊：WebSocket /api-ws/v1/inference（run-task → task-started → continue-task → finish-task，音频走二进制帧）。"
-                 + "失败都会退回系统朗读。Key 存在 Keychain 里。")
+            Text("OpenAI 兼容可填域名、/v1 或完整合成地址，留空使用系统音色。MiniMax 和伶鹊留空使用各自默认地址，需提供 Key 和音色 ID。各服务的 Key 分开存入钥匙串。"
+                 + "试听和手动朗读会显示模型错误，自动朗读失败时可改用系统音色。选择伶鹊并保存 Key 后，如果 iPhone 端上识别失败，当前录音会发给伶鹊云端识别。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -137,12 +150,15 @@ struct VoicePage: View {
         .padding(.horizontal, 16)
     }
 
-    private func field(_ label: String, _ hint: String, _ text: Binding<String>) -> some View {
+    private func field(_ label: String, _ hint: String, _ text: Binding<String>, secure: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dim)
-            TextField(hint, text: text)
+            Group {
+                if secure { SecureField(hint, text: text) }
+                else { TextField(hint, text: text) }
+            }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.system(.footnote))

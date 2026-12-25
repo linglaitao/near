@@ -584,7 +584,7 @@ enum SettingsData {
             // 音色是真能选的：列表装不进静态行，走子页
             SettingRow(label: "音色", kind: .sub(go: "voice"), value: ""),
             SettingRow(label: "语音模型", kind: .sub(go: "voice"),
-                       desc: "支持伶鹊、MiniMax 和 OpenAI 兼容接口。未配置或合成失败时使用系统音色。",
+                       desc: "支持伶鹊、MiniMax 和 OpenAI 兼容接口。手动朗读显示模型错误，自动朗读失败可回退系统音色。",
                        value: "")
         ]),
         SettingGroup(rows: [

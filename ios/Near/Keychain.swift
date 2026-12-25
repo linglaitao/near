@@ -46,6 +46,11 @@ final class Keychain {
 
     /// 取。取不到就返回 nil，不区分「没存过」和「读失败」
     func get(_ key: String) -> String? {
+        try? checkedValue(key)
+    }
+
+    /// 配置页需要区分没有保存和暂时读不到，避免把读取错误的空值写回。
+    func checkedValue(_ key: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -55,11 +60,11 @@ final class Keychain {
         ]
 
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let text = String(data: data, encoding: .utf8),
-              !text.isEmpty else {
-            return nil
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data,
+              let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status == errSecSuccess ? errSecDecode : status))
         }
         return text
     }
