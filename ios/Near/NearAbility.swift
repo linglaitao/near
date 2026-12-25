@@ -461,14 +461,14 @@ enum NearAbilityRegistry {
 
     static let phoneInfo = NearAbility(
         name: "phone_info",
-        summary: "读这台 iPhone 的型号、系统版本和电量。所有 phone_* 工具都需要 near 手机控制。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
+        summary: "读这台 iPhone 的型号、系统版本和可用的设备信息。默认使用 iCTRL。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
     ) { _, done in
         // `@MainActor` 不是为了网络请求，是为了**回调回到主线程** ——
         // `done` 现在的实现只是回 HTTP 响应，但那是对外契约：
         // 以后谁在 `done` 里碰一下 UI，后台线程就是一次崩溃
         Task { @MainActor in
             do {
-                let r = try await ICTRLClient.deviceInfo(ICTRLClient.selectedHost)
+                let r = try await NearPhoneControl.shared.info()
                 done(NearSupport.jsonText(r), false)
             } catch {
                 done(error.localizedDescription, true)
@@ -504,7 +504,7 @@ enum NearAbilityRegistry {
 
     static let phoneLaunch = NearAbility(
         name: "phone_launch",
-        summary: "启动这台 iPhone 上的某个 App，要它的 bundle id（例如 com.apple.mobilesafari）。",
+        summary: "通过 iCTRL 启动这台 iPhone 上的某个 App，要它的 bundle id（例如 com.apple.mobilesafari）。实验直连不支持启动 App。",
         params: [NearParam("bundle", summary: "App 的 bundle id", required: true)]
     ) { a, done in
         guard let b = a.str("bundle") else { done("缺少参数 bundle", true); return }

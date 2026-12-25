@@ -6,17 +6,10 @@ final class NearPhoneControl {
     static let shared = NearPhoneControl()
     private init() {}
 
-    private struct Failure: LocalizedError {
-        let message: String
-        init(_ message: String) { self.message = message }
-        var errorDescription: String? { message }
-    }
-
-    private struct Screen: Equatable {
-        let app: String
-        let width: Double
-        let height: Double
-    }
+    private typealias Failure = NearPhoneFailure
+    private typealias Screen = NearPhoneScreen
+    private var backend: any NearPhoneBackend = NearICTRLBackend()
+    private var generation = UUID()
 
     private struct Frame {
         let id: String
@@ -29,49 +22,59 @@ final class NearPhoneControl {
         }
     }
 
-    private var host: String { ICTRLClient.selectedHost }
-    var canChangeHost: Bool { !acting && capture == nil && !uncertain }
-    func resetFrame() { invalidate() }
+    private var idleOnLegacy: Bool { backend is NearICTRLBackend && !acting && capture == nil }
+    var canChangeHost: Bool { idleOnLegacy && unconfirmed == nil }
+    var canConnectDirect: Bool { idleOnLegacy && unconfirmed != .legacy }
+
+    func resetFrame() {
+        generation = UUID()
+        capture?.cancel()
+        invalidate()
+    }
+
+    func useDirect(_ next: any NearPhoneBackend) throws {
+        guard canConnectDirect else { throw busy }
+        resetFrame()
+        backend = next
+    }
+
+    func endDirect(_ current: any NearPhoneBackend) {
+        guard backend === current else { return }
+        resetFrame()
+        backend = NearICTRLBackend()
+    }
+
+    func reloadHost() {
+        guard canChangeHost else { return }
+        resetFrame()
+        backend = NearICTRLBackend()
+    }
+
+    func info() async throws -> [String: Any] {
+        guard !acting else { throw busy }
+        let token = generation
+        let result = try await backend.info()
+        guard token == generation, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
     private let clock = ContinuousClock()
     private var frame: Frame?
     private var monitor: Task<Void, Never>?
     private var capture: Task<String, Error>?
     private var acting = false
-    private var uncertain = false
+    // 掉线后只允许原后端的有效截图解除动作结果未知，重连本身不算确认。
+    private enum Origin { case legacy, direct }
+    private var origin: Origin { backend is NearICTRLBackend ? .legacy : .direct }
+    private var unconfirmed: Origin?
     private let busy = Failure("手机正在执行其他操作，本次未排队。请等结果后再观察屏幕。")
     private let stale = Failure("截图已失效或前台已变化，未点击。请重新调用 phone_screenshot。")
 
-    // 只看 device_info 的前台、点尺寸和锁屏状态。语音波形、聊天内容等画面变化不参与判断。
     private func screen(matching expected: Screen? = nil) async throws -> Screen {
-        // 前台 bundle 偶尔缺失或 RPC 短暂超时，只补读一次。已观察到变化时立即拒绝。
-        for attempt in 0...1 {
-            if attempt > 0 { try await clock.sleep(for: .milliseconds(100)) }
-            let info: [String: Any]
-            do {
-                info = try await ICTRLClient.call(host, method: "device_info", timeout: 2)
-            } catch ICTRLClient.ICTRLError.serverUnreachable where attempt == 0 {
-                continue
-            }
-            let system = info["system"] as? [String: Any]
-            let locked = system?["screen_locked"] as? Bool
-            if locked == true { throw Failure("设备已锁屏。") }
-            let app = system?["foreground_app"] as? String
-            let width = (info["point_width"] ?? info["screen_width"]) as? Double
-            let height = (info["point_height"] ?? info["screen_height"]) as? Double
-            if let expected {
-                if let app, !app.isEmpty, app != expected.app { throw Failure("前台 App 已切换。") }
-                if let width, width != expected.width { throw Failure("屏幕宽度已变化。") }
-                if let height, height != expected.height { throw Failure("屏幕高度已变化。") }
-            }
-            guard locked != nil, let app, !app.isEmpty,
-                  let width, let height, width > 0, height > 0 else {
-                if attempt == 0 { continue }
-                let missing = locked == nil ? "锁屏状态" : ((app ?? "").isEmpty ? "前台 App" : "屏幕尺寸")
-                throw Failure("near 手机控制 device_info 未提供有效的\(missing)。")
-            }
-            return Screen(app: app, width: width, height: height)
-        }
-        throw Failure("无法读取 near 手机控制 device_info。")
+        let token = generation
+        let observed = try await backend.screen(matching: expected)
+        guard token == generation, !Task.isCancelled else { throw CancellationError() }
+        if let expected, expected != observed { throw stale }
+        return observed
     }
 
     private func invalidate() {
@@ -107,28 +110,38 @@ final class NearPhoneControl {
 
     func screenshot(directory: URL) async throws -> String {
         guard !acting else { throw busy }
+        if let unconfirmed, unconfirmed != origin {
+            throw Failure("上次直连动作结果未知，请先重新连接本机并截图核实。")
+        }
         if let capture { return try await capture.value }
         invalidate()
-        // 重叠的读请求共享一次 RPC、一次落盘和同一个帧号，不缓存已完成的图片。
+        let token = generation
+        let source = backend
+        // 同时到达的截图共享一次读取、一次落盘和同一帧号。
         let job = Task<String, Error> {
             defer { self.capture = nil }
-            let before: Result<Screen, Error>
-            do { before = .success(try await self.screen()) }
-            catch { before = .failure(error) }
-            let data = try await ICTRLClient.screenshot(self.host, scale: 2)
+            let before = try await self.screen()
+            guard token == self.generation else { throw CancellationError() }
+            let photo = try await source.screenshot(on: before)
+            try Task.checkCancellation()
+            guard token == self.generation, !photo.bytes.isEmpty else { throw self.stale }
             let id = UUID().uuidString
-            let url = directory.appendingPathComponent("shot-\(id).jpg")
-            try await Self.write(data, to: url)
-            let result = "截好了：\(url.path)（\(data.count) 字节）"
+            let url = directory.appendingPathComponent("shot-\(id).\(photo.format.rawValue)")
+            try await Self.write(photo.bytes, to: url)
+            let result = "截好了：\(url.path)（\(photo.bytes.count) 字节）"
             let after: Screen
             do {
-                after = try await self.screen(matching: before.get())
+                try Task.checkCancellation()
+                guard token == self.generation else { throw CancellationError() }
+                after = try await self.screen(matching: before)
             } catch {
+                guard token == self.generation, !Task.isCancelled else { throw CancellationError() }
                 return result + "。\(error.localizedDescription) 本图不可用于点击。"
             }
-            self.uncertain = false
+            guard token == self.generation, !Task.isCancelled else { throw CancellationError() }
+            self.unconfirmed = nil
             self.watch(after, id: id)
-            return result + "。前台 \(after.app)，\(after.width) × \(after.height) 点，图片像素坐标除以 2 得点坐标。phone_tap 需传 frame=\(id)，30 秒内限一次。"
+            return result + "。前台 \(after.app)，\(after.width) × \(after.height) 点，图片像素坐标除以 \(after.scale) 得点坐标。phone_tap 需传 frame=\(id)，30 秒内限一次。"
         }
         capture = job
         return try await job.value
@@ -145,9 +158,11 @@ final class NearPhoneControl {
     }
 
     func perform(_ input: Input) async throws -> [String: Any] {
-        guard ICTRLClient.hasKey(host) else { throw ICTRLClient.ICTRLError.notPaired }
+        let token = generation
+        let source = backend
+        let observed: Screen
         guard !acting, capture == nil else { throw busy }
-        guard !uncertain else {
+        guard unconfirmed == nil else {
             throw Failure("上次动作结果未知，请先用 phone_screenshot 核实，勿直接重试。")
         }
         acting = true
@@ -164,20 +179,24 @@ final class NearPhoneControl {
             guard frame?.id == id, current.valid(at: clock.now),
                   try await screen(matching: current.screen) == current.screen,
                   current.valid(at: clock.now) else { throw stale }
+            observed = current.screen
         case .launch:
+            guard source.supportsLaunch else { throw Failure("本机直连不支持启动其他 App。") }
             invalidate()
-            _ = try await screen()
+            observed = try await screen()
         }
         try Task.checkCancellation()
+        guard token == generation else { throw stale }
         // 发送后即使断线也不补发，必须重新观察才能解除结果未知状态。
-        uncertain = true
+        unconfirmed = origin
         do {
             let result: [String: Any]
             switch input {
-            case let .tap(x, y, _): result = try await ICTRLClient.tap(host, x: x, y: y)
-            case let .launch(bundle): result = try await ICTRLClient.launchApp(host, bundleId: bundle)
+            case let .tap(x, y, _): result = try await source.tap(x: x, y: y, on: observed)
+            case let .launch(bundle): result = try await source.launch(bundle)
             }
-            uncertain = false
+            guard token == generation, !Task.isCancelled else { throw CancellationError() }
+            unconfirmed = nil
             return result
         } catch {
             throw Failure("动作未确认，勿重放，请先用 phone_screenshot 核实。\(error.localizedDescription)")

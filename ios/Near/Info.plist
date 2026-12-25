@@ -69,8 +69,13 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_remotepairing._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Near uses the local network to reach the on-device engine and to run network checks you ask for. Without it the engine will not work.</string>
+	<string>Near uses the local network for its on-device engine and network checks you request. When you start pairing or a direct connection, Near uses Bonjour to advertise or find the pairing service on this iPhone.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo to send to Near</string>
 	<key>NSMicrophoneUsageDescription</key>

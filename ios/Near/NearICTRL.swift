@@ -71,7 +71,7 @@ enum ICTRLClient {
                                 host: host)
     }
 
-    static func save(_ c: ICTRLCredentials) {
+    private static func save(_ c: ICTRLCredentials) throws {
         let obj: [String: Any] = [
             "key": c.key.hexString,
             "tok": c.tok.hexString,
@@ -79,11 +79,13 @@ enum ICTRLClient {
             "deviceName": c.deviceName ?? ""
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
-              let text = String(data: data, encoding: .utf8) else { return }
-        Keychain.shared.set(text, for: storeKey(c.host))
+              let text = String(data: data, encoding: .utf8),
+              Keychain.shared.set(text, for: storeKey(c.host)) else {
+            throw NearPhoneFailure("设备已响应，但无法将 iCTRL 配对记录存入本机钥匙串。")
+        }
     }
 
-    static func forget(_ host: String) {
+    static func forget(_ host: String) -> Bool {
         Keychain.shared.delete(storeKey(host))
     }
 
@@ -184,7 +186,8 @@ enum ICTRLClient {
             creds.deviceId = info["device_id"] as? String
             creds.deviceName = info["name"] as? String
         }
-        save(creds)
+        try Task.checkCancellation()
+        try save(creds)
         return creds
     }
 

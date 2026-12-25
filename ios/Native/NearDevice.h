@@ -1,0 +1,16 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct NearDeviceHandle NearDeviceHandle;
+typedef struct { int32_t status; uint8_t *bytes; size_t count; } NearDeviceReply;
+
+NearDeviceHandle *near_device_new(void);
+// 1 prepare (Wi-Fi IPv4), 2 accept, 3 verify (port + record), 4 open,
+// 5 display, 6 PNG, 7 tap (normalized upright coordinates).
+NearDeviceReply near_device_request(const NearDeviceHandle *, uint8_t operation,
+    uint16_t port, const uint8_t *bytes, size_t count, double x, double y);
+void near_reply_free(NearDeviceReply);
+uint32_t near_pair_code(const NearDeviceHandle *);
+void near_device_stop(const NearDeviceHandle *);
+void near_device_free(NearDeviceHandle *);

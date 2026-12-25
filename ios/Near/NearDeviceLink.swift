@@ -1,0 +1,81 @@
+#if NEAR_DIRECT
+import Foundation
+
+/// 每次配对或连接独占一个句柄。只有停止和读取临时验证码可与请求并发。
+final class NearDeviceLink: @unchecked Sendable {
+    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap }
+    private let queue = DispatchQueue(label: "near.direct.native", qos: .userInitiated)
+    private let handle: OpaquePointer
+    private let lock = NSLock()
+    private var firstFailure: Error?
+    var failure: Error? { lock.withLock { firstFailure } }
+
+    init() throws {
+        guard let pointer = near_device_new() else { throw NearPhoneFailure("本机直连初始化失败。") }
+        handle = pointer
+    }
+
+    deinit {
+        near_device_stop(handle)
+        let address = UInt(bitPattern: handle)
+        queue.async { near_device_free(OpaquePointer(bitPattern: address)) }
+    }
+
+    func stop() { near_device_stop(handle) }
+
+    var pin: String? {
+        let code = near_pair_code(handle)
+        return code == 0 ? nil : String(format: "%06u", code - 1)
+    }
+
+    func request(_ op: Operation, port: UInt16 = 0, data: Data = Data(),
+                 x: Double = 0, y: Double = 0) async throws -> Data {
+        try Task.checkCancellation()
+        let bytes: Data = try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                let reply = data.withUnsafeBytes { buffer in
+                    near_device_request(handle, op.rawValue, port, buffer.bindMemory(to: UInt8.self).baseAddress,
+                                        buffer.count, x, y)
+                }
+                defer { near_reply_free(reply) }
+                guard reply.status == 0, let pointer = reply.bytes else {
+                    let error = Self.error(reply.status)
+                    lock.withLock { if firstFailure == nil { firstFailure = error } }
+                    continuation.resume(throwing: error)
+                    return
+                }
+                continuation.resume(returning: Data(bytes: pointer, count: reply.count))
+            }
+        }
+        try Task.checkCancellation()
+        return bytes
+    }
+
+    func verify(port: UInt16) async throws -> UInt16 {
+        var record = try NearPairStore.load()
+        defer { record.resetBytes(in: 0..<record.count) }
+        let next = try await request(.verify, port: port, data: record)
+        guard next.count == 2 else { throw NearPhoneFailure("未收到协商端口。") }
+        return UInt16(next[0]) << 8 | UInt16(next[1])
+    }
+
+    private static func error(_ code: Int32) -> Error {
+        switch code {
+        case 2: return NearPhoneFailure("系统配对未完成，请核对开发者模式和批准请求。")
+        case 3: return NearPhoneFailure("本机配对记录无效。")
+        case 4: return NearPhoneFailure("已有配对验证未通过，请检查系统配对状态。")
+        case 5: return NearPhoneFailure("本机 TCP 或 TLS-PSK 隧道建立失败。")
+        case 6: return NearPhoneFailure("RSD 握手失败。")
+        case 7: return NearPhoneFailure("缺少所需开发者服务，或无法确认支持镜像状态。")
+        case 8: return NearPhoneFailure("未检测到已挂载的开发者支持镜像。未请求签发或挂载。")
+        case 9: return NearPhoneFailure("无法确认活动内屏、尺寸或方向。")
+        case 10: return NearPhoneFailure("触摸服务或回执不可用。")
+        case 11: return NearPhoneFailure("未取得有效的 PNG 截图。")
+        case 12: return NearPhoneFailure("本机连接超时，已停止。")
+        case 13: return CancellationError()
+        case 14: return NearPhoneFailure("本机连接正忙。")
+        default: return NearPhoneFailure("本机直连状态无效。")
+        }
+    }
+}
+#endif

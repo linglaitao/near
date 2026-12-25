@@ -1,0 +1,13 @@
+# 显式选择直连的真机工程。默认 project.yml 和扩展不链接 Rust。
+include:
+  - project.yml
+targets:
+  Near:
+    sources:
+      - path: Native/idevice-license.txt
+        buildPhase: resources
+    settings:
+      base:
+        SWIFT_OBJC_BRIDGING_HEADER: Native/NearDevice.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) NEAR_DIRECT"
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/Native/target/aarch64-apple-ios/release/libnear_device.a"'

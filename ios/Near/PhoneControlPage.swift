@@ -132,11 +132,14 @@ final class NearICTRLPairing: ObservableObject {
     }
 
     /// 忘掉这把钥匙（换设备 / 重配对时用）
-    func forget() {
+    @MainActor
+    func forget() -> Bool {
         probeID = UUID()
-        ICTRLClient.forget(host)
+        guard NearPhoneControl.shared.canChangeHost, ICTRLClient.forget(host) else { return false }
+        NearPhoneControl.shared.resetFrame()
         phase = .ready(device: nil, id: nil)
         Task { @MainActor in await probe() }
+        return true
     }
 
     /// 改地址（万一设备把服务开在别的端口）
@@ -144,8 +147,8 @@ final class NearICTRLPairing: ObservableObject {
         let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != host else { return }
         probeID = UUID()
-        NearPhoneControl.shared.resetFrame()
         UserDefaults.standard.set(trimmed, forKey: "near.phone.host")
+        NearPhoneControl.shared.reloadHost()
         host = trimmed
         phase = .unreachable("还没测")
     }
@@ -266,8 +269,7 @@ struct PhoneControlPage: View {
                     .disabled(busy)
                 } else {
                     Button {
-                        pairing.forget()
-                        toast("钥匙删了，要用得重新配对")
+                        toast(pairing.forget() ? "钥匙删了，要用得重新配对" : "未删除。请检查操控状态和钥匙串。")
                     } label: {
                         Text("删除钥匙")
                             .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))

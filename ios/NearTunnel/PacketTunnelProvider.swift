@@ -2,13 +2,13 @@ import Foundation
 import Darwin
 import NetworkExtension
 
-// Only a single local TCP handshake is needed for the transport test.
-// Never route DNS, internet traffic, or another device through this extension.
+// 诊断只允许一次空载握手。直连仅接受 App 确认的本机控制流和协商后的数据流。
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let queue = DispatchQueue(label: "com.near.tunnel.flow")
     private var generation: UUID?
     private var pending: ((Error?) -> Void)?
     private var gate = NearLocalFlow()
+    private var direct = false
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
@@ -19,6 +19,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             let id = UUID()
             self.generation = id
+            self.direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
             self.pending = completionHandler
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
             let mask = "255.255.255.255"
@@ -49,6 +50,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func clear() {
         generation = nil
+        direct = false
         gate = NearLocalFlow()
         pending?(CancellationError())
         pending = nil
@@ -68,7 +70,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler?(nil)
                 return
             }
-            if messageData == Data([1]) {
+            if self.direct {
+                completionHandler?(Data([self.gate.authorize(messageData) ? 1 : 0]))
+            } else if messageData == Data([1]) {
                 self.gate = NearLocalFlow()
                 self.gate.deadline = .now() + 6
                 completionHandler?(Data([1]))
@@ -98,8 +102,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
 struct NearLocalFlow {
     var deadline = DispatchTime(uptimeNanoseconds: 0)
-    private var client: Int?
-    private(set) var answered = false
+    private var control = NearSocketFlow(port: 49152)
+    private var dataFlow: NearSocketFlow?
+    private var direct = false
+    var answered: Bool { control.answered }
+
+    mutating func authorize(_ message: Data) -> Bool {
+        guard message.count == 3 else { return false }
+        let port = Int(message[1]) << 8 | Int(message[2])
+        guard port >= 49152, port != 62078 else { return false }
+        switch message[0] {
+        case 3 where !direct:
+            direct = true
+            deadline = .now() + 15
+            control = NearSocketFlow(port: port)
+        case 4 where direct && DispatchTime.now() < deadline && control.answered && dataFlow == nil:
+            guard port != control.port, port != control.client else { return false }
+            dataFlow = NearSocketFlow(port: port)
+            deadline = .now() + 65
+        default:
+            return false
+        }
+        return true
+    }
 
     mutating func returnPacket(_ packet: Data) -> Data? {
         guard DispatchTime.now() < deadline, (40...1500).contains(packet.count) else { return nil }
@@ -107,17 +132,49 @@ struct NearLocalFlow {
         func word(_ i: Int) -> Int { (Int(bytes[i]) << 8) | Int(bytes[i + 1]) }
         let header = Int(bytes[32] >> 4) * 4
         guard bytes[0] == 0x45, word(2) == bytes.count, word(6) & 0xbfff == 0,
-              bytes[8] > 0, bytes[9] == 6, header >= 20, 20 + header == bytes.count,
+              bytes[8] > 0, bytes[9] == 6, header >= 20, 20 + header <= bytes.count,
               bytes[12..<20].elementsEqual([10, 7, 0, 2, 10, 7, 0, 1]) else { return nil }
         let from = word(20), to = word(22), flags = bytes[33] & 0x17
-        if client == nil {
-            guard to == 49152, from > 49152, from != 62078, flags == 2 else { return nil }
-            client = from
+        let payload = bytes.count - 20 - header
+        guard direct || payload == 0 else { return nil }
+        if from == control.port || to == control.port {
+            guard control.accepts(from, to, flags, payload) else { return nil }
+        } else {
+            guard from != control.client, to != control.client,
+                  dataFlow?.accepts(from, to, flags, payload) == true else { return nil }
         }
-        guard (from == client && to == 49152) || (from == 49152 && to == client) else { return nil }
-        if from == 49152 && flags == 0x12 { answered = true }
         // Swapping the addresses preserves both IPv4 and TCP pseudo-header sums.
         bytes.swapAt(15, 19)
         return Data(bytes)
+    }
+}
+
+private struct NearSocketFlow {
+    let port: Int
+    private(set) var client: Int?
+    private(set) var answered = false
+    private var closed = false
+
+    init(port: Int) { self.port = port }
+
+    mutating func accepts(_ from: Int, _ to: Int, _ flags: UInt8, _ payload: Int) -> Bool {
+        guard !closed else { return false }
+        if client == nil {
+            guard to == port, from >= 49152, from != 62078, from != port,
+                  flags == 2, payload == 0 else { return false }
+            client = from
+        }
+        let outbound = from == client && to == port
+        let inbound = from == port && to == client
+        guard outbound || inbound else { return false }
+        if !answered {
+            guard payload == 0 else { return false }
+            if inbound && flags == 0x12 { answered = true }
+            else if !(outbound && flags == 2) && flags & 4 == 0 { return false }
+        } else if flags == 2 {
+            return false
+        }
+        if flags & 4 != 0 { closed = true }
+        return true
     }
 }
