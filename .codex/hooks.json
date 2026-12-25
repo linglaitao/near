@@ -1,0 +1,31 @@
+{
+  "description": "near 项目 hooks：危险命令拦截、关键检查脚本保护、改完后 diff 检查。",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe\" \"C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\near-repo\\.codex\\hooks\\pre_tool_use_guard.py\"",
+            "timeout": 20,
+            "statusMessage": "检查危险命令与受保护文件"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe\" \"C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\near-repo\\.codex\\hooks\\post_tool_use_diff.py\"",
+            "timeout": 20,
+            "statusMessage": "检查 git diff 空白/冲突标记"
+          }
+        ]
+      }
+    ]
+  }
+}
