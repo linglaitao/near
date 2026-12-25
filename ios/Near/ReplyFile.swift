@@ -43,6 +43,13 @@ struct ReplyFile: Identifiable, Equatable {
         }
     }
 
+    init(name: String, image: Bool, encoded: String?, location: String?) {
+        self.name = name
+        self.image = image
+        self.encoded = encoded
+        self.location = location
+    }
+
     init?(_ part: [String: Any]) {
         let kind = part["type"] as? String ?? ""
         guard ["image", "file", "attachment", "image_url", "output_image", "output_file"].contains(kind) else { return nil }
