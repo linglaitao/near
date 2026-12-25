@@ -364,6 +364,18 @@ final class ShortcutEntry {
                 }
                 do {
                     try Task.checkCancellation()
+                    // 快捷指令冷启动时，场景可能尚未完成激活。
+                    for _ in 0..<50 {
+                        if UIApplication.shared.applicationState == .active { break }
+                        try await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    try Task.checkCancellation()
+                    guard UIApplication.shared.applicationState == .active else {
+                        reject("请解锁并打开 near 后再启动连续语音")
+                        return
+                    }
+                    guard store.sessionGeneration == openedGeneration, !store.hasExternalEntryDraft,
+                          !NearEar.shared.isListening else { reject(changed); return }
                     try VoiceActivity.begin()
                     store.startContinuousVoice()
                     guard NearEar.shared.capturing else {
@@ -484,6 +496,7 @@ extension RootView {
                 }
             }
         }
+        .tint(Palette.ink)
     }
 
     private func openSettings(_ key: String) {

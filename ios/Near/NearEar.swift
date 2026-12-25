@@ -205,7 +205,11 @@ final class NearEar: ObservableObject {
         } catch {
             let e = error as NSError
             NearLog.log("asr", "录音启动失败 \(e.domain) \(e.code)")
-            fail("开不了麦克风：\(error.localizedDescription)")
+            if (error as NSError).code == 560557684 {
+                fail("系统暂不允许启用麦克风，请结束通话或其他录音，回到 near 后重试")
+            } else {
+                fail("开不了麦克风：\(error.localizedDescription)")
+            }
         }
     }
 

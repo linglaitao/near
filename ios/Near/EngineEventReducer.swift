@@ -763,6 +763,17 @@ final class EngineEventReducer {
             return t
         }
         // 工具参数里最值得看的那几个键
+        // 保留编辑工具提供的原始补丁或替换片段，供工作台和工具详情查看。
+        if let patch = (obj["patch"] ?? obj["patchText"]) as? String, !patch.isEmpty {
+            return patch
+        }
+        if let old = (obj["old_string"] ?? obj["oldString"]) as? String,
+           let new = (obj["new_string"] ?? obj["newString"]) as? String {
+            let path = (obj["file_path"] ?? obj["path"]) as? String ?? ""
+            let before = old.components(separatedBy: "\n").map { "- " + $0 }
+            let after = new.components(separatedBy: "\n").map { "+ " + $0 }
+            return ([path] + before + after).joined(separator: "\n")
+        }
         for key in ["command", "cmd", "script", "pattern", "path", "file_path", "query", "url"] {
             if let v = obj[key] as? String, !v.isEmpty { return v }
         }

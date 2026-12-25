@@ -451,30 +451,26 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     /// 系统里所有中文音色（按名字排，稳定的顺序）
     static var chineseVoices: [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("zh") }
-            .sorted { $0.name < $1.name }
+            .filter { voice in
+                voice.language.hasPrefix("zh") &&
+                !(voice.identifier + " " + voice.name).localizedCaseInsensitiveContains("siri")
+            }
+            .sorted { a, b in
+                if (a.language == "zh-CN") != (b.language == "zh-CN") { return a.language == "zh-CN" }
+                if a.quality != b.quality { return a.quality.rawValue > b.quality.rawValue }
+                return a.identifier < b.identifier
+            }
     }
 
-    /// 现在用的那个。没选过就是 zh-CN 的默认
     static var currentVoice: AVSpeechSynthesisVoice? {
-        let d = UserDefaults.standard
-        if let id = d.string(forKey: voiceKey), !id.isEmpty,
-           let v = AVSpeechSynthesisVoice(identifier: id) {
-            return v
-        }
-        return AVSpeechSynthesisVoice(language: "zh-CN")
+        let voices = chineseVoices
+        let id = UserDefaults.standard.string(forKey: voiceKey)
+        return voices.first { $0.identifier == id } ?? voices.first
     }
 
-    /// 选中的那条的显示名（设置页那行显示它）
     static var currentVoiceName: String {
-        let d = UserDefaults.standard
-        // **没选过时说「系统默认」，不假装选了一条。**
-        // 名字可能是 "Ting-Ting" 这种，摆出来像已经挑过了
-        if let id = d.string(forKey: voiceKey), !id.isEmpty,
-           let v = AVSpeechSynthesisVoice(identifier: id) {
-            return v.name + "（" + v.language + "）"
-        }
-        return "系统默认（zh-CN）"
+        guard let voice = currentVoice else { return "请安装中文朗读音色或配置语音模型" }
+        return voice.name + "（" + voice.language + "）"
     }
 
     static func setVoice(_ id: String) {
@@ -620,6 +616,11 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
         utterance = nil
+        guard let selected = applicationVoice ?? Self.currentVoice else {
+            playbackNotice?("没有可用的中文朗读音色，请安装音色或配置语音模型")
+            endPlayback()
+            return
+        }
         guard reserveOutput() else { return }
         let current = AVSpeechSynthesizer()
         let useApp = useAppSession && activateSession()
@@ -628,7 +629,7 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
         synth = current
         didStartSpeech = false
         let u = AVSpeechUtterance(string: text)
-        u.voice = applicationVoice ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        u.voice = selected
         u.volume = 1
         u.rate = Self.rate
         utterance = u
@@ -686,8 +687,8 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             ]
         } else {
             body = ["input": text, "response_format": "mp3"]
-            if !NearVoiceConfig.model.isEmpty { body["model"] = NearVoiceConfig.model }
-            if !NearVoiceConfig.voice.isEmpty { body["voice"] = NearVoiceConfig.voice }
+            body["model"] = NearVoiceConfig.model.isEmpty ? "tts-1" : NearVoiceConfig.model
+            body["voice"] = NearVoiceConfig.voice.isEmpty ? "alloy" : NearVoiceConfig.voice
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 

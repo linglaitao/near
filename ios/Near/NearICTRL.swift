@@ -44,7 +44,10 @@ enum ICTRLClient {
 
     /// 默认地址。设备把服务开在回环上
     static let defaultHost = "127.0.0.1:8200"
-    static let pairingHelp = "请先在这台 iPhone 上启动 iCTRL 服务（127.0.0.1:8200），再到 near「设置 → 能力 → 操控手机 → 配对」，在 iCTRL 弹窗点「允许」，等显示「已配对」后重试。"
+    static var selectedHost: String {
+        UserDefaults.standard.string(forKey: "near.phone.host") ?? defaultHost
+    }
+    static let pairingHelp = "先启动手机上的控制服务，在 near「设置 → 能力 → 操控手机」检查服务地址，未配对时点「配对」并在设备上允许。"
 
     // MARK: 存钥匙
 
@@ -93,6 +96,7 @@ enum ICTRLClient {
     static func whoami(_ host: String, timeout: TimeInterval = 5) async -> [String: Any]? {
         guard let url = URL(string: "http://\(host)/whoami") else { return nil }
         var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = timeout
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -113,7 +117,7 @@ enum ICTRLClient {
         var errorDescription: String? {
             switch self {
             case .serverUnreachable:
-                return "iCTRL 服务未响应，无法判断配对状态。已配对时只需恢复服务。\(ICTRLClient.pairingHelp)"
+                return "near 手机控制服务未响应，已保留配对记录。\(ICTRLClient.pairingHelp)"
             case .refused(let code, let body):
                 return "设备拒了这次请求（\(code)）：\(body)"
             case .badPayload(let s):
@@ -121,7 +125,7 @@ enum ICTRLClient {
             case .macMismatch:
                 return "响应的签名对不上，这份数据不采信"
             case .notPaired:
-                return "本机没有 iCTRL 配对记录。\(ICTRLClient.pairingHelp)"
+                return "本机没有 near 手机控制配对记录。\(ICTRLClient.pairingHelp)"
             }
         }
     }

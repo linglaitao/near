@@ -29,7 +29,9 @@ final class NearPhoneControl {
         }
     }
 
-    private let host = ICTRLClient.defaultHost
+    private var host: String { ICTRLClient.selectedHost }
+    var canChangeHost: Bool { !acting && capture == nil && !uncertain }
+    func resetFrame() { invalidate() }
     private let clock = ContinuousClock()
     private var frame: Frame?
     private var monitor: Task<Void, Never>?
@@ -65,11 +67,11 @@ final class NearPhoneControl {
                   let width, let height, width > 0, height > 0 else {
                 if attempt == 0 { continue }
                 let missing = locked == nil ? "锁屏状态" : ((app ?? "").isEmpty ? "前台 App" : "屏幕尺寸")
-                throw Failure("iCTRL device_info 未提供有效的\(missing)。")
+                throw Failure("near 手机控制 device_info 未提供有效的\(missing)。")
             }
             return Screen(app: app, width: width, height: height)
         }
-        throw Failure("无法读取 iCTRL device_info。")
+        throw Failure("无法读取 near 手机控制 device_info。")
     }
 
     private func invalidate() {

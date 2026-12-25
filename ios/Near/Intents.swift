@@ -77,10 +77,10 @@ struct AskNearIntent: AppIntent {
 
 struct StartContinuousVoiceIntent: AppIntent {
     static var title: LocalizedStringResource = "开始连续语音输入"
-    static var description = IntentDescription("后台连续听写，按停顿逐句发送到快捷指令会话。未指定时使用当前会话。")
+    static var description = IntentDescription("打开 near 启动麦克风，之后可在后台连续听写，按停顿逐句发送。")
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-    static var openAppWhenRun: Bool { false }
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var openAppWhenRun: Bool { true }
 
     @MainActor
     func perform() async throws -> some IntentResult {

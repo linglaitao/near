@@ -668,7 +668,11 @@ final class AppStore: ObservableObject {
         didSet {
             guard !applyingPermissionFromEngine else { return }
             let picked = currentMode
-            Task { @MainActor in self.pushPermissionPreset(picked) }
+            let id = sessionId
+            Task { @MainActor in
+                guard self.sessionId == id else { return }
+                self.pushPermissionPreset(picked)
+            }
         }
     }
 
@@ -1080,16 +1084,7 @@ final class AppStore: ObservableObject {
 
     /// 当前权限档 → `currentMode`。
     ///
-    /// **引擎说哪一档就显示哪一档，但有个例外：主人刚手动选过的那一档优先。**
-    ///
-    /// 为什么要有那个例外：引擎只能改「默认档」，改不了已有会话的
-    /// `permissions.currentValue`。所以主人点完「只读」之后，这里一读投影
-    /// 又把 `currentMode` 拨回「完全访问」—— 他点了三次、胶囊三次都没变，
-    /// 看着就是「点开不管选哪个完全访问都不变」。
-    ///
-    /// 现在：手动选过的值记在 `pickedModeValue` 里，在引擎真的回读成那个值
-    /// 之前一直用它。引擎下一次会话（或者它自己改了投影）对上了，这层覆盖
-    /// 自动失效，回到纯读引擎
+    /// 空会话读默认值，已有会话以投影为准。
     @MainActor
     func refreshPermissionMode() {
         let perm = EnginePermission.shared
@@ -1152,52 +1147,37 @@ final class AppStore: ObservableObject {
     /// `ChatView` 里 `store.currentMode = mode` 会走到这儿（didSet），
     /// 由它把命令发回引擎 —— 这就是"点了要发生"的那一半
     ///
-    /// **发完之后要给一句实话。** 引擎只能改「默认档」（`settings/update`
-    /// 的 `permission.defaultPreset`），改不了已有会话的 `permissions.currentValue`
-    /// —— 会话里那个值是它自己日志里 `permission/preset` 事件留下的，
-    /// `session` 命名空间七个方法里没有 append。
-    ///
-    /// 所以这个函数做完之后，`refreshPermissionMode()` 会把 `currentMode`
-    /// 拨回这一屏的真实档位。主人看到的就是「我点了只读、胶囊还是完全访问」
-    /// —— 胶囊没错，但不说一句就像坏了。这里把原因明说出来
+    private var changingPermission = false
+
     @MainActor
     private func pushPermissionPreset(_ mode: AgentMode) {
-        guard !mode.value.isEmpty else { return }
+        let permission = EnginePermission.shared
+        let id = sessionId
+        refreshPermissionMode()
+        guard !changingPermission, !mode.value.isEmpty,
+              permission.presets.contains(where: { $0.value == mode.value }) else { return }
+        changingPermission = true
         Task { @MainActor in
-            await EnginePermission.shared.select(mode.value)
-            if let error = EnginePermission.shared.lastWriteError {
-                self.approvalNotice = error
-                // 写失败：把界面拨回引擎的真实值，别让它停在用户点的那个上骗人
-                self.refreshPermissionMode()
-                return
-            }
-            // **空会话页：这页没有引擎会话，`currentValue` 是上一条会话残留的。**
-            //
-            // 拿它判「采纳了没」会判错两遍：空串会被当成"没采纳"，
-            // 残留值会被当成"这一屏改不动"—— 于是在「探索未至之境」那页
-            // 明明选好了默认档，界面还在说旧的话。
-            // 默认档写成功了就是成功了（上面 `lastWriteError` 已判过）
+            defer { changingPermission = false }
+            guard self.sessionId == id else { return }
             if self.sessionId.isEmpty {
-                self.approvalNotice = nil
-                // 重读 catalog（它把 defaultPreset 一起回了），界面跟着变
-                await EnginePermission.shared.refreshCatalog()
-                self.refreshPermissionMode()
-                return
-            }
-            // 有会话：读投影看这一屏到底采纳了没。
-            //
-            // **没有本地覆盖层。** 引擎改不了已有会话的档位 ——
-            // `permissionPresets` 只暴露 `catalog`，`session/control` 只读，
-            // `session` 那七个方法里没有 append。所以「点了默认档」对现有会话
-            // 就是不生效，界面得如实回到引擎的值，并说清原因
-            await EnginePermission.shared.refreshSession(self.sessionId)
-            self.refreshPermissionMode()
-            let live = EnginePermission.shared.currentValue
-            if !live.isEmpty, live != mode.value {
-                self.approvalNotice = "已设为默认档（新会话用它）。这一屏还停在「\(EnginePermission.shared.mode.shortName)」—— 引擎改不了已有会话的档位"
+                let error = await permission.select(mode.value)
+                await permission.refreshCatalog()
+                guard sessionId.isEmpty else { return }
+                approvalNotice = error
             } else {
-                self.approvalNotice = nil
+                guard sessionId == id else { return }
+                let result = await EngineChatService.shared.runCommand("/permission " + mode.value, forSession: id)
+                guard sessionId == id else { return }
+                await permission.refreshSession(id)
+                guard sessionId == id else { return }
+                if !result.ok {
+                    approvalNotice = result.text
+                } else if permission.currentValue != mode.value {
+                    approvalNotice = "尚未确认权限变更，请刷新会话"
+                }
             }
+            refreshPermissionMode()
         }
     }
 

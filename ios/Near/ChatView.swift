@@ -82,6 +82,8 @@ struct ChatView: View {
     @GestureState(resetTransaction: Transaction(animation: Motion.close)) private var sheetPull: CGFloat = 0
     /// 上下文用量明细那张 sheet（顶栏胶囊点开）
     @State private var showUsageSheet = false
+    @State private var showWorkbench = false
+    @State private var pendingContext = false
     /// 后台任务名单那一页（点状态行胶囊打开）
     private var showJobsSheet: Bool {
         get { store.showJobsSheet }
@@ -194,7 +196,7 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) : stageH) + 58
     }
-    private var topInset: CGFloat { studioTheme ? 5 : 14 }
+    private var topInset: CGFloat { studioTheme ? 5 : 24 }
 
     /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
     /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
@@ -352,6 +354,17 @@ struct ChatView: View {
         // **上下文用量明细**（顶栏那个百分比胶囊点开）。
         // 全部照 `EnginePermission.shared.usage` 的引擎真值 ——
         // 本地一个字不算：没读到的字段显示「—」，不写 0
+        .sheet(isPresented: $showWorkbench, onDismiss: {
+            if pendingContext {
+                pendingContext = false
+                showUsageSheet = true
+            }
+        }) {
+            WorkbenchView(store: store) {
+                pendingContext = true
+                showWorkbench = false
+            }
+        }
         .sheet(isPresented: $showUsageSheet) {
             usageSheet(store.usageDetail)
                 .presentationDetents([.medium])
@@ -453,29 +466,6 @@ struct ChatView: View {
                                    value: $renameDraft, message: "长按会话名也能改，空白就当没填。") {
             store.renameSession(renameDraft)
         })
-        // 提示条落在她脸那一带。主人说这样正好 —— 之前我以为糊住她是毛病，
-        // 挪到底部，他反而说「这样就行啊我要的就是这样」。留着
-        .overlay(alignment: .top) {
-            if let t = toastText {
-                Text(t)
-                    .font(.system(.caption, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 9)
-                    .studioToast()
-                    .padding(.top, Screen.top + 68)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                            // 只有还是这一句才清：期间来了新的就别把新的吃掉
-                            guard toastText == t else { return }
-                            withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) {
-                                toastText = nil
-                            }
-                        }
-                    }
-            }
-        }
         // 一句消失后接着放队列里的下一句。放在这儿而不是在 pushToast 里起定时器：
         // 老的十几处直接给 `toastText` 赋值的地方也能自动接上队，不用一处一处改
         .onChange(of: toastText) { v in
@@ -691,7 +681,9 @@ struct ChatView: View {
 
             VStack(spacing: 0) {
                 roleStatus
-                    .frame(height: compactStage ? 48 : 54)
+                    .frame(minHeight: compactStage ? 48 : 54)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                     .padding(.top, compactStage ? Screen.top : stageBottom - 54)
                 ZStack(alignment: .top) {
                     messageLayer
@@ -933,10 +925,11 @@ struct ChatView: View {
         } else {
             VStack(spacing: 3) {
                 HStack(spacing: 6) {
-                    Circle().fill(store.characterError != nil ? Palette.fail : store.characterReady ? Palette.green : Palette.dim)
+                    Circle().fill(store.characterError != nil ? Palette.fail : store.characterReady ? Palette.ink : Palette.dim)
                         .frame(width: 7, height: 7)
-                    Text(store.role.character.title)
+                    Text(store.sessionName.isEmpty ? "新会话" : store.sessionName)
                         .font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .onTapGesture { renameDraft = store.sessionName; showRename = true }
                     Text(store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中")
                         .font(.caption).foregroundStyle(Palette.dim)
                 }
@@ -1458,6 +1451,16 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
+            // 过渡只占顶部留白。滚到开头时首行完全不透明，底部不遮罩。
+            .mask {
+                VStack(spacing: 0) {
+                    if !studioTheme {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: topInset)
+                    }
+                    Color.black
+                }
+            }
             .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
@@ -1477,12 +1480,6 @@ struct ChatView: View {
                 default: break
                 }
             })
-            // 这里原来挂了一条纵向 `LinearGradient` 遮罩，两头淡出。
-            // 那是「消息呈现不全」的另一半原因：
-            //   · 顶部 location 0 → 0.10 意味着最上面那一条**永远是半透明**的，
-            //     看着就像缺字 —— 顶部让位本来就有 `topInset` 的留白，不该再淡一遍
-            //   · 底部 0.95 → 1 让滚到最底的最后一条发虚，而底下早就让了 `composerGap`
-            // 遮罩整个摘掉：字的完整度优先，边缘让位交给 padding
             .onChange(of: store.items.count) { _ in
                 // 新气泡出现才滚过来 —— 主人往上翻着看历史时也不该被拽走
                 guard followBottom else { return }
@@ -2941,6 +2938,7 @@ struct ChatView: View {
                 Button { UIPasteboard.general.string = store.sessionId; toastText = "会话 ID 已复制" } label: {
                     Label("复制会话 ID", systemImage: "doc.on.doc")
                 }
+                Button { showWorkbench = true } label: { Label("工作台", systemImage: "rectangle.3.group") }
                 Button { showJobsSheet = true } label: { Label("任务", systemImage: "checklist") }
                 Button { showUsageSheet = true } label: { Label(store.usageFraction.map { "上下文用量 \(Int(($0 * 100).rounded()))%" } ?? "上下文用量", systemImage: "chart.pie") }
                 if engineReady {
@@ -2960,6 +2958,27 @@ struct ChatView: View {
     private var composer: some View {
         let hidden = !studioTheme && store.chromeHidden
         return VStack(spacing: 0) {
+            if let t = toastText {
+                Text(t)
+                    .font(.system(.caption, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 9)
+                    .studioToast()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                    .id(t)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                            // 只有还是这一句才清：期间来了新的就别把新的吃掉
+                            guard toastText == t else { return }
+                            withAnimation(Motion.spring(response: 0.2, dampingFraction: 0.86)) {
+                                toastText = nil
+                            }
+                        }
+                    }
+            }
             attachmentStrip
             // **「状态条」那个开关真生效。**
             //
@@ -3700,6 +3719,11 @@ struct ChatView: View {
                 }
 
                 HStack(spacing: 10) {
+                    sheetTile(icon: "rectangle.3.group", name: "工作台") {
+                        showPlus = false
+                        inputFocused = false
+                        showWorkbench = true
+                    }
                     sheetTile(icon: Icon.camera, name: "相机") {
                         showPlus = false
                         showCamera = true
@@ -3964,9 +3988,6 @@ struct ChatView: View {
                 //     standard / minimal / ptc / cordis。
                 //     那个只用在「新会话对话框」和「空会话页那颗胶囊」
                 //
-                // 引擎没有任何接口能改已有会话的权限档（`permissionPresets` 只暴露
-                // `catalog`，`session/control` 是只读流，`session` 那七个方法里没有
-                // append），所以这里改的是引擎的默认档
                 VStack(spacing: 0) {
                     Button {
                         Haptics.select()
@@ -4018,7 +4039,7 @@ struct ChatView: View {
                                             }
                                         } label: {
                                             plusOption(name: m.shortName,
-                                                       sub: Self.modeSubtitle(m, current: store.currentMode),
+                                                       sub: Self.modeSubtitle(m, current: store.currentMode, empty: store.sessionId.isEmpty),
                                                        on: store.currentMode.value == m.value)
                                         }
                                         .buttonStyle(RowPressStyle())
@@ -4065,18 +4086,13 @@ struct ChatView: View {
         .ignoresSafeArea(.container, edges: .bottom)
     }
 
-    /// 权限档那一行的副标题。
-    ///
-    /// **引擎改不了已有会话的权限档** —— 这一点必须写在界面上，不然
-    /// 主人点了「只读」、胶囊还写着「完全访问」，看着就是 bug。
-    /// 实际情况：那颗开关写的是引擎的**默认档**，新会话才继承
-    private static func modeSubtitle(_ m: AgentMode, current: AgentMode) -> String {
+    private static func modeSubtitle(_ m: AgentMode, current: AgentMode, empty: Bool) -> String {
         let base = m.desc ?? ""
         if m.value == current.value {
             return base.isEmpty ? "这一屏现在就是这档" : "\(base) · 这一屏现在就是这档"
         }
-        return base.isEmpty ? "改的是默认档，新建会话才生效"
-                           : "\(base) · 改的是默认档，新建会话才生效"
+        let scope = empty ? "设为新会话默认档" : "只修改本会话"
+        return base.isEmpty ? scope : scope + " · " + base
     }
 
     private func sheetTile(icon: String, name: String,
@@ -5318,7 +5334,7 @@ struct CameraPicker: UIViewControllerRepresentable {
 ///
 /// 为什么不内联摊开：命令能几十行，摊在消息流里会把整页挤变形，
 /// 上下文的阅读节奏也全断了。独立面板关掉就回去，谁也不打扰谁。
-private struct ToolInspector: View {
+struct ToolInspector: View {
     let line: ToolLine
     let cwd: String
 

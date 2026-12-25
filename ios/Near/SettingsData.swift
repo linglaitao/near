@@ -372,9 +372,9 @@ enum SettingsData {
     static let phonePage = SettingPage(title: "操控手机", groups: [
         SettingGroup(rows: [
             SettingRow(label: "配对", kind: .readonly(value: "在这一页里"), value: "在这一页里"),
-            SettingRow(label: "服务地址", kind: .readonly(value: ICTRLClient.defaultHost),
+            SettingRow(label: "服务地址", kind: .readonly(value: ICTRLClient.selectedHost),
                        desc: "服务跟 App 跑在同一台手机上，所以是回环",
-                       value: ICTRLClient.defaultHost)
+                       value: ICTRLClient.selectedHost)
         ])
     ])
 

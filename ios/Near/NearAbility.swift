@@ -463,14 +463,14 @@ enum NearAbilityRegistry {
 
     static let phoneInfo = NearAbility(
         name: "phone_info",
-        summary: "读这台 iPhone 的型号、系统版本和电量。所有 phone_* 工具都需要 iCTRL。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
+        summary: "读这台 iPhone 的型号、系统版本和电量。所有 phone_* 工具都需要 near 手机控制。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
     ) { _, done in
         // `@MainActor` 不是为了网络请求，是为了**回调回到主线程** ——
         // `done` 现在的实现只是回 HTTP 响应，但那是对外契约：
         // 以后谁在 `done` 里碰一下 UI，后台线程就是一次崩溃
         Task { @MainActor in
             do {
-                let r = try await ICTRLClient.deviceInfo(ICTRLClient.defaultHost)
+                let r = try await ICTRLClient.deviceInfo(ICTRLClient.selectedHost)
                 done(NearSupport.jsonText(r), false)
             } catch {
                 done(error.localizedDescription, true)

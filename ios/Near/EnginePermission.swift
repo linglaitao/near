@@ -37,11 +37,7 @@ import Combine
 //   （`typert.remote-client.js` 里只有 `'permissionPresets/catalog'`）。
 //   网页端那颗 selector 切的是**默认档**：
 //     `settings.mutate("permission", [{op:'set',path:['defaultPreset'],value:…}], revision)`
-//   会话里那条 `permissions.currentValue` 是会话自己日志里 `permission/preset`
-//   事件留下的（实测会话 seq 0 就是它），**没有任何 Remote 能让 App 往已有会话
-//   追加这个事件**（`session` 命名空间实测七个方法：create / cancel / fork /
-//   rename / page / events / prompt / modelCatalog / selectModel / projections /
-//   observe* / wait / search / updateQueue / control / workspacePath* —— 没有 append）。
+//   已有会话通过 commands/execute 执行 /permission，然后回读投影。
 //
 //   **实测的反面证据**：`settings/update` 把 `defaultPreset` 写成 `"custom"` 会
 //   **成功**（settings 层不校验值），但下次启动 `permission` 插件 resolve 失败、
@@ -64,6 +60,8 @@ final class EnginePermission: ObservableObject {
     /// 引擎给的全部档位（catalog.options）
     @Published private(set) var presets: [AgentMode] = []
     /// 引擎的默认档（catalog.defaultPreset）
+    private var defaultValues = Set<String>()
+    private var projectionID = UUID()
     @Published private(set) var defaultPreset: String = ""
     /// 这一屏那条会话现在是哪一档（会话投影 `permissions.currentValue`）。
     /// 空 = 还没开会话 / 读不到
@@ -121,6 +119,8 @@ final class EnginePermission: ObservableObject {
                 return
             }
             let options = value["options"] as? [[String: Any]] ?? []
+            let defaults = value["defaultOptions"] as? [[String: Any]] ?? options
+            defaultValues = Set(defaults.compactMap { $0["value"] as? String })
             presets = options.compactMap { option in
                 guard let v = option["value"] as? String, !v.isEmpty else { return nil }
                 let name = (option["name"] as? String) ?? v
@@ -154,6 +154,8 @@ final class EnginePermission: ObservableObject {
     /// `session/projections`，回的是 `kind: "sequenced"` + `asOfSeq`，是这条会话
     /// 日志推到现在的结果
     func refreshSession(_ sessionId: String) async {
+        let requestID = UUID()
+        projectionID = requestID
         guard !sessionId.isEmpty else {
             currentValue = ""
             workingDirectory = nil
@@ -175,7 +177,8 @@ final class EnginePermission: ObservableObject {
                 endpoint: "session/projections",
                 args: ["request": ["sessionId": sessionId]]
             )
-            guard let value = reply.value as? [String: Any],
+            guard projectionID == requestID, AppStore.shared?.sessionId == sessionId,
+                  let value = reply.value as? [String: Any],
                   let values = value["values"] as? [String: Any] else { return }
 
             if let permissions = values["permissions"] as? [String: Any],
@@ -206,6 +209,7 @@ final class EnginePermission: ObservableObject {
             lastError = nil
         } catch {
             // 读不到就保持上一次的值，别把界面清空 —— 但要说一声
+            guard projectionID == requestID, AppStore.shared?.sessionId == sessionId else { return }
             lastError = Self.describe(error)
         }
     }
@@ -232,8 +236,8 @@ final class EnginePermission: ObservableObject {
     @discardableResult
     func select(_ value: String) async -> String? {
         guard !value.isEmpty else { return "空的档位，没发出去" }
-        guard presets.contains(where: { $0.value == value }) else {
-            let why = "引擎的 catalog 里没有「\(value)」这一档，没发出去"
+        guard defaultValues.contains(value), presets.contains(where: { $0.value == value }) else {
+            let why = "「\(value)」不可设为默认档，请在已有会话中切换"
             lastWriteError = why
             return why
         }
@@ -279,7 +283,7 @@ final class EnginePermission: ObservableObject {
             return nil
         }
         // 僵尸值：挑引擎清单里的第一个
-        guard let target = presets.first else { return nil }
+        guard let target = presets.first(where: { defaultValues.contains($0.value) }) else { return nil }
         if await select(target.value) != nil { return nil }
         UserDefaults.standard.set(true, forKey: Self.presetHealedKey)
         return target

@@ -8,14 +8,14 @@ struct NearTunnelPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("本机操控 · 连接测试").font(.headline)
+            Text("高级诊断 · VPN 配对端口").font(.headline)
             Text("\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion) · 本机系统读取")
                 .font(.caption).foregroundStyle(.secondary)
             Text(tunnel.note).font(.subheadline)
-            Text("临时 VPN 可能断开其他 VPN。仅测试本机配对端口，结束后自动断开。尚未配对或接入 RSD。")
+            Text("此测试不会启动手机控制服务。临时 VPN 可能断开其他 VPN。仅测试本机配对端口，结束后自动断开。尚未配对或接入 RSD。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button(tunnel.testing ? "停止测试" : "测试本机连接") {
+                Button(tunnel.testing ? "停止测试" : "测试 VPN 端口") {
                     tunnel.toggle()
                 }
                 .buttonStyle(.borderedProminent)

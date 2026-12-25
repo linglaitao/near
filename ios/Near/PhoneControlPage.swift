@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Combine
 
 // MARK: - 手机控制（iCTRL）配对页
@@ -42,10 +43,11 @@ final class NearICTRLPairing: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .unreachable("还没测")
-    @Published private(set) var host = ICTRLClient.defaultHost
+    @Published private(set) var host = ICTRLClient.selectedHost
     /// 配对过程中显示「已经等了几秒」—— 卡 90 秒不给反馈，人会以为死了
     @Published private(set) var waitedSeconds = 0
 
+    private var probeID = UUID()
     private var ticking: Task<Void, Never>?
     private init() {}
 
@@ -57,33 +59,50 @@ final class NearICTRLPairing: ObservableObject {
     /// 服务都不通 → `unreachable`（这种情况下点「配对」也只会超时，
     /// 界面上该先把「去把服务开起来」说清）
     func probe() async {
-        if let creds = ICTRLClient.load(host) {
-            // 有钥匙：先按「已配对」显示，再用 whoami 补设备名
-            phase = .paired(device: creds.deviceName, id: creds.deviceId)
+        if case .pairing = phase { return }
+        let token = UUID()
+        probeID = token
+        let address = host
+        var identity = await ICTRLClient.whoami(address, timeout: 2)
+        if identity == nil, !Task.isCancelled, host == address {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, host == address else { return }
+            identity = await ICTRLClient.whoami(address)
         }
-        guard let info = await ICTRLClient.whoami(host) else {
+        guard !Task.isCancelled, host == address, probeID == token else { return }
+        if case .pairing = phase { return }
+        guard let info = identity else {
             if ICTRLClient.hasKey(host) {
                 // 有钥匙但服务连不上 —— 不是「没配对」，是服务没起
-                phase = .unreachable("连不上 \(host)（钥匙还在，服务没起？）")
+                phase = .unreachable("连不上 \(host)，配对记录已保留。请确认控制服务正在运行且端口一致。")
             } else {
                 phase = .unreachable("连不上 \(host) 的 /whoami")
             }
             return
         }
-        let name = info["name"] as? String
         let id = info["device_id"] as? String
-        if ICTRLClient.hasKey(host) {
-            phase = .paired(device: name, id: id)
-        } else {
+        let name = info["name"] as? String
+        guard let saved = ICTRLClient.load(host) else {
             phase = .ready(device: name, id: id)
+            return
+        }
+        if let prior = saved.deviceId, prior != id {
+            phase = .failed("设备身份已变化，请核对服务地址后重新配对")
+            return
+        }
+        do {
+            _ = try await ICTRLClient.call(address, method: "device_info", timeout: 5)
+            guard host == address, probeID == token, !Task.isCancelled else { return }
+            phase = .paired(device: name ?? saved.deviceName, id: id)
+        } catch {
+            guard host == address, probeID == token, !Task.isCancelled else { return }
+            phase = .failed("控制服务已响应，设备验证失败：" + Self.describe(error))
         }
     }
 
-    // MARK: 配对
-
-    /// 真的去换钥匙。**会卡住等设备上点「允许」**，所以界面上要有秒数。
     func pair() async {
         guard !phase.isPaired else { return }
+        probeID = UUID()
         phase = .pairing
         waitedSeconds = 0
         // 秒表：纯粹为了让人知道「它还在等，不是死了」
@@ -114,6 +133,7 @@ final class NearICTRLPairing: ObservableObject {
 
     /// 忘掉这把钥匙（换设备 / 重配对时用）
     func forget() {
+        probeID = UUID()
         ICTRLClient.forget(host)
         phase = .ready(device: nil, id: nil)
         Task { @MainActor in await probe() }
@@ -123,6 +143,9 @@ final class NearICTRLPairing: ObservableObject {
     func setHost(_ v: String) {
         let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != host else { return }
+        probeID = UUID()
+        NearPhoneControl.shared.resetFrame()
+        UserDefaults.standard.set(trimmed, forKey: "near.phone.host")
         host = trimmed
         phase = .unreachable("还没测")
     }
@@ -148,16 +171,16 @@ struct PhoneControlPage: View {
     var toast: (String) -> Void
 
     @ObservedObject private var pairing = NearICTRLPairing.shared
-    @State private var hostText: String = ICTRLClient.defaultHost
+    @State private var hostText: String = ICTRLClient.selectedHost
     @State private var busy = false
 
     var body: some View {
         VStack(spacing: 18) {
             Color.clear.frame(height: 8)
 
-            NearTunnelPanel()
             statusCard
             hostCard
+            NearTunnelPanel()
             whatItDoes
 
             Text("配对是单向换密钥：我们给公钥、设备回一段用共享密钥异或过的 token。"
@@ -167,6 +190,9 @@ struct PhoneControlPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
                 .padding(.top, 2)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { @MainActor in await run { await pairing.probe() } }
         }
         .task {
             await run { await pairing.probe() }
@@ -214,7 +240,7 @@ struct PhoneControlPage: View {
                 Button {
                     Task { @MainActor in await run { await pairing.probe() } }
                 } label: {
-                    Text("再测一次")
+                    Text("测试控制服务")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 14)
@@ -279,7 +305,7 @@ struct PhoneControlPage: View {
         case .ready: return "服务通着，还没配对"
         case .pairing: return "正在配对"
         case .unreachable: return "连不上控制服务"
-        case .failed: return "配对失败"
+        case .failed: return "设备验证失败"
         }
     }
 
@@ -295,7 +321,7 @@ struct PhoneControlPage: View {
         case .pairing:
             return "请求已经发出去了，等设备那边确认。**这一步可能要等到 90 秒**"
         case .unreachable(let why):
-            return why + "\n已配对时只需恢复本机 iCTRL 服务。未配对时，" + ICTRLClient.pairingHelp
+            return why + "\n" + ICTRLClient.pairingHelp
         case .failed(let why):
             return why
         }
@@ -331,6 +357,10 @@ struct PhoneControlPage: View {
             .padding(14)
             .contentCard(radius: 18)
 
+            Button("恢复本机默认地址") {
+                hostText = ICTRLClient.defaultHost
+                applyHost()
+            }.disabled(busy)
             Text("服务跟 App 跑在同一台手机上，所以默认是回环 127.0.0.1:8200。"
                  + "改完点「用这个」会重新探一次。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
@@ -340,8 +370,21 @@ struct PhoneControlPage: View {
         .padding(.horizontal, 16)
     }
 
+    @MainActor
     private func applyHost() {
-        pairing.setHost(hostText)
+        guard !busy, NearPhoneControl.shared.canChangeHost else {
+            toast("请先完成当前操作或重新截图确认状态")
+            return
+        }
+        let address = hostText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parts = URLComponents(string: "http://" + address),
+              parts.host?.isEmpty == false, let port = parts.port, (1...65535).contains(port),
+              parts.user == nil, parts.password == nil, parts.path.isEmpty,
+              parts.query == nil, parts.fragment == nil else {
+            toast("请填写有效的主机和端口，例如 127.0.0.1:8200")
+            return
+        }
+        pairing.setHost(address)
         Task { @MainActor in await run { await pairing.probe() } }
     }
 

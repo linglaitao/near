@@ -19,10 +19,10 @@ enum Palette {
     static var ink: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x191919) }
     static var inkSoft: Color { VisualTheme.isStudio ? StudioPalette.ink : Color(hex: 0x393939) }
     // `inkNav` 删了：0 引用
-    static var dim: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6C737C) }         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
-    static var dimSoft: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x6B7380) }
-    static var dimFaint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697382) }
-    static var faint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x697384) }       // 原来是 0xB6BCC5，1.80:1，属于看不清
+    static var dim: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x727272) }         // 原来是 0x8A9099，对白底只有 3.03:1，正文不达标
+    static var dimSoft: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x727272) }
+    static var dimFaint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x707070) }
+    static var faint: Color { VisualTheme.isStudio ? StudioPalette.muted : Color(hex: 0x707070) }       // 原来是 0xB6BCC5，1.80:1，属于看不清
     static var line: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xEDEDED) }
     static var fail: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xD33834) }
     static var failSoft: Color { VisualTheme.isStudio ? StudioPalette.down : Color(hex: 0xA46056) }
@@ -48,7 +48,7 @@ enum Palette {
     // `herBubble` 删了：0 引用 —— 她那条气泡实际填的是 `Color.clear`（气泡轮廓走
     // `BubbleShape`）。留一个没人用、值又跟屏幕不一样的"她气泡底色"，只会误导
     static let green = Color(hex: 0x34C759)
-    static var shadow: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x16181C) }
+    static var shadow: Color { VisualTheme.isStudio ? StudioPalette.edge : Color(hex: 0x181818) }
 
     // 下面这批是把散在各处的硬编码色收进来，原来是 72 个色值满地跑，
     // 想统一调一次改不动。语义一样就并成一个名字。
@@ -70,7 +70,7 @@ enum Palette {
     static var cardSoft: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF7F7F7) }     // 浅卡片
     static var veil: Color { VisualTheme.isStudio ? StudioPalette.inset : Color(hex: 0xF4F8FD) }         // 玻璃上那层薄白
     static var orbTop: Color { VisualTheme.isStudio ? StudioPalette.raised : Color(hex: 0xF1F2F4) }       // 球面渐变上（原来偏冷蓝，跟着去蓝）
-    static var orbBottom: Color { VisualTheme.isStudio ? StudioPalette.paper : Color(hex: 0xFBFBFC) }    // 球面渐变下
+    static var orbBottom: Color { VisualTheme.isStudio ? StudioPalette.paper : Color(hex: 0xFBFBFB) }    // 球面渐变下
     static var link: Color { VisualTheme.isStudio ? StudioPalette.cyan : Color(hex: 0x1E2836) }         // 链接 / 强调（同上，去蓝，走墨色）
 
     // 收尾这一轮把最后散落的十几个也收进来，省得下次又满地找
@@ -118,7 +118,7 @@ struct AppBackground: View {
             if visualTheme == VisualTheme.studio.rawValue {
                 StudioWallpaper()
             } else {
-                LinearGradient(colors: [Color(hex: 0xF5E6E3), Color(hex: 0xFFFEFD), Color(hex: 0xF6F3F2)],
+                LinearGradient(colors: [Color(hex: 0xF3F3F3), Color(hex: 0xFFFFFF), Color(hex: 0xF6F6F6)],
                                startPoint: .top, endPoint: .bottom)
                     .overlay {
                         RadialGradient(colors: [.white.opacity(0.85), .clear],

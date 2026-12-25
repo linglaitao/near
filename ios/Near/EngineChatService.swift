@@ -1651,6 +1651,29 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         Task { @MainActor in NearJobs.shared.apply(rows) }
     }
 
+    // 用户终端独占一条连接，关闭时不打断聊天事件流。
+    func openUserTerminal(owner: String, id: String) async throws -> URLSessionWebSocketTask {
+        guard let t = target, !owner.isEmpty else { throw EngineChatError.badBase }
+        try await handshake(t)
+        guard var parts = URLComponents(string: t.base) else { throw EngineChatError.badBase }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        parts.path += "/api/remote.mux"
+        guard let url = parts.url else { throw EngineChatError.badBase }
+        _ = try await rpc("terminal/create", args: [
+            "agentId": owner, "request": ["id": id, "cols": 80, "rows": 24] as [String: Any]
+        ], base: t.base)
+        var request = URLRequest(url: url)
+        request.setValue(cookieHeader(for: url), forHTTPHeaderField: "Cookie")
+        let transport = session.webSocketTask(with: request)
+        transport.resume()
+        return transport
+    }
+
+    func closeUserTerminal(owner: String, id: String) async throws {
+        guard let t = target else { throw EngineChatError.badBase }
+        _ = try await rpc("terminal/close", args: ["agentId": owner, "id": id], base: t.base)
+    }
+
     // MARK: - 指令（commands/execute）
     //
     // 2026-12-19 · 路线图第②段「上下文压缩」那格：引擎自带 `/compact`
@@ -1659,9 +1682,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     //
     // 参数名字照 `dsh-commands` 的 typert 声明：`agent` 的 wire 名是 `agentId`，
     // 另两个是 `line` / `submittedAttachments`（空数组 = 没附件）
-    func runCommand(_ line: String) async -> (ok: Bool, text: String) {
+    func runCommand(_ line: String, forSession requestedID: String? = nil) async -> (ok: Bool, text: String) {
         guard let t = target else { return (false, "引擎没起来") }
-        guard let sid = sessionId, !sid.isEmpty else { return (false, "还没有会话") }
+        guard let sid = requestedID ?? sessionId, !sid.isEmpty else { return (false, "还没有会话") }
         do {
             let value = try await rpc("commands/execute", args: [
                 "agentId": sid,

@@ -52,7 +52,7 @@ struct VoicePage: View {
             // 现读：系统语音表在装了新语音之后会变，
             // 缓存一份就会看到过期的列表
             voices = NearSpeaker.chineseVoices
-            selected = UserDefaults.standard.string(forKey: NearSpeaker.voiceKey) ?? ""
+            selected = NearSpeaker.currentVoice?.identifier ?? ""
             apiURL = NearVoiceConfig.url
             apiKey = NearVoiceConfig.apiKey
             apiModel = NearVoiceConfig.model
@@ -89,7 +89,7 @@ struct VoicePage: View {
             field("API Key", "sk-…", $apiKey)
             field("模型",
                   apiKind == "lingque" ? "伶鹊不用填（由音色决定）"
-                  : (apiKind == "minimax" ? "speech-2.8-hd" : "例如 tts-1 / cosyvoice-v1"),
+                  : (apiKind == "minimax" ? "speech-2.8-hd" : "默认 tts-1，可填兼容模型名"),
                   $apiModel)
             field("音色",
                   apiKind == "lingque" ? "平台音色 ID（UUID）"
@@ -113,7 +113,7 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
             }
             Button("系统直读测试（中文）") {
-                NearSpeaker.shared.preview(AVSpeechSynthesisVoice(language: "zh-CN"), notice: toast)
+                NearSpeaker.shared.preview(NearSpeaker.currentVoice, notice: toast)
             }
             .buttonStyle(.bordered)
             Text("系统直读测试跳过语音模型。播放测试会离线播放英语数数。听不到时请调高媒体音量，并检查蓝牙输出。")
