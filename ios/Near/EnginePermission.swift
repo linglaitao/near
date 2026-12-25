@@ -177,7 +177,7 @@ final class EnginePermission: ObservableObject {
                 endpoint: "session/projections",
                 args: ["request": ["sessionId": sessionId]]
             )
-            guard projectionID == requestID, AppStore.shared?.sessionId == sessionId,
+            guard !Task.isCancelled, projectionID == requestID, AppStore.shared?.sessionId == sessionId,
                   let value = reply.value as? [String: Any],
                   let values = value["values"] as? [String: Any] else { return }
 
@@ -209,7 +209,7 @@ final class EnginePermission: ObservableObject {
             lastError = nil
         } catch {
             // 读不到就保持上一次的值，别把界面清空 —— 但要说一声
-            guard projectionID == requestID, AppStore.shared?.sessionId == sessionId else { return }
+            guard !Task.isCancelled, projectionID == requestID, AppStore.shared?.sessionId == sessionId else { return }
             lastError = Self.describe(error)
         }
     }

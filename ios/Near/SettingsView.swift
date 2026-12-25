@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
 
     @ObservedObject var store: AppStore
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// 引擎设置的镜像。这一层只读引擎，不存任何副本 ——
     /// 界面上凡是跟引擎有关的行，值都从这儿取
     @ObservedObject private var engineSettings = EngineSettings.shared
@@ -62,7 +63,12 @@ struct SettingsView: View {
                 content
             }
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(.container)
+        .onDisappear {
+            toastTask?.cancel()
+            toast = nil
+            armedDanger = nil
+        }
         .modifier(StudioEditWindow(title: "修改", prompt: "值", presented: $showEditor,
                                    value: $editText, secret: editingRow?.label == "更换 Key") {
                 let v = editText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -80,18 +86,27 @@ struct SettingsView: View {
                     return
                 }
                 if editingRow?.label == "更换 Key" {
-                    Keychain.shared.set(v, for: "near.apikey")
+                    guard Keychain.shared.set(v, for: "near.apikey") else {
+                        showToast("钥匙串写入失败，Key 未更改")
+                        return
+                    }
                     showToast(v.isEmpty ? "Key 清空了" : "Key 存进钥匙串了，下一条就生效")
                     return
                 }
                 if editingRow?.label == "接口地址" {
                     // 留空就回到默认的官方地址
-                    Keychain.shared.set(v, for: "near.baseurl")
+                    guard Keychain.shared.set(v, for: "near.baseurl") else {
+                        showToast("钥匙串写入失败，地址未更改")
+                        return
+                    }
                     showToast(v.isEmpty ? "回官方地址了" : "地址存好了，下一条就生效")
                     return
                 }
                 if editingRow?.label == "模型名" {
-                    Keychain.shared.set(v, for: "near.model")
+                    guard Keychain.shared.set(v, for: "near.model") else {
+                        showToast("钥匙串写入失败，模型名未更改")
+                        return
+                    }
                     showToast(v.isEmpty ? "回默认模型了" : "模型名存好了，下一条就生效")
                     return
                 }
@@ -665,6 +680,9 @@ struct SettingsView: View {
     /// `body` 本身是 `@MainActor`，所以加这层完全不影响调用点
     @MainActor
     private func liveValue(_ r: SettingRow) -> String? {
+        if r.label == "后台运行" {
+            return BackgroundKeeper.alwaysOn ? "包括空闲时" : "仅执行任务时"
+        }
         if let value = engineValue(r.label) { return value }
         switch r.label {
         case "主题": return VisualTheme.current.title
@@ -833,7 +851,10 @@ struct SettingsView: View {
 
     private func rowShell<Content: View>(_ r: SettingRow,
                                          @ViewBuilder trailing: () -> Content) -> some View {
-        HStack(spacing: 12) {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                             : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.label)
                     .font(VisualTheme.isStudio ? .studio() : .system(.callout))
@@ -845,12 +866,13 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
-            trailing()
+            if !stacked { Spacer(minLength: 4) }
+            HStack(spacing: 8) { trailing() }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, VisualTheme.isStudio ? 4 : 13)
-        .frame(minHeight: VisualTheme.isStudio ? 34 : 52)
+        .frame(minHeight: VisualTheme.isStudio ? 44 : 52)
         .contentShape(Rectangle())
     }
 

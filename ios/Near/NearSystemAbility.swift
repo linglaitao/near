@@ -531,13 +531,13 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
             if !NearEar.shared.capturing {
                 try session.setCategory(.playback, mode: .spokenAudio)
             }
-            try session.setActive(true)
+            try BackgroundKeeper.shared.activateAudio(session)
         } catch {
             let e = error as NSError
             NearLog.log("tts", "音频会话激活失败 \(e.domain) \(e.code)")
             do {
                 if !NearEar.shared.capturing { try session.setCategory(.playback) }
-                try session.setActive(true)
+                try BackgroundKeeper.shared.activateAudio(session)
             } catch {
                 let e = error as NSError
                 NearLog.log("tts", "重试激活失败 \(e.domain) \(e.code)")
@@ -958,6 +958,4 @@ final class NearSpeaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDel
     var isSpeaking: Bool {
         utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil
     }
-
-    var hasAudioOutput: Bool { sessionInUse }
 }

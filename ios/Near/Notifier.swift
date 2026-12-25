@@ -10,46 +10,28 @@ final class Notifier {
     static let shared = Notifier()
 
     private let center = UNUserNotificationCenter.current()
-    private var authorized = false
     private init() {}
 
     /// 启动时问一次。问过就不再问（系统一辈子只弹一次）
     func requestAuthorization() {
         center.getNotificationSettings { [weak self] s in
             guard let self = self else { return }
-            if s.authorizationStatus == .notDetermined {
-                self.center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
-                    self.authorized = ok
-                }
-            } else {
-                self.authorized = (s.authorizationStatus == .authorized
-                                   || s.authorizationStatus == .provisional)
-            }
+            guard s.authorizationStatus == .notDetermined else { return }
+            self.center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         }
     }
 
     /// 设置页点「去申请」时用：**等系统真的给了答案再返回**，
     /// 好让调用方立刻重读状态。启动那次是 fire-and-forget，这次不是
     func requestAuthorizationNow() async {
-        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                c.resume(returning: granted)
-            }
-        }
-        authorized = ok
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
     /// 异步查当前授权状态。设置页要读，所以单独开一个口子 ——
     /// `getNotificationSettings` 没法同步等，只能 await
     func checkAuthorization() async -> Bool {
-        let ok: Bool = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-            center.getNotificationSettings { s in
-                c.resume(returning: s.authorizationStatus == .authorized
-                                    || s.authorizationStatus == .provisional)
-            }
-        }
-        authorized = ok
-        return ok
+        let settings = await center.notificationSettings()
+        return settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
     }
 
     /// 走一遍。**返回到底发没发出去**，别让调用方猜。
@@ -59,15 +41,13 @@ final class Notifier {
     /// 窗口内它还是 `false`。那时候通知静默不发，`notify` 工具却照回
     /// 「交给系统了」，模型于是很确定地告诉主人「设好了」，手机一声没响。
     ///
-    /// 现在把它拆成两件事：`authorized` 只知道「上次查到的状态」，
-    /// 真要发就当场查一次（`checkAuthorization()` 有缓存效果，不贵）
+    /// 真要发就当场查一次，避免权限变更后误判。
     @discardableResult
     func post(title: String, body: String, id: String = UUID().uuidString) async -> Bool {
         await schedule(title: title, body: body, id: id, silent: false)
     }
 
     private func schedule(title: String, body: String, id: String, silent: Bool) async -> Bool {
-        // 当场读一次真值：`authorized` 那个缓存可能是启动那会儿的旧值
         let ok = await checkAuthorization()
         guard ok else { return false }
         let content = UNMutableNotificationContent()

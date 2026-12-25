@@ -215,9 +215,7 @@ enum NearAbilityRegistry {
     /// 全部能力，顺序就是给模型看的顺序
     static var all: [NearAbility] { builtins + runtime }
 
-    /// 运行时才知道的能力（参数由原生 catalog 现给的那种）。
-    /// 现在浏览器还没接，所以这里是空的 —— 模型看不见浏览器，
-    /// **这正是对的**：原生没有的能力不该出现在工具集里
+    /// 浏览器能力也参与查表和分发，MCP 仍只暴露一个 device 入口。
     static var runtime: [NearAbility] { NearBrowserAbility.all }
 
     static func find(_ name: String) -> NearAbility? {
@@ -559,7 +557,7 @@ enum NearAbilityRegistry {
         ]
     ) { a, done in
         guard let name = a.str("name"), name != "help", name != "list" else {
-            let rows = NearAbilityRegistry.builtins.map { ab -> String in
+            let rows = NearAbilityRegistry.all.map { ab -> String in
                 var line = "\(ab.name) — \(ab.summary)"
                 if !ab.params.isEmpty {
                     let ps = ab.params.map { p -> String in

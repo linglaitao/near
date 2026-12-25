@@ -110,12 +110,6 @@ struct SessionsView: View {
         return out.filter { $0.pinned } + out.filter { !$0.pinned }
     }
 
-    private var shownSessions: [Session] {
-        let all = visibleSessions
-        if showAll || all.count <= Self.collapsedCount { return all }
-        return Array(all.prefix(Self.collapsedCount))
-    }
-
     var body: some View {
         ZStack(alignment: .top) {
             AppBackground()
@@ -131,7 +125,7 @@ struct SessionsView: View {
                 newSessionSheet
             }
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(.container)
         // 每次打开都刷一遍，并且**看着的时候跟着引擎自己动**：
         //   ① 列表：`session/list` + `$events` 的 `api-session/*` 通知（事件驱动）
         //   ② 摘要：`session/page` 只拉列表上露头那几条（默认 8 条）
@@ -155,7 +149,8 @@ struct SessionsView: View {
     @MainActor
     private func refreshList() async {
         await engine.refreshSessions()
-        let ids = Array(shownSessions.map { $0.sid }.prefix(Self.collapsedCount))
+        guard !Task.isCancelled else { return }
+        let ids = visibleSessions.prefix(Self.collapsedCount).map(\.sid)
         await engine.refreshSummaries(ids: ids)
     }
 
@@ -216,7 +211,10 @@ struct SessionsView: View {
     }
 
     private var list: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        // 本轮渲染的空态、列表和展开计数共用一次映射、搜索和排序。
+        let sessions = visibleSessions
+        let rows = sessions.prefix(showAll ? sessions.count : Self.collapsedCount)
+        return ScrollView(.vertical, showsIndicators: false) {
             // 用 Lazy：会话攒到几百个的时候，VStack 会把每一行连同 contextMenu
             // 的手势识别器一次性建出来，第一帧就要几百毫秒
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -241,7 +239,7 @@ struct SessionsView: View {
                     errorBanner(err)
                 }
 
-                if visibleSessions.isEmpty {
+                if sessions.isEmpty {
                     if engine.loading && engine.sessions.isEmpty {
                         ProgressView("正在加载会话…")
                             .frame(maxWidth: .infinity)
@@ -267,7 +265,8 @@ struct SessionsView: View {
                         .accessibilityElement(children: .combine)
                     }
                 } else {
-                    ForEach(shownSessions) { s in
+                    ForEach(rows) { s in
+                        let current = s.sid == store.sessionId
                         Button {
                             Haptics.select()
                             // 点进去 = 钉住引擎那条会话 + 把历史拉回来。
@@ -276,9 +275,8 @@ struct SessionsView: View {
                             if let row = engine.sessions.first(where: { $0.id == s.sid }) {
                                 store.openEngineSession(row)
                             } else {
-                                // 引擎那一行刚好被刷掉了：至少把 id 钉住，别乱跳
-                                store.sessionId = s.sid
-                                store.showSessions = false
+                                // 刷新时条目已被移除，不能只改 ID 而保留旧会话内容。
+                                Task { await refreshList() }
                             }
                         } label: {
                             HStack(spacing: 10) {
@@ -292,9 +290,14 @@ struct SessionsView: View {
                                         .scaleEffect(0.5)
                                         .frame(width: 12, height: 12)
                                 }
+                                if current {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.body).foregroundStyle(Palette.blue)
+                                        .accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(s.name)
-                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout))
+                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: current ? .semibold : .regular))
                                         .foregroundStyle(Palette.ink)
                                         .lineLimit(1)
                                     if !s.preview.isEmpty {
@@ -304,23 +307,32 @@ struct SessionsView: View {
                                             .lineLimit(1)
                                     }
                                 }
-                                Spacer()
+                                Spacer(minLength: 0)
                                 if s.pinned {
                                     Image(systemName: Icon.pin)
                                         .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                                         .foregroundStyle(Palette.blue.opacity(0.7))
+                                        .accessibilityLabel("已置顶")
                                 }
                                 Text(s.time)
                                     .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
                                     .foregroundStyle(Palette.faint)
                                     .frame(minWidth: 44, alignment: .trailing)
                             }
-                            .padding(.horizontal, 22)
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 13)
                             .frame(minHeight: 56)
+                            .background {
+                                if current {
+                                    if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.ocean, recessed: true) }
+                                    else { RoundedRectangle(cornerRadius: 14).fill(Palette.ink.opacity(0.06)) }
+                                }
+                            }
+                            .padding(.horizontal, 10)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPressStyle())
+                        .accessibilityAddTraits(current ? .isSelected : [])
                         .studioContext {
                             Button {
                                 store.togglePin(s)
@@ -336,14 +348,14 @@ struct SessionsView: View {
                         }
                     }
 
-                    if visibleSessions.count > Self.collapsedCount {
+                    if sessions.count > Self.collapsedCount {
                         Button {
                             Haptics.select()
                             withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
                                 showAll.toggle()
                             }
                         } label: {
-                            Text(showAll ? "收起" : "展开其余 \(visibleSessions.count - Self.collapsedCount) 个")
+                            Text(showAll ? "收起" : "展开其余 \(sessions.count - Self.collapsedCount) 个")
                                 .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                                 .foregroundStyle(Palette.dim)
                                 .padding(.horizontal, 22)
@@ -723,8 +735,7 @@ struct SessionsView: View {
     /// 面板里的卡片属于内容层，按规矩不上玻璃（玻璃只贴浮在内容上的控件）
     @ViewBuilder
     private var cardBG: some View {
-        if VisualTheme.isStudio { StudioPanel() }
-        else { RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 18, style: .continuous).fill(.regularMaterial) }
+        NearCardBackground(radius: 18)
     }
 
     private func modelRow(_ title: String, sub: String, entry: EngineModelEntry) -> some View {

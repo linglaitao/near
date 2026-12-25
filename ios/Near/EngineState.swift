@@ -458,10 +458,7 @@ final class EngineState: ObservableObject {
 
     /// JSONSerialization 把布尔也桥成 NSNumber，别把 `true` 当时间戳读
     private static func number(_ any: Any?) -> Double? {
-        guard let any = any, !(any is Bool) else { return nil }
-        if let n = any as? NSNumber { return n.doubleValue }
-        if let s = any as? String { return Double(s) }
-        return nil
+        EngineJSON.double(any)
     }
 
     /// 引擎给的是 `Date.now()` 的**毫秒**（实测 1796780114583）。

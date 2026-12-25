@@ -49,5 +49,5 @@ enum NearVoiceConfig {
         let v = s.lowercased()
         UserDefaults.standard.set((v == "minimax" || v == "lingque") ? v : "openai", forKey: kindKey)
     }
-    static func setAPIKey(_ s: String) { Keychain.shared.set(s, for: keychainKey) }
+    static func setAPIKey(_ s: String) -> Bool { Keychain.shared.set(s, for: keychainKey) }
 }

@@ -61,12 +61,16 @@ struct VoicePage: View {
         }
     }
 
-    private func saveAPI() {
+    private func saveAPI() -> Bool {
+        guard NearVoiceConfig.setAPIKey(apiKey) else {
+            toast("钥匙串写入失败，语音设置未更改")
+            return false
+        }
         NearVoiceConfig.setURL(apiURL)
-        NearVoiceConfig.setAPIKey(apiKey)
         NearVoiceConfig.setModel(apiModel)
         NearVoiceConfig.setVoice(apiVoice)
         NearVoiceConfig.setKind(apiKind)
+        return true
     }
 
     /// 语音模型卡片：OpenAI 兼容 /audio/speech。地址空着就用下面那堆系统音色
@@ -97,12 +101,12 @@ struct VoicePage: View {
                   $apiVoice)
             HStack(spacing: 10) {
                 Button("保存") {
-                    saveAPI()
+                    guard saveAPI() else { return }
                     toast(NearVoiceConfig.isConfigured ? "存好了，之后朗读走语音模型" : "存好了，地址空着 —— 还是用系统音色")
                 }
                 .buttonStyle(.bordered)
                 Button("试听") {
-                    saveAPI()
+                    guard saveAPI() else { return }
                     toast(NearVoiceConfig.isConfigured ? "正在试听，模型不可用时改用系统音色" : "正在试听系统音色")
                     NearSpeaker.shared.say("你好主人，我是这个音色。", manual: true, notice: toast)
                 }

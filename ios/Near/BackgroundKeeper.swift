@@ -21,6 +21,8 @@ final class BackgroundKeeper {
     private var busy = false
     private var recording = false
     private var speaking = false
+    private var pictureInPicture = false
+    private var sessionActive = false
 
     private init() {}
 
@@ -58,7 +60,17 @@ final class BackgroundKeeper {
 
     // MARK: - 静音保活
 
-    // 三者共用 AVAudioSession。录音和朗读先占用，最后一个退出时再按需恢复。
+    // 所有使用者共用 AVAudioSession。只释放由 near 主动激活、且已无人使用的会话。
+    func activateAudio(_ session: AVAudioSession) throws {
+        try session.setActive(true)
+        sessionActive = true
+    }
+
+    func setPictureInPicture(_ on: Bool) {
+        pictureInPicture = on
+        syncSilent()
+    }
+
     func setRecording(_ on: Bool) {
         recording = on
         syncSilent()
@@ -81,6 +93,14 @@ final class BackgroundKeeper {
         guard !recording, !speaking else { stopSilent(); return }
         let inBackground = UIApplication.shared.applicationState != .active
         if (busy || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
+        // 先尝试恢复需要的静音循环。启动失败或回到前台时也走同一条释放路径。
+        guard sessionActive, silent == nil, !pictureInPicture else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            sessionActive = false
+        } catch {
+            NearLog.log("audio", "释放音频会话失败 \((error as NSError).code)")
+        }
     }
 
     private func startSilent() {
@@ -89,7 +109,7 @@ final class BackgroundKeeper {
         do {
             let s = AVAudioSession.sharedInstance()
             try s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try s.setActive(true)
+            try activateAudio(s)
             let p = try AVAudioPlayer(data: Self.silentWAV)
             p.numberOfLoops = -1
             p.volume = 0

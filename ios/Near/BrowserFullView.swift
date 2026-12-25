@@ -41,7 +41,8 @@ struct BrowserFullView: View {
                     if immersive {
                         Button { immersive = false } label: {
                             Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+                                .foregroundStyle(Palette.ink)
+                                .glassCircle(44)
                         }.padding(8).accessibilityLabel("退出全屏")
                     }
                 }

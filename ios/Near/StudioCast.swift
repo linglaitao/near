@@ -27,7 +27,8 @@ struct StudioCast: View {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }()
 
-    private var enabled: Bool { scene == .active && !reduceMotion }
+    @AppStorage("near.animOn") private var animationsEnabled = true
+    private var enabled: Bool { scene == .active && !reduceMotion && animationsEnabled }
 
     var body: some View {
         Group {

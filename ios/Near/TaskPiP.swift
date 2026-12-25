@@ -70,7 +70,8 @@ final class TaskPiP: NSObject, ObservableObject, AVPictureInPictureControllerDel
             if session.category == .ambient || session.category == .soloAmbient {
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             }
-            try session.setActive(true)
+            try BackgroundKeeper.shared.activateAudio(session)
+            BackgroundKeeper.shared.setPictureInPicture(true)
         } catch {
             report("画中画启动失败：" + error.localizedDescription)
             return
@@ -108,6 +109,7 @@ final class TaskPiP: NSObject, ObservableObject, AVPictureInPictureControllerDel
         controller = nil
         layer.flushAndRemoveImage()
         open = false
+        BackgroundKeeper.shared.setPictureInPicture(false)
         if let message { notice?(message) }
         notice = nil
     }

@@ -12,6 +12,7 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
     private var pan: UIPanGestureRecognizer?
     private var tap: UITapGestureRecognizer?
     private var retries = 0
+    private var installGeneration = 0
 
     /// 找当前真正在用的那个窗口。
     /// `connectedScenes.first` 在多 scene 或者刚启动那一刻经常不是前台的，
@@ -30,6 +31,8 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
     /// 以前只摘了 pan，tap 一直留在 window 上：换页面后点哪儿都还会
     /// 往 Live2D 发一条 pat，而且闭包强钉着 ChatView 的 bridge 和 store
     func uninstall() {
+        installGeneration &+= 1
+        retries = 0
         if let p = pan, let w = installedWindow { w.removeGestureRecognizer(p) }
         if let t = tap, let w = installedWindow { w.removeGestureRecognizer(t) }
         pan = nil
@@ -46,8 +49,9 @@ final class GazeTracker: NSObject, UIGestureRecognizerDelegate {
             // 而且因为没有任何报错，看着像手势装好了其实压根没有
             if retries < 6 {
                 retries += 1
+                let generation = installGeneration
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self = self else { return }
+                    guard let self, self.installGeneration == generation else { return }
                     self.install()
                 }
             }

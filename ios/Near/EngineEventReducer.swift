@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 // MARK: - 引擎事件 → 界面状态（唯一的一处解析）
 //
@@ -136,7 +137,7 @@ final class EngineEventReducer {
     private(set) var taskOutcome: String?
     private(set) var elapsedMs: Double?
 
-    /// **已经喂过的全部事件（按到达顺序）。**
+    /// 已喂过的事件，翻页后按日志顺序保存。
     ///
     /// 为什么要留着：历史（`session/page`）和实时（`session/follow`）是两条路，
     /// 谁先到不一定。旧的做法是「到达顺序 = 气泡顺序」，于是重进会话时
@@ -151,6 +152,7 @@ final class EngineEventReducer {
     /// **只追加不带 seq 的活字分片不进这里**（它们不参与排序）。
     private var allEvents: [EngineSessionEvent] = []
     private static let allEventsLimit = 2000
+    var historyFull: Bool { allEvents.count >= Self.allEventsLimit }
     /// 正在整段重放中（`rebuild` 调 `feed` 时）→ 别再往 `allEvents` 里塞一遍
     private var replaying = false
 
@@ -188,6 +190,7 @@ final class EngineEventReducer {
         elapsedMs = nil
         unknownTypes = []
         seenSeqs = []
+        maxSeq = 0
         assistantAt = [:]
         toolAt = [:]
         turnStartMs = nil
@@ -220,10 +223,6 @@ final class EngineEventReducer {
             }
             allEvents.append(e)
         }
-        if allEvents.count > Self.allEventsLimit {
-            allEvents.removeFirst(allEvents.count - Self.allEventsLimit)
-        }
-
         // ② 排序键：有 seq 用 seq；无 seq 的贴在前一条的 seq 后面（递增小数保序）
         var keys: [(Double, Int)] = []
         keys.reserveCapacity(allEvents.count)
@@ -243,12 +242,12 @@ final class EngineEventReducer {
             if a.0 != b.0 { return a.0 < b.0 }
             return a.1 < b.1
         }
-        let ordered = order.map { allEvents[$0.1] }
+        // 旧分页后到。按到达顺序截断会删掉当前轮次，只能在排好序后保留最新记录。
+        let ordered = order.suffix(Self.allEventsLimit).map { allEvents[$0.1] }
 
         // ③ 整段重放（先抄一份，reset 会清空账本）
-        let kept = allEvents
         reset()
-        allEvents = kept
+        allEvents = ordered
         replaying = true
         for e in ordered { _ = feed(e) }
         replaying = false
@@ -974,18 +973,21 @@ final class EngineEventReducer {
 
 enum EngineJSON {
 
+    // JSONSerialization 把数字 0/1 也桥接成能转 Bool 的 NSNumber，按 CF 类型区分。
+    private static func numeric(_ value: Any?) -> NSNumber? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return n
+    }
+
     static func int(_ any: Any?) -> Int? {
-        guard let any = any, !(any is Bool) else { return nil }
-        if let n = any as? Int { return n }
-        if let n = any as? NSNumber { return n.intValue }
+        if let n = numeric(any) { return n.intValue }
         if let s = any as? String { return Int(s) }
         return nil
     }
 
     static func double(_ any: Any?) -> Double? {
-        guard let any = any, !(any is Bool) else { return nil }
-        if let n = any as? NSNumber { return n.doubleValue }
-        if let s = any as? String { return Double(s) }
+        if let n = numeric(any), n.doubleValue.isFinite { return n.doubleValue }
+        if let s = any as? String, let d = Double(s), d.isFinite { return d }
         return nil
     }
 }
@@ -1048,6 +1050,21 @@ enum EngineEventReducerSelfCheck {
         }
 
         failures.append(contentsOf: TaskReportCheck.run())
+
+        let probe = EngineEventReducer()
+        func start(_ seq: Int) -> EngineSessionEvent? {
+            EngineSessionEvent(record: ["type": "turn/start", "seq": NSNumber(value: seq)])
+        }
+        if let old = start(9000), let first = start(0), let next = start(1) {
+            probe.feed(old)
+            probe.reset()
+            probe.feed(first)
+            probe.feed(next)
+            check(first.seq == 0 && next.seq == 1 && probe.maxSeq == 1, "换会话后保留新日志的 0、1，清掉旧游标")
+            check(EngineJSON.int(NSNumber(value: true)) == nil, "不能把布尔值当序号")
+        } else {
+            failures.append("解析游标测试事件失败")
+        }
 
         guard let realJSON = records("session-page-records.real") else {
             failures.append("读不到 fixtures/session-page-records.real.json —— 自检等于没跑")

@@ -181,23 +181,16 @@ final class AppStore: ObservableObject {
         }
         siriRound = nil
         activeRoundID = nil
-        moodTimer?.cancel()
-    }
-
-    private func resetEngineSession() {
-        invalidateSessionTasks()
-        items = []
-        reducer.reset()
-        // 换会话 = 换一条日志，游标必须归零，否则兜底轮询拿旧位置去要新会话的记录
-        seqCursor.reset()
+        // 切屏只退出本机读流，后台任务由引擎继续跑。旧的 80ms 批次不能带进新会话。
+        streamTask?.cancel()
+        streamTask = nil
+        pendingEvents.removeAll(keepingCapacity: true)
+        flushScheduled = false
         EngineChatService.shared.stopPollBackup()
-        // **两本账都要清。** 只清 `optimistic` 会留下 `optimisticLoose` 里的
-        // 旧 id —— 换会话后第一条没有 rpcId 的 me 消息会命中那条陈旧记录，
-        // 删除落空、屏幕上多一条一样的话
-        optimistic.removeAll()
-        optimisticLoose.removeAll()
-        sessionId = ""
-        isEmptySession = true
+        moodTimer?.cancel()
+        steerNoticeTask?.cancel()
+        steerNotice = nil
+        cancelFailure = nil
         // **审批 / 提问卡片也要收掉**。
         // 它们属于上一条会话：留着不清，新的一屏既没有引擎会话可对，
         // 卡片自己又可能在渲染时读到空数组 —— 表现就是「点新会话直接闪退」
@@ -205,24 +198,36 @@ final class AppStore: ObservableObject {
         approvalNotice = nil
         userQuestion = nil
         userQuestionNotice = nil
-        applyRunState(.idle, elapsedMs: nil)
         // 新一屏不是任何引擎会话的回放：历史状态全清掉，
         // 否则发了第一条消息之后还有人去翻上一屏的"更早消息"
         viewingEngineHistory = false
         historyLoading = false
-        historyInFlight = 0
+        historyEpoch &+= 1
+        historyUnknownTypes = []
         historyError = nil
         historyHasMore = false
+        // 换屏或本地分叉时，工作区和两个会话投影都要撤下。
+        applyWorkspaceFromEngine("")
         historyOldestSeq = nil
-        // **`EnginePermission.currentValue` 也得清。**
-        //
-        // 它是「这一屏那条会话」的投影，只会在 `openSession` 里刷新 ——
-        // 从历史会话退回空会话页时没人清它，就一直留着**上一条**会话的档位。
-        // 空会话页于是显示的是那条旧会话的「完全访问」，而不是引擎的默认档
+        let generation = sessionGeneration
         Task { @MainActor in
+            guard generation == sessionGeneration else { return }
+            EnginePresets.shared.noteSessionPreset("")
             await EnginePermission.shared.refreshSession("")
             self.refreshPermissionMode()
         }
+    }
+
+    private func resetEngineSession() {
+        invalidateSessionTasks()
+        items = []
+        reducer.reset()
+        seqCursor.reset()
+        optimistic.removeAll()
+        optimisticLoose.removeAll()
+        sessionId = ""
+        isEmptySession = true
+        applyRunState(.idle, elapsedMs: nil)
     }
 
     /// 现在这屏存一份到磁盘。对话一变就调，别等退出才存——iOS 说杀就杀。
@@ -253,11 +258,10 @@ final class AppStore: ObservableObject {
     /// 冷启动不再走它（见 `init`）：引擎是唯一真相源，恢复一屏应该靠
     /// `openEngineSession` → `session/page`。这里只留给还读本地缓存的入口
     func openSession(_ stored: StoredSession) {
-        invalidateSessionTasks()
+        resetEngineSession()
+        EngineChatService.shared.unbindEngineSession()
         sessionId = stored.id
         sessionName = stored.name
-        reducer.reset()
-        optimistic.removeAll()
         items = stored.messages.map { m in
             .msg(ChatMessage(role: m.role == "me" ? .me : .her,
                              text: m.text,
@@ -292,9 +296,6 @@ final class AppStore: ObservableObject {
     /// 重拉第一页，两次的 `sid` 一样，先发的那个回来会覆盖后发的。
     /// 加一个自增代数，旧的那发一看 `myEpoch != historyEpoch` 就自己退场
     private var historyEpoch = 0
-    /// 正在飞的历史请求数。`historyLoading` 由它派生：归零才落闸
-    /// （原来用 epoch 判，被顶掉那一发提前 return 时会把闸留在 true）
-    private var historyInFlight = 0
     /// 这一屏现在是不是"引擎里那条会话的回放"
     @Published private(set) var viewingEngineHistory = false
 
@@ -439,7 +440,7 @@ final class AppStore: ObservableObject {
     /// 刷到 Live2D 的 `updateUIView` 去调 WebKit，进程直接没
     @MainActor
     func loadHistoryPage(reset: Bool = false) async {
-        guard viewingEngineHistory else { return }
+        guard !Task.isCancelled, viewingEngineHistory else { return }
         // **reset 请求不许被这个闸门挡掉。**
         //
         // 原来这里是无条件 `guard !historyLoading else { return }`，
@@ -463,21 +464,8 @@ final class AppStore: ObservableObject {
         let myEpoch = historyEpoch
         historyLoading = true
         if reset { historyError = nil }
-        // **用计数松闸，不再用 epoch 判。**
-        //
-        // 以前是 `if myEpoch == historyEpoch { historyLoading = false }`：
-        // 后一发把 epoch 顶掉、而它自己在 `guard sid == sessionId` 那里
-        // 提前 return（没走到 defer 里那一句？—— 不，defer 照走，但它的
-        // epoch 已经是新的、会清），真正卡住的情形是：新一发把 epoch 加了
-        // 却在最早的 `guard viewingEngineHistory` / `guard !sid.isEmpty`
-        // 就 return，**一个 defer 都没注册** —— 于是旧的 `historyLoading`
-        // 永远停在 true，界面上「正在加载更早的消息…」那颗圈一直转。
-        // 现在进一次 +1、出一次 -1，回到 0 才落闸
-        historyInFlight += 1
-        defer {
-            historyInFlight = max(0, historyInFlight - 1)
-            if historyInFlight == 0 { historyLoading = false }
-        }
+        // 只有最新请求拥有加载标记。切会话单独复位，旧请求的 defer 不得关掉新请求的进度。
+        defer { if myEpoch == historyEpoch { historyLoading = false } }
 
         do {
             let page = try await EngineHistory.shared.load(sessionId: sid,
@@ -485,12 +473,13 @@ final class AppStore: ObservableObject {
                                                            limit: Self.historyPageSize)
             // 拉的过程中切到别的会话了、或者被更新的一发顶掉了：
             // 这份结果属于上一屏，扔掉
-            guard sid == sessionId, myEpoch == historyEpoch else { return }
+            guard !Task.isCancelled, sid == sessionId, myEpoch == historyEpoch else { return }
 
             if reset {
                 // 整片换掉 = 从这条引擎会话的日志重新推一遍，前端的账本必须一起清
                 reducer.reset()
                 optimistic.removeAll()
+                optimisticLoose.removeAll()
                 // **重放给主 reducer，不用独立实例的结果。**
                 //
                 // 以前是 `items = page.items`，而 `page.items` 是 `HistoryParser`
@@ -528,12 +517,14 @@ final class AppStore: ObservableObject {
                 items = reducer.items
             }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
-            historyHasMore = page.hasMore
+            // 服务端没有给出更早的游标，或重放缓存已满时，不再重复请求同一页。
+            let advanced = page.oldestSeq.map { seq in before.map { seq < $0 } ?? true } ?? false
+            historyHasMore = page.hasMore && advanced && !reducer.historyFull
             historyUnknownTypes = page.unknownTypes
             isEmptySession = items.isEmpty
             historyError = nil
         } catch {
-            guard sid == sessionId, myEpoch == historyEpoch else { return }
+            guard !Task.isCancelled, sid == sessionId, myEpoch == historyEpoch else { return }
             // 断线 / 引擎没跑 / 回包不对，都要在界面上说出来，并给一个重试
             historyError = HistoryFailure.describe(error)
         }
@@ -542,7 +533,11 @@ final class AppStore: ObservableObject {
     /// 断线之后那个「重试」按钮
     func retryHistory() {
         // 同上面的理由：不标 `@MainActor` 就是在协程池上改 `@Published`
-        Task { @MainActor in await loadHistoryPage(reset: true) }
+        let generation = sessionGeneration
+        Task { @MainActor in
+            guard sessionGeneration == generation else { return }
+            await loadHistoryPage(reset: true)
+        }
     }
 
     /// 自动往更早翻页的节流闸。
@@ -967,10 +962,9 @@ final class AppStore: ObservableObject {
         // 工作目录：会话投影 `values.workingDirectory`
         EnginePermission.shared.$workingDirectory
             .receive(on: RunLoop.main)
-            .sink { [weak self] path in
+            .sink { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, let p = path, !p.isEmpty else { return }
-                    self.applyWorkspaceFromEngine(p)
+                    self?.applyWorkspaceFromEngine(EnginePermission.shared.workingDirectory ?? "")
                 }
             }
             .store(in: &engineSinks)
@@ -1005,7 +999,7 @@ final class AppStore: ObservableObject {
         // 那是 `@MainActor` 隔离的，`View.body` 不是隔离上下文。
         // 设置页能读是因为它整个 `struct` 都标了 `@MainActor`
         let catalog = settings.modelCatalog
-        if modelCatalog.map(\.id) != catalog.map(\.id) { modelCatalog = catalog }
+        if modelCatalog != catalog { modelCatalog = catalog }
         let catalogErr = settings.modelCatalogError
         if modelCatalogError != catalogErr { modelCatalogError = catalogErr }
         let cur = settings.currentModelId ?? ""
@@ -1198,7 +1192,8 @@ final class AppStore: ObservableObject {
         // 引擎是唯一真相源，它的推送不该因为"这一轮结束了"就断线。
         // 挂一次，活到进程结束
         svc.onEngineEvent = { [weak self] event in
-            Task { @MainActor in self?.ingest(event) }
+            // 服务已在主线程核验绑定，直接入队，避免再排队时恰好切换了会话。
+            self?.ingest(event)
         }
         svc.onTool = nil
         svc.onPromptAccepted = { [weak self] id in
@@ -1384,9 +1379,10 @@ final class AppStore: ObservableObject {
         // 用 Task 睡，不用 `DispatchQueue.main.asyncAfter`：
         // 项目里的并发规范是「不用 GCD，只用 Swift concurrency」。
         // 80ms 之后在主线程收口，一帧内最多刷一次
+        let generation = sessionGeneration
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 80_000_000)
-            guard let self else { return }
+            guard let self, self.sessionGeneration == generation else { return }
             self.flushScheduled = false
             self.flushEvents()
         }
@@ -2029,11 +2025,12 @@ final class AppStore: ObservableObject {
         guard text.hasPrefix("/"), text.count > 1 else { return false }
         self.input = ""
         debugNotice = nil
+        let sid = sessionId, generation = sessionGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let r = await EngineChatService.shared.runCommand(text)
-            // 走提示通道（`approvalNotice` 由 ChatView 的 onChange 接成 toast）
+            let r = await EngineChatService.shared.runCommand(text, forSession: sid)
             if let ticket = siriTicket { AskBridge.shared.deliver(r.text, for: ticket) }
+            guard self.sessionGeneration == generation, self.sessionId == sid else { return }
             self.approvalNotice = r.ok ? "指令好了：\(r.text)" : "指令没成：\(r.text)"
         }
         return true
@@ -2270,7 +2267,7 @@ final class AppStore: ObservableObject {
         // 连消息气泡都不加，界面上「连正在跑都没有」，刷新才从
         // `session/page` 看到。这里判一下：busy 但引擎其实没在跑，就是卡住了
         if busy, !runState.isRunning, !runState.blocksInput {
-            busy = false
+            applyRunState(runState, elapsedMs: reducer.elapsedMs)
         }
         guard prepareSend(siriTicket, voiceText: voiceText) else { return }
         if busy, voiceText != nil || siriTicket != nil {
@@ -2320,7 +2317,6 @@ final class AppStore: ObservableObject {
             items.append(.msg(mine))
         }
 
-        busy = true
         // 按发送那一刻先摆出「在跑」—— 引擎的 `turn/start` 可能晚到几十毫秒，
         // 不先摆着的话点发送到第一次有反应之间会空一拍。
         // **不在这里起本地秒表**：用时只跟引擎给的值走（见 `applyRunState`）
@@ -2346,7 +2342,10 @@ final class AppStore: ObservableObject {
         // 在 sessionId 落定后调（见 `openSession` / `onSessionReady`）。
         // **必须跳主线程**：那个函数是 `@MainActor` 的，而 `send()` 不是
         // （上一版直接调，编译报 main actor-isolated ... in a synchronous nonisolated context）
-        Task { @MainActor [weak self] in self?.startPollBackupIfReady() }
+        Task { @MainActor [weak self] in
+            guard let self, self.activeRoundID == reqId else { return }
+            self.startPollBackupIfReady()
+        }
 
         // 这个 Task 必须挂到 streamTask 上，不然「停止」按钮只是把 busy 置 false，
         // for try await 还在跑 —— 用户看到的「已停」是假的
@@ -2515,11 +2514,13 @@ final class AppStore: ObservableObject {
         guard !sessionId.isEmpty else { return }
         let svc = EngineChatService.shared
         guard svc.isAvailable else { return }
+        let generation = sessionGeneration, round = activeRoundID
         svc.startPollBackup(sessionId: sessionId,
                             cursor: { [weak self] in self?.seqCursor.value },
                             onIdle: { [weak self] in
                                 Task { @MainActor in
-                                    guard let self else { return }
+                                    guard let self, self.sessionGeneration == generation,
+                                          self.activeRoundID == round else { return }
                                     if self.runState.isRunning {
                                         self.applyRunState(.idle, elapsedMs: self.reducer.elapsedMs)
                                     }
@@ -2575,20 +2576,13 @@ final class AppStore: ObservableObject {
             items.removeLast()
         }
         // 发中断，失败要说出来
+        let generation = sessionGeneration
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.sessionGeneration == generation, self.activeRoundID == nil else { return }
             if let why = await EngineChatService.shared.cancelTurn() {
+                guard self.sessionGeneration == generation, self.activeRoundID == nil else { return }
                 appendNotice("停止没送出去：\(why)。引擎那边可能还在跑，稍等一下再看。")
             }
-        }
-    }
-
-    private func replace(_ msg: ChatMessage) {
-        if let idx = items.firstIndex(where: {
-            if case .msg(let m) = $0 { return m.id == msg.id }
-            return false
-        }) {
-            items[idx] = .msg(msg)
         }
     }
 
@@ -2694,7 +2688,7 @@ final class AppStore: ObservableObject {
             // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
                 if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn"
-                    || key == "tts.enabled" || key == "statusBar" {
+                    || key == "tts.enabled" || key == "statusBar" || key == "bg.always" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
                     return d.bool(forKey: "near." + key)
@@ -2706,7 +2700,7 @@ final class AppStore: ObservableObject {
                     NearNotifyPrefs.set(key, v)
                 }
                 if key == "animOn" || key == "glassOn" || key == "tts.enabled"
-                    || key == "statusBar" {
+                    || key == "statusBar" || key == "bg.always" {
                     UserDefaults.standard.set(v, forKey: "near." + key)
                 }
                 self?.toggles[key] = v

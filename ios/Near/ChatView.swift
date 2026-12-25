@@ -54,6 +54,9 @@ enum Screen {
 struct ChatView: View {
 
     @ObservedObject var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("near.animOn") private var animationsEnabled = true
+    private var animateKeyboard: Bool { !reduceMotion && animationsEnabled }
     var openSettings: (String) -> Void
     var expandProjection: () -> Void = {}
 
@@ -377,9 +380,13 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .onChange(of: showModePanel) { _ in
-            // 原来这里写 `store.sheetOpen`（「底栏让位」的开关）。
-            // 底栏已经交给系统 `TabView`，那个字段全项目没人读，已删
+        .onChange(of: store.sessionGeneration) { _ in
+            // 旧会话停在历史中间时，新会话仍应从最新消息开始。
+            scrollYRef = ScrollYRef()
+            showJumpBottom = false
+            toastQueue.removeAll()
+            toastText = nil
+            jumpBottomTick &+= 1
         }
         // 审批怎么收场的（超时 / 送不回去）要当场说出来 ——
         // 卡片一收就没下文的话，用户只会觉得「刚那下点了没用」
@@ -442,9 +449,6 @@ struct ChatView: View {
         // 2026-12-18 主人：「ai用浏览器自动出来小窗不要一整个页面糊上来」。
         // 小窗本来就是 `hasPage` 驱动（`BrowserThumbView`），这里不再把
         // `showBrowser` 置 true —— 全屏留给主人自己点小窗进去
-        .onReceive(NotificationCenter.default.publisher(for: .nearBrowserDidOpen)) { _ in
-            // 只让浏览器的小窗出现（不用做别的：hasPage 变了它自己会出来）
-        }
         .fileImporter(isPresented: $showFilePicker, documentTypes: [.data, .content]) { result in
             handleFileResult(result)
         }
@@ -463,7 +467,7 @@ struct ChatView: View {
             loadPickedPhoto()
         }
         .modifier(StudioEditWindow(title: "会话名", prompt: "新会话", presented: $showRename,
-                                   value: $renameDraft, message: "长按会话名也能改，空白就当没填。") {
+                        value: $renameDraft, message: "轻点会话名也能改，空白就当没填。") {
             store.renameSession(renameDraft)
         })
         // 一句消失后接着放队列里的下一句。放在这儿而不是在 pushToast 里起定时器：
@@ -475,9 +479,6 @@ struct ChatView: View {
             }
         }
         .animation(Motion.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
-        .onChange(of: showWorkspacePicker) { _ in
-            // 同上：原来写 `store.sheetOpen`，那个字段已删
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             // 第三方键盘（百度、搜狗那类）带的工具栏，frame.height 里算的是“控件总高”，
@@ -493,7 +494,7 @@ struct ChatView: View {
             let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeOut
             // 第三方键盘会连着发好几次高度（工具栏伸缩），每次都带动画会抖，只在真变了才动
             if abs(h - kbHeight) > 1 {
-                withAnimation(animationForKeyboard(curve: curve, duration: dur)) {
+                withAnimation(animateKeyboard ? animationForKeyboard(curve: curve, duration: dur) : nil) {
                     kbHeight = h
                 }
             } else {
@@ -506,7 +507,7 @@ struct ChatView: View {
             // 高度留着就等于输入条下面一直空一截
             if !on {
                 if kbHeight != 0 {
-                    withAnimation(.easeOut(duration: 0.16)) { kbHeight = 0 }
+                    withAnimation(animateKeyboard ? .easeOut(duration: 0.16) : nil) { kbHeight = 0 }
                 }
             }
         }
@@ -918,18 +919,33 @@ struct ChatView: View {
     @ViewBuilder
     private var roleStatus: some View {
         if compactStage {
-            NamePill(title: store.sessionName,
-                     status: faceStatus, working: store.busy)
-                .padding(.horizontal, 100)
-                .onTapGesture { renameDraft = store.sessionName; showRename = true }
+            Button {
+                renameDraft = store.sessionName
+                showRename = true
+            } label: {
+                NamePill(title: store.sessionName,
+                         status: faceStatus, working: store.busy)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("重命名会话")
+            .padding(.leading, 64)
+            .padding(.trailing, 114)
         } else {
             VStack(spacing: 3) {
                 HStack(spacing: 6) {
                     Circle().fill(store.characterError != nil ? Palette.fail : store.characterReady ? Palette.ink : Palette.dim)
                         .frame(width: 7, height: 7)
-                    Text(store.sessionName.isEmpty ? "新会话" : store.sessionName)
-                        .font(.subheadline.weight(.semibold)).lineLimit(1)
-                        .onTapGesture { renameDraft = store.sessionName; showRename = true }
+                    Button {
+                        renameDraft = store.sessionName
+                        showRename = true
+                    } label: {
+                        Text(store.sessionName.isEmpty ? "新会话" : store.sessionName)
+                            .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("重命名会话")
                     Text(store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中")
                         .font(.caption).foregroundStyle(Palette.dim)
                 }
@@ -1510,13 +1526,14 @@ struct ChatView: View {
             // **要等一拍再滚。** 键盘高度是跟着动画一点点变的，`kbHeight` 第一次
             // 变化时那口气还没落定，这会儿滚过去算的是旧的底部 ——
             // 表现就是「滚是滚了，最后一行还是被挡住一截」
-            .onChange(of: kbHeight) { h in
-                guard h > 0 else { return }
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
+            .task(id: kbHeight) {
+                guard kbHeight > 0, followBottom else { return }
+                let generation = store.sessionGeneration
+                do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
+                guard !Task.isCancelled, generation == store.sessionGeneration,
+                      kbHeight > 0, followBottom, !scrollYRef.userDriving else { return }
+                withAnimation(animateKeyboard ? .easeOut(duration: 0.2) : nil) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             .onTapGesture {
@@ -1956,13 +1973,15 @@ struct ChatView: View {
                 if j.isLive {
                     Button {
                         Haptics.warn()
-                        Task { @MainActor in
-                            if let why = await jobs.kill(j.id, sessionId: store.sessionId) {
-                                toastText = "没停掉：\(why)"
-                            } else {
-                                toastText = "已经让引擎停它了"
+                            let session = store.sessionId
+                            let generation = store.sessionGeneration
+                            Task { @MainActor in
+                                guard generation == store.sessionGeneration else { return }
+                                let error = await jobs.kill(j.id, sessionId: session)
+                                guard !Task.isCancelled, generation == store.sessionGeneration,
+                                      session == store.sessionId else { return }
+                                pushToast(error.map { "没停掉：\($0)" } ?? "已经让引擎停它了")
                             }
-                        }
                     } label: {
                         Text("停掉")
                             .font(.system(.caption, weight: .medium))
@@ -2067,9 +2086,14 @@ struct ChatView: View {
                     Button {
                         Haptics.select()
                         showUsageSheet = false
+                        let session = store.sessionId
+                        let generation = store.sessionGeneration
                         Task { @MainActor in
-                            let r = await EngineChatService.shared.runCommand("/compact")
-                            toastText = r.ok ? "压缩好了：\(r.text)" : "没压成：\(r.text)"
+                            guard generation == store.sessionGeneration else { return }
+                            let r = await EngineChatService.shared.runCommand("/compact", forSession: session)
+                            guard !Task.isCancelled, generation == store.sessionGeneration,
+                                  session == store.sessionId else { return }
+                            pushToast(r.ok ? "压缩好了：\(r.text)" : "没压成：\(r.text)")
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -2085,8 +2109,8 @@ struct ChatView: View {
                         .contentShape(NearPill())
                     }
                     .buttonStyle(.plain)
-                    .disabled(store.busy)
-                    .opacity(store.busy ? 0.45 : 1)
+                    .disabled(store.busy || store.sessionId.isEmpty)
+                    .opacity(store.busy || store.sessionId.isEmpty ? 0.45 : 1)
 
                     Text("压缩是引擎做的（它说这轮在跑、或者没有可压的历史时会回一句原因）。"
                          + "压完会照引擎给的数字告诉你删了多少、哪一段")
@@ -3011,7 +3035,7 @@ struct ChatView: View {
         .offset(y: hidden ? 140 : 0)
         .opacity(hidden ? 0 : 1)
         .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: hidden)
-        .animation(.easeOut(duration: 0.2), value: kbHeight > 0)
+        .animation(animateKeyboard ? .easeOut(duration: 0.2) : nil, value: kbHeight > 0)
     }
 
     /// 状态统一到底部这一条小字。
@@ -3359,18 +3383,24 @@ struct ChatView: View {
                     if ear.continuous { store.stopContinuousVoice() } else { ear.endUtterance() }
                 } else {
                     // 听到一半的字直接填进输入框（跟打字一样），说完再点一下发
+                    let generation = store.sessionGeneration
                     ear.listen(onPartial: { t in
+                        guard generation == store.sessionGeneration else { return }
                         if store.input != t { store.input = t }
                     }, onDone: { text in
+                        guard generation == store.sessionGeneration else { return }
                         store.input = text
-                        DispatchQueue.main.async { sendWithAttachments() }
+                        DispatchQueue.main.async {
+                            guard generation == store.sessionGeneration, store.input == text else { return }
+                            sendWithAttachments()
+                        }
                     })
                 }
             } label: {
                 Image(systemName: ear.isListening ? "mic.fill" : "mic")
                     .font(.system(.callout, weight: .medium))
                     .foregroundStyle(ear.isListening ? Palette.fail : Palette.iconGray)
-                    .frame(width: studioTheme ? 40 : 44, height: 44)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle(feedback: false))
@@ -3601,13 +3631,14 @@ struct ChatView: View {
 
     private func importBatch<T>(_ items: [T], read: @escaping (T) async throws -> Attachment) {
         let session = store.sessionId
+        let generation = store.sessionGeneration
         toastText = "正在读取 \(items.count) 个附件"
         Task { @MainActor in
             var added = 0
             for item in items {
-                guard session == store.sessionId else { return }
+                guard !Task.isCancelled, generation == store.sessionGeneration, session == store.sessionId else { return }
                 let attachment = try? await read(item)
-                guard session == store.sessionId else { return }
+                guard !Task.isCancelled, generation == store.sessionGeneration, session == store.sessionId else { return }
                 if let attachment { attachments.append(attachment); added += 1 }
             }
             let failed = items.count - added
@@ -3654,14 +3685,14 @@ struct ChatView: View {
                                 Image(systemName: "xmark")
                                     .font(.system(.caption2, weight: .bold))
                                     .foregroundStyle(Palette.placeholder)
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(GlassPressStyle())
                             .accessibilityLabel("移除附件 " + a.name)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
+                        .padding(.leading, 10)
+                        .padding(.trailing, 2)
                         .background(NearPill().fill(Palette.cardSoft))
                         .overlay(NearPill().strokeBorder(Palette.line, lineWidth: 0.8))
                     }

@@ -77,7 +77,9 @@ struct MessageBlocks: View {
                     if let image = Equation.image(tex, display: true) {
                         Image(uiImage: image).accessibilityLabel(Text(verbatim: tex))
                     } else {
-                        Text(verbatim: tex).monospaced().textSelection(.enabled)
+                        Text(verbatim: tex)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
                     }
                 }.padding(12)
             }

@@ -48,14 +48,14 @@ struct NearScheduleTask: Identifiable, Equatable {
     var timingLine: String {
         switch kind {
         case "after":
-            if let s = afterSeconds { return "\(Int(s)) 秒后一次" }
+            if let s = afterSeconds { return "\(s.formatted()) 秒后一次" }
         case "at":
             return "在 \(scheduledAt) 一次"
         case "every":
             if let s = everySeconds {
-                if s >= 3600 { return "每 \(Int(s / 3600)) 小时" }
-                if s >= 60 { return "每 \(Int(s / 60)) 分钟" }
-                return "每 \(Int(s)) 秒"
+                if s >= 3600, s.truncatingRemainder(dividingBy: 3600) == 0 { return "每 \((s / 3600).formatted()) 小时" }
+                if s >= 60, s.truncatingRemainder(dividingBy: 60) == 0 { return "每 \((s / 60).formatted()) 分钟" }
+                return "每 \(s.formatted()) 秒"
             }
         case "daily":
             return "每天 · \(scheduledAt)"
@@ -80,9 +80,11 @@ struct NearScheduleTask: Identifiable, Equatable {
         }
     }
 
-    var targetLine: String {
+    func targetLine(currentSession: String) -> String {
         switch targetKind {
-        case "session": return "发到当前会话"
+        case "session":
+            if targetSession.isEmpty { return "未提供目标会话" }
+            return targetSession == currentSession ? "发到当前会话" : "发到会话 \(targetSession)"
         case "new_once": return "新建一条会话重复用"
         case "new": return "每次新建一条会话"
         default: return targetKind.isEmpty ? "去向未知" : targetKind
@@ -99,13 +101,17 @@ final class NearSchedule: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var lastError: String?
     @Published private(set) var total: Int = 0
+    private var refreshVersion = 0
 
     private init() {}
 
     func refresh() async {
-        guard !loading else { return }
+        // 编辑后必须重新拉取，较早发出的 list 即使晚到也不能覆盖新结果。
+        guard !Task.isCancelled else { return }
+        refreshVersion &+= 1
+        let version = refreshVersion
         loading = true
-        defer { loading = false }
+        defer { if version == refreshVersion { loading = false } }
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else {
             lastError = "引擎没跑，定时任务读不到"
@@ -117,12 +123,14 @@ final class NearSchedule: ObservableObject {
                 endpoint: "schedule/list",
                 args: ["request": ["limit": 200, "offset": 0]]
             )
+            guard version == refreshVersion, !Task.isCancelled else { return }
             let obj = reply.value as? [String: Any] ?? [:]
             let rows = obj["items"] as? [[String: Any]] ?? []
             tasks = rows.compactMap(Self.parse)
             total = (obj["total"] as? NSNumber)?.intValue ?? tasks.count
             lastError = nil
         } catch {
+            guard version == refreshVersion, !Task.isCancelled else { return }
             lastError = Self.describe(error)
         }
     }
@@ -235,7 +243,7 @@ final class NearSchedule: ObservableObject {
 
 struct SchedulePage: View {
 
-    var store: AppStore
+    @ObservedObject var store: AppStore
     var toast: (String) -> Void
 
     @ObservedObject private var list = NearSchedule.shared
@@ -314,15 +322,17 @@ struct SchedulePage: View {
                 guard !busy else { return }
                 busy = true
                 let m = Double(minutes.trimmingCharacters(in: .whitespaces)) ?? 0
+                let session = store.sessionId
+                let draft = (title: title, prompt: prompt, repeating: repeating)
                 Task { @MainActor in
                     defer { busy = false }
-                    let why = await list.create(title: title, prompt: prompt, everyMinutes: m,
-                                                repeating: repeating, sessionId: store.sessionId)
+                    let why = await list.create(title: draft.title, prompt: draft.prompt, everyMinutes: m,
+                                                repeating: draft.repeating, sessionId: session)
                     if let why {
                         toast("没建成：\(why)")
                     } else {
                         toast("定好了")
-                        title = ""; prompt = ""
+                        if title == draft.title, prompt == draft.prompt { title = ""; prompt = "" }
                     }
                 }
             } label: {
@@ -362,7 +372,7 @@ struct SchedulePage: View {
             }
             .padding(.horizontal, 6)
 
-            if list.tasks.isEmpty && !list.loading {
+            if list.tasks.isEmpty && !list.loading && list.lastError == nil {
                 Text("还没有定时任务")
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dimFaint)
@@ -400,10 +410,11 @@ struct SchedulePage: View {
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
             }
-            Text("\(t.timingLine) · \(t.targetLine)")
+            Text("\(t.timingLine) · \(t.targetLine(currentSession: store.sessionId))")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimSoft)
-                .lineLimit(1)
+                .lineLimit(2)
+                .truncationMode(.middle)
             if !t.prompt.isEmpty {
                 Text(t.prompt)
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption2))

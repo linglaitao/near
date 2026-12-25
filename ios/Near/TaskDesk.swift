@@ -159,7 +159,8 @@ final class TaskDesk: ObservableObject {
                 if (report.matchSequence ?? -1) > item.cursor { triggers.append("指定消息到达") }
             }
             if !triggers.isEmpty {
-                let prior = item.alert.components(separatedBy: " · ").filter { !$0.isEmpty }
+                // 等历史回包时可能已标为已读。只合并当前仍未读的提醒。
+                let prior = copy.bookmarks[i].alert.components(separatedBy: " · ").filter { !$0.isEmpty }
                 copy.bookmarks[i].alert = (prior + triggers.filter { !prior.contains($0) }).joined(separator: " · ")
             }
             copy.bookmarks[i].cursor = report.sequence

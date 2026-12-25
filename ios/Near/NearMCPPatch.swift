@@ -70,7 +70,15 @@ enum NearMCPPatch {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         let want = block(port: port)
-        let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let old: String
+        do {
+            old = try String(contentsOf: url, encoding: .utf8)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            old = ""
+        } catch {
+            NSLog("[near-mcp] 不能读取原配置，跳过更新")
+            return false
+        }
 
         var next: String
         if let a = old.range(of: beginMark),
@@ -110,7 +118,12 @@ enum NearMCPPatch {
             let ms = Int(Date().timeIntervalSince1970 * 1000)
             fileSeq &+= 1
             let backup = dir.appendingPathComponent("cordis.patch.yml.near-\(ms)-\(fileSeq).bak")
-            try? old.write(to: backup, atomically: true, encoding: .utf8)
+            do {
+                try old.write(to: backup, atomically: true, encoding: .utf8)
+            } catch {
+                NSLog("[near-mcp] 备份失败，保留原配置")
+                return false
+            }
         }
         do {
             try next.write(to: url, atomically: true, encoding: .utf8)

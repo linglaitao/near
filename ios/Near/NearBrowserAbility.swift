@@ -1,19 +1,8 @@
 import Foundation
+import WebKit
 
-// MARK: - 浏览器能力（运行时才知道的那种）
-//
-// 这是「连参数都交给运行时」的那一层。跟上面写死的那些不一样：
-//
-//   · 动作清单不是编译时就知道的，是**原生启动时现报上来**的 catalog；
-//   · 参数表由 catalog 现算，不是手写；
-//   · catalog 里没有的动作，`dispatcher` 直接拒 —— 模型写了也不会执行。
-//
-// 所以这个文件里**一个动作名都不许硬编码**。真要写死，那还不如回上面
-// `builtins` 里一行一行躺着，至少看着明白。
-//
-// 现在 `NearBrowserCatalog.load()` 还返回 nil（原生侧那个常驻 WKWebView
-// 没做），`NearBrowserAbility.all` 就是空数组 —— 模型看不见浏览器。
-// **这正是对的**：原生没有的能力，工具集里就不该有。
+// NearBrowserCatalogBridge 声明打开、读取、点击和输入的参数，交给 NearBrowser.shared 执行。
+// 变更动作时须同步更新 catalog 和 invoke，未登记的动作直接拒绝。
 
 // MARK: - catalog 的形状
 
@@ -28,16 +17,13 @@ struct NearBrowserAction {
 /// 原生报上来的整份清单
 struct NearBrowserCatalog {
     var actions: [NearBrowserAction] = []
-    /// 原生那边自己认的参数（不在这儿的参数，dispatcher 会拒）
-    /// 现在只留个位置：等原生真报上来再用
-    var params: [String: Any] = [:]
 }
 
 // MARK: - 运行时
 
 enum NearBrowserAbility {
 
-    /// 原生侧现在有没有报 catalog。没做就是 nil
+    /// 原生浏览器的能力清单。
     private static var catalog: NearBrowserCatalog? {
         NearBrowserCatalogBridge.shared.catalog
     }
@@ -65,14 +51,7 @@ enum NearBrowserAbility {
 
 // MARK: - 原生那一端
 
-/// 原生（Swift 侧那个常驻 `WKWebView`）和这张表之间的唯一接口。
-///
-/// **原来是空壳**：`catalog` 恒 nil、`invoke` 恒回「没接」——
-/// 于是 `NearBrowserAbility.all` 是空数组，模型看不见浏览器。
-///
-/// 现在后面是 `NearBrowser.shared`（`NearBrowser.swift`）：真的常驻 WebView
-/// + 注入脚本给元素编号。动作清单也**不是手抄的**，是照 `NearBrowser` 实际支持
-/// 的三件事现报上来 —— 手抄必然跟实现分家，那正是这个文件开头那段讲的。
+/// 共享常驻 WKWebView 和注入脚本生成的元素编号。
 final class NearBrowserCatalogBridge {
 
     static let shared = NearBrowserCatalogBridge()
@@ -120,7 +99,7 @@ final class NearBrowserCatalogBridge {
     ///
     /// **回调必须在主线程调**：`NearAbility` 的 `done` 是对外契约，
     /// 以后谁在里面碰一下 UI，后台线程就是一次崩溃。
-    /// `NearBrowser` 整个是 `@MainActor`，所以这里要显式跳一次
+    /// `NearBrowser` 的网页操作方法标有 `@MainActor`，所以这里要显式跳一次。
     func invoke(action: String,
                 args: [String: Any],
                 done: @escaping (String, Bool) -> Void) {
@@ -132,10 +111,19 @@ final class NearBrowserCatalogBridge {
                 if url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     done("缺少参数 url", true); return
                 }
-                done(await browser.open(url), false)
+                let result = await browser.openResult(url)
+                done(result.message, result.failed)
 
             case "browser_read":
+                guard let page = browser.currentWebView else {
+                    done("还没打开任何页面。先用 browser_open 打开一个网址", true)
+                    return
+                }
                 let rows = await browser.index()
+                guard !Task.isCancelled, browser.currentWebView === page else {
+                    done("页面已关闭或已切换，请重新读取", true)
+                    return
+                }
                 let head: [String: Any] = [
                     "title": browser.title,
                     "url": browser.url,
@@ -148,7 +136,13 @@ final class NearBrowserCatalogBridge {
                 guard let idx = Self.intValue(args["idx"]) else {
                     done("缺少参数 idx（整数）", true); return
                 }
-                done(await browser.click(idx: idx), false)
+                if let failure = await browser.click(idx: idx) {
+                    done(failure, true)
+                    return
+                }
+                let title = browser.currentWebView?.title ?? ""
+                let address = browser.currentWebView?.url?.absoluteString ?? browser.url
+                done("点了 \(idx) 号。现在在：\(title.isEmpty ? address : title)", false)
 
             case "browser_type":
                 guard let idx = Self.intValue(args["idx"]) else {
@@ -157,7 +151,8 @@ final class NearBrowserCatalogBridge {
                 guard let text = args["text"] as? String else {
                     done("缺少参数 text", true); return
                 }
-                done(await browser.type(idx: idx, text: text), false)
+                let failure = await browser.type(idx: idx, text: text)
+                done(failure ?? "往 \(idx) 号填了 \(text.count) 个字", failure != nil)
 
             default:
                 // **catalog 里没有的动作不执行。** 这是这个文件开头那条规矩：

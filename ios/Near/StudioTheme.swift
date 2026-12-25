@@ -304,8 +304,14 @@ struct ThemeSettingsPage: View {
                                         .font(.system(.caption)).foregroundStyle(Palette.dim)
                                 }
                                 Spacer()
-                                Text(selection == theme.rawValue ? "[×]" : "[ ]")
-                                    .font(.system(.title3))
+                    if VisualTheme.isStudio {
+                        Text(selection == theme.rawValue ? "[X]" : "[ ]").font(.studio())
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: selection == theme.rawValue ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle(selection == theme.rawValue ? Palette.ink : Palette.dim)
+                            .accessibilityHidden(true)
+                    }
                             }
                         }
                         .foregroundStyle(Palette.ink)
@@ -324,7 +330,11 @@ struct ThemeSettingsPage: View {
                             .font(.system(.caption)).foregroundStyle(Palette.dim)
                     }
                     if VisualTheme.isStudio {
-                        HStack { Text("界面动效").font(.studio()); Spacer(); NearSwitch(on: $animOn) }
+                    HStack {
+                        Text("界面动效").font(.studio())
+                        Spacer()
+                        NearSwitch(on: $animOn).accessibilityLabel("界面动效")
+                    }
                     } else { Toggle("界面动效", isOn: $animOn) }
                 }
                 .font(.system(.callout)).foregroundStyle(Palette.ink)

@@ -135,6 +135,8 @@ struct AppBackground: View {
 /// 一块玻璃：系统材质打底（带真实模糊），可选再压一层极淡冷白、加一道 1px 高光边。
 /// 输入框这种要压住背后文字的地方才需要 veil / border，普通卡片不用。
 struct GlassSurface: View {
+    @AppStorage("near.glassOn") private var wantsGlass = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var radius: CGFloat = 26
     /// 玻璃厚度：0.4 薄 / 1.0 标准 / 1.3 厚。
     /// 以前这个参数只收不花（注释都写了「不参与计算」），调用处传 1.25 的
@@ -184,11 +186,17 @@ struct GlassSurface: View {
         return d.bool(forKey: "near.glassOn")
     }
 
+    // 静态判断也服务于工具栏。视图要订阅偏好与系统环境，切换时才能立即刷新。
+    private var showsGlass: Bool {
+        if !Self.glassEnabled { return false }
+        return wantsGlass && !reduceTransparency
+    }
+
     var body: some View {
         Group {
             if VisualTheme.isStudio {
                 StudioPanel(fill: tint == .clear ? StudioPalette.paper : tint)
-            } else if !Self.glassEnabled {
+            } else if !showsGlass {
                 // **关了模糊：平涂一块卡片底**，不带采样。
                 // 排版、圆角、内衬都保留 —— 关掉的是「模糊」不是「这块面板」
                 cardFlat
@@ -208,7 +216,10 @@ struct GlassSurface: View {
     /// 「关掉玻璃模糊」时的样子：一块实的卡片底，不做模糊采样
     private var cardFlat: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(tint == .clear ? Palette.card : tint)
+            .fill(Palette.card)
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(tint)
+            }
             .overlay {
                 if innerVeil > 0 {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -421,20 +432,30 @@ struct RowPressStyle: ButtonStyle {
 
 // MARK: - 内容层卡片
 
+struct NearCardBackground: View {
+    var radius: CGFloat
+    var material: Material = .regularMaterial
+    @AppStorage("near.glassOn") private var wantsGlass = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if VisualTheme.isStudio {
+            StudioPanel()
+        } else if reduceTransparency || !wantsGlass {
+            SolidCard(radius: radius)
+        } else {
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(material)
+        }
+    }
+}
+
 extension View {
     /// 内容层的卡片底。Apple 的规矩是 Liquid Glass 只贴给浮在内容上面的控件，
     /// 卡片、整行、背景这些属于内容层，用标准材质或实色，不能上玻璃。
     /// 视觉上跟原来的玻璃几乎一样（本来也是模糊打底），但折射没了、性能更省
     @ViewBuilder
     func contentCard(radius: CGFloat = 20, material: Material = .regularMaterial) -> some View {
-        if VisualTheme.isStudio {
-            self.background(StudioPanel())
-        } else {
-            self.background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(material)
-            )
-        }
+        self.background(NearCardBackground(radius: radius, material: material))
     }
 }
 
@@ -604,8 +625,10 @@ struct NearSwitch: View {
         if VisualTheme.isStudio {
             Button { on.toggle() } label: {
                 Text(on ? "[X] 开" : "[ ] 关").font(.studio()).foregroundStyle(StudioPalette.ink)
-                    .frame(width: 56, height: 26).background(StudioPanel(fill: StudioPalette.silver, recessed: on))
+                    .frame(minWidth: 56, minHeight: 26).background(StudioPanel(fill: StudioPalette.silver, recessed: on))
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(StudioPress())
+            .accessibilityValue(on ? "开" : "关")
         } else {
             standardSwitch
         }
@@ -633,7 +656,9 @@ struct NearSegment: View {
                     Button { pick = i } label: {
                         Text(options[i]).font(.studio()).foregroundStyle(StudioPalette.ink)
                             .padding(6).background(StudioPanel(fill: i == pick ? StudioPalette.ocean : StudioPalette.silver, recessed: i == pick))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(StudioPress())
+                .accessibilityAddTraits(i == pick ? .isSelected : [])
                 }
             }
         } else { standardSegment }

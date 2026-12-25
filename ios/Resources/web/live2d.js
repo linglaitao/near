@@ -10,7 +10,9 @@
   var host = null;
   try { host = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nearHost) || null; } catch (e) { host = null; }
 
+  var loadID = new URLSearchParams(location.search).get("loadID");
   function post(obj) {
+    if (loadID) obj.loadID = loadID;
     try { if (host) host.postMessage(obj); } catch (e) {}
   }
 
@@ -354,7 +356,7 @@
     try {
       model = await PIXI.live2d.Live2DModel.from(ch.model, { autoInteract: false });
     } catch (e) {
-      fail(ch.name + " 的模型没加载上：" + ch.model + "\n" + ((e && e.message) || e));
+      fail(ch.name + " 的模型没加载上：" + ch.model + "\n" + ((e && e.message) || e), true);
       return;
     }
     app.stage.addChild(model);
@@ -673,6 +675,7 @@
     // 换状态那一刻顺手播一下动作（有才播）。**不循环** ——
     // 一进「思考」就无限播同一个动作，看着像卡带
     playStateMotion(st);
+    finishTapPair();
     if (!st.back) lastWorkState = key;
     if (st.back) {
       var back = st.back;
@@ -758,6 +761,28 @@
     return touchCount;
   }
 
+  // 点按和长按共用同一对动作。忙碌时不抢工作动作，回到 idle 后补播退出。
+  var pendingExit = null;
+  function finishTapPair() {
+    if (!pendingExit || currentState !== "idle") return;
+    var pair = pendingExit;
+    pendingExit = null;
+    try { model.motion(pair.group, pair.exit, 3); } catch (e) {}
+  }
+
+  function playTapPair() {
+    var pair = ch.tapMotion;
+    if (!model || !pair || !pair.group) return false;
+    clearTimeout(react._exit);
+    pendingExit = null;
+    try { model.motion(pair.group, pair.enter, 3); } catch (e) {}
+    react._exit = setTimeout(function () {
+      pendingExit = pair;
+      finishTapPair();
+    }, pair.hold || 4000);
+    return true;
+  }
+
   function react(part) {
     touchedAt = performance.now();
     var n = bumpTouch();
@@ -788,18 +813,7 @@
       setEmotion("happy");
     }
 
-    // 有配对动作的角色（大鱼那个 TapBody）必须 enter → hold → exit 成对播。
-    // characters.js 里写着「只播一半会多出一只手」，但这段逻辑一直没接上，
-    // 所以戳几次真会多手。优先级给 FORCE，别被待机动作顶掉
-    var pair = ch.tapMotion;
-    if (pair && pair.group) {
-      try { model.motion(pair.group, pair.enter, 3); } catch (e) {}
-      clearTimeout(react._exit);
-      react._exit = setTimeout(function () {
-        try {
-          if (currentState === "idle") model.motion(pair.group, pair.exit, 3);
-        } catch (e) {}
-      }, pair.hold || 4000);
+    if (playTapPair()) {
       post({ type: "tap", part: part, count: n });
       clearTimeout(react._t);
       react._t = setTimeout(function () { setEmotion("neutral"); }, 2600);
@@ -870,17 +884,7 @@
     } else {
       setEmotion("happy");
     }
-    // 配对动作照旧播（大鱼那个 TapBody）
-    var pair = ch.tapMotion;
-    if (pair && pair.group) {
-      try { model.motion(pair.group, pair.enter, 3); } catch (e) {}
-      clearTimeout(react._exit);
-      react._exit = setTimeout(function () {
-        try {
-          if (currentState === "idle") model.motion(pair.group, pair.exit, 3);
-        } catch (e) {}
-      }, pair.hold || 4000);
-    }
+    playTapPair();
     HOOK.pats = (HOOK.pats || 0) + 1;
     HOOK.lastPat = { part: part, n: touchCount, at: Math.round(stroke.startedAt), kind: "stroke" };
     post({ type: "tap", part: part, count: touchCount });
@@ -1442,9 +1446,14 @@
   }
 
   /* ---------- 启动 ---------- */
-  makeApp();
-  bindInput();
-  load();
+  try {
+    makeApp();
+    bindInput();
+    load().catch(function (e) { fail("角色初始化失败：" + ((e && e.message) || e), true); });
+  } catch (e) {
+    fail("角色画布初始化失败：" + ((e && e.message) || e), true);
+    return;
+  }
 
   /* ---------- 对外接口 ---------- */
   var api = {

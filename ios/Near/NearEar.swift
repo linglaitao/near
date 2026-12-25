@@ -147,7 +147,7 @@ final class NearEar: ObservableObject {
                 BackgroundKeeper.shared.setRecording(true)
                 try session.setCategory(.playAndRecord, mode: continuous ? .default : .measurement,
                                         options: [.defaultToSpeaker, .allowBluetooth])
-                try session.setActive(true)
+                try BackgroundKeeper.shared.activateAudio(session)
                 active = true
             }
             let node = engine.inputNode
@@ -388,12 +388,7 @@ final class NearEar: ObservableObject {
         recognizer = nil
         finishing = false
         guard !keepSession else { return }
-        if active {
-            if !NearSpeaker.shared.hasAudioOutput {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
-            active = false
-        }
+        active = false
         BackgroundKeeper.shared.setRecording(false)
     }
 }

@@ -141,7 +141,7 @@ enum SettingsData {
                 SettingRow(label: "快捷指令会话", kind: .sub(go: "shortcut"),
                            desc: "Ask Near 快捷指令 / Siri 说的那句发到哪个会话；不选就是当前会话",
                            value: "当前会话"),
-                SettingRow(label: "后台运行", kind: .sub(go: "bg"), value: "需设置"),
+                SettingRow(label: "后台运行", kind: .sub(go: "bg")),
                 SettingRow(label: "关于", kind: .sub(go: "about"), value: "v0.1.0")
             ])
         ]
@@ -623,22 +623,12 @@ enum SettingsData {
         ])
     ])
 
-    /// **后台运行这页说实话：没有「保活开关」，这是 iOS 的限制。**
-    ///
-    /// `BackgroundKeeper` 的注释原话：`beginBackgroundTask` 不是后台保活，
-    /// 它只给 30 秒收尾窗口。想常驻只有音乐 / 定位 / 蓝牙那几条路，
-    /// 这个 App 不该走。以前写「App 未实现」有误导 —— 好像以后会做；
-    /// 事实是**这条路走不通**，页面该把这件事说清
+    /// BackgroundKeeper 在进入后台时读取此偏好。iOS 仍可能挂起应用。
     static let bgPage = SettingPage(title: "后台运行", groups: [
         SettingGroup(rows: [
-            SettingRow(label: "后台保活", kind: .readonly(value: "24 小时常开"),
-                       desc: "照鱼袋那套：Info.plist 的 audio 后台模式 + 后台循环播 1 秒静音 WAV，"
-                           + "iOS 就不挂起进程 —— 切出去多久都不断。默认常开（near.bg.always），"
-                           + "关掉就回到「有活才保」",
-                       value: "24 小时常开"),
-            SettingRow(label: "预计耗电", kind: .readonly(value: "常开那路会耗"),
-                       desc: "静音循环音量 0，但音频会话一直占着，一晚大约一截电；"
-                           + "嫌耗电就走「有活才保」", value: "常开那路会耗")
+            SettingRow(label: "空闲时也尝试后台运行", kind: .toggle(key: "bg.always", on: true),
+                       desc: "开启后，即使没有任务，Near 也会尝试用静音音频维持后台运行，可能增加耗电。"
+                           + "关闭后仅在任务执行时尝试。后台运行时间由 iOS 决定。")
         ])
     ])
 

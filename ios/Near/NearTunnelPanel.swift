@@ -24,7 +24,7 @@ struct NearTunnelPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .contentCard(radius: 16, material: .thinMaterial)
         .padding(.horizontal, 18)
         .onDisappear { tunnel.cancel() }
     }

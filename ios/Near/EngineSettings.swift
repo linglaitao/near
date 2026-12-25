@@ -104,8 +104,8 @@ final class SettingsSchemaNode {
     var constText: String? {
         guard let value = constValue else { return nil }
         if let s = value as? String { return s }
-        if let b = value as? Bool { return b ? "true" : "false" }
         if let n = SettingsJSON.number(value) { return SettingsJSON.shortNumber(n) }
+        if let b = value as? Bool { return b ? "true" : "false" }
         return nil
     }
 
@@ -1025,18 +1025,12 @@ enum SettingsNaming {
 enum SettingsJSON {
 
     static func number(_ any: Any?) -> Double? {
-        guard let any = any, !(any is Bool) else { return nil }
-        if let n = any as? NSNumber { return n.doubleValue }
-        if let s = any as? String { return Double(s) }
-        return nil
+        EngineJSON.double(any)
     }
 
     static func intValue(_ any: Any?) -> Int? {
-        guard let d = number(any) else {
-            if let i = any as? Int { return i }
-            return nil
-        }
-        return Int(d)
+        guard let d = number(any) else { return nil }
+        return Int(exactly: d)
     }
 
     static func stringValue(_ any: Any?) -> String? {

@@ -20,25 +20,27 @@ final class Keychain {
     func set(_ value: String, for key: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            delete(key)
-            return true
+            return delete(key)
         }
 
         guard let data = trimmed.data(using: .utf8) else { return false }
 
-        // 先删再写：SecItemUpdate 在条目不存在时会返回 errSecItemNotFound，
-        // 与其分两种情况写，不如一律覆盖
-        delete(key)
-
-        let query: [String: Any] = [
+        // 先更新，避免写入失败时把已有值一起丢掉。
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: key
+        ]
+        let attributes: [String: Any] = [
             kSecValueData as String: data,
             // 只在这台设备上能解，不跟着 iCloud 钥匙串同步到别的机器
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
 
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        query.merge(attributes) { _, new in new }
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
@@ -82,7 +84,8 @@ final class Keychain {
         for key in ["near.apikey", "near.baseurl", "near.model"] {
             if let old = UserDefaults.standard.string(forKey: key),
                !old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                set(old, for: key)
+                // 失败保留原值和迁移标记，下次启动重试。不要覆盖重试前用户新存的值。
+                guard get(key) != nil || set(old, for: key) else { return }
             }
             UserDefaults.standard.removeObject(forKey: key)
         }

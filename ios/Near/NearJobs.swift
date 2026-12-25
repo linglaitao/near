@@ -110,6 +110,7 @@ final class NearJobs: ObservableObject {
     /// 换会话 / 断线：旧名单作废
     func clear() {
         if !jobs.isEmpty { jobs = [] }
+        note("")
     }
 
     /// 让引擎停一条任务（人的名义）。nil = 引擎收下了；字符串 = 为什么没送出去

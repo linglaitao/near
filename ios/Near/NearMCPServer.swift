@@ -38,7 +38,7 @@ final class NearMCPServer {
     }
     /// 引擎那边登记时用的完整地址
     var endpoint: String { "http://127.0.0.1:\(port)/mcp" }
-    var isRunning: Bool { listener != nil && port != 0 }
+    var isRunning: Bool { port != 0 }
 
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "near.mcp.server")
@@ -63,6 +63,10 @@ final class NearMCPServer {
     private static let lastPortKey = "near.mcp.port"
 
     func start() {
+        queue.async { self.startOnQueue() }
+    }
+
+    private func startOnQueue() {
         guard listener == nil else { return }
         // **上次成功过的那个无条件排第一。**
         //
@@ -112,13 +116,11 @@ final class NearMCPServer {
             l.newConnectionHandler = { [weak self] conn in
                 self?.accept(conn)
             }
-            l.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard let self, let l, self.listener === l else { return }
                 switch state {
                 case .ready:
-                    // 不抓 `l`：抓了就形成 listener → handler → listener 的环，
-                    // 这个 listener 这辈子都释放不掉
-                    guard let p = self.listener?.port?.rawValue else {
+                    guard let p = l.port?.rawValue else {
                         NSLog("near-mcp: ready 了但拿不到端口，endpoint 会停在 :0")
                         return
                     }
@@ -141,7 +143,8 @@ final class NearMCPServer {
                     }
                 case .failed(let e):
                     NSLog("near-mcp: 端口 \(wanted) 起不来（\(e)），试下一个")
-                    self.listener?.cancel()
+                    self.port = 0
+                    l.cancel()
                     self.listener = nil
                     // **换下一个候选端口重试**。这是 `.any` 改成固定端口之后
                     // 必须补的一步：原来永远不会失败，现在会
@@ -161,9 +164,11 @@ final class NearMCPServer {
     }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
-        port = 0
+        queue.async {
+            self.port = 0
+            self.listener?.cancel()
+            self.listener = nil
+        }
     }
 
     // MARK: 连接

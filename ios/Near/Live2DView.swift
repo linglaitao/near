@@ -199,6 +199,7 @@ struct Live2DView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         if coordinator.parent.bridge?.web === uiView { coordinator.parent.bridge?.web = nil }
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "nearHost")
+        uiView.navigationDelegate = nil
         uiView.stopLoading()
         coordinator.web = nil
     }
@@ -206,22 +207,26 @@ struct Live2DView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         private var recoveredProcess = false
+        private var loadID = ""
+        private var navigation: WKNavigation?
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             guard webView === web else { return }
             isReady = false
-            parent.bridge?.ready = false
+            if parent.bridge?.web === webView { parent.bridge?.ready = false }
             guard !recoveredProcess else { parent.onError("角色页面已中断，请重试"); return }
             recoveredProcess = true
             load(character: parent.character, in: webView)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard webView === web, navigation === self.navigation else { return }
             isReady = false
-            parent.bridge?.ready = false
+            if parent.bridge?.web === webView { parent.bridge?.ready = false }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            guard webView === web, navigation === self.navigation else { return }
             guard (error as NSError).code != NSURLErrorCancelled else { return }
             parent.onError(error.localizedDescription)
         }
@@ -245,12 +250,14 @@ struct Live2DView: UIViewRepresentable {
         }
 
         func load(character: CharacterID, in web: WKWebView) {
+            // 同一 WebView 可经历 A → B → A，单看角色名无法排除第一张页面的迟到消息。
+            loadID = UUID().uuidString
             loadedCharacter = character
             isReady = false
-            parent.bridge?.ready = false
+            if parent.bridge?.web === web { parent.bridge?.ready = false }
             pending.removeAll()
-            guard let url = URL(string: "\(NearSchemeHandler.scheme)://\(NearSchemeHandler.host)/live2d.html?c=\(character.rawValue)") else { return }
-            web.load(URLRequest(url: url))
+            guard let url = URL(string: "\(NearSchemeHandler.scheme)://\(NearSchemeHandler.host)/live2d.html?c=\(character.rawValue)&loadID=\(loadID)") else { return }
+            navigation = web.load(URLRequest(url: url))
         }
 
         func run(_ js: String, in web: WKWebView) {
@@ -270,35 +277,29 @@ struct Live2DView: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             guard message.name == "nearHost",
+                  let web = message.webView, web === self.web, message.frameInfo.isMainFrame,
                   let body = message.body as? [String: Any],
+                  body["loadID"] as? String == loadID,
                   let type = body["type"] as? String else { return }
 
             switch type {
             case "ready":
-                guard let web = message.webView, web === self.web else { return }
                 if let id = body["character"] as? String, id != loadedCharacter?.rawValue { return }
                 recoveredProcess = false
                 isReady = true
                 if parent.bridge?.web === web { parent.bridge?.ready = true }
-                if let id = body["character"] as? String,
-                   let cid = CharacterID(rawValue: id) {
-                    DispatchQueue.main.async { self.parent.onReady(cid) }
-                } else {
-                    DispatchQueue.main.async { self.parent.onReady(self.parent.character) }
-                }
+                parent.onReady(parent.character)
                 // 把攒着的指令放出去
                 let queue = pending
                 pending.removeAll()
                 let motions = (body["motions"] as? [String]) ?? []
                 let exprs = (body["expressions"] as? [String]) ?? []
                 if !motions.isEmpty || !exprs.isEmpty {
-                    DispatchQueue.main.async { self.parent.onMeta?(motions, exprs) }
+                    parent.onMeta?(motions, exprs)
                 }
                 do {
                     web.evaluateJavaScript(Live2DScript.face(parent.faceMode), completionHandler: nil)
-                    if let s = lastSettings {
-                        web.evaluateJavaScript(Live2DScript.config(s), completionHandler: nil)
-                    }
+                    web.evaluateJavaScript(Live2DScript.config(parent.settings), completionHandler: nil)
                     for js in queue {
                         web.evaluateJavaScript(js, completionHandler: nil)
                     }
@@ -307,16 +308,16 @@ struct Live2DView: UIViewRepresentable {
             case "tap":
                 let part = (body["part"] as? String) ?? "body"
                 let count = (body["count"] as? Int) ?? 1
-                DispatchQueue.main.async { self.parent.onTap(part, count) }
+                parent.onTap(part, count)
 
             case "error":
                 let msg = (body["message"] as? String) ?? "未知错误"
-                DispatchQueue.main.async { self.parent.onError(msg) }
+                parent.onError(msg)
 
             case "recovered":
                 // 模型后来画出来了：把那条错误清掉。
                 // 不清的话「角色没加载出来」那张卡会一直压在她上面
-                DispatchQueue.main.async { self.parent.onRecovered?() }
+                parent.onRecovered?()
 
             default:
                 break

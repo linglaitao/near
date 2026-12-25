@@ -14,16 +14,6 @@ import Combine
 ///
 /// wire 上没有 descriptor、没有 codec —— 那些全在引擎自己那侧，
 /// 所以这边只要把 JSON 摆成对的样子就行，不用做任何类型生成。
-///
-/// 一个「这一轮 socket 的代数」的小盒子。
-///
-/// 为什么要个类而不是 `var myGen`：那个值在 `Task` 里写、在
-/// `onTermination` 派生的另一个 `Task` 里读。裸 `var` 被两个闭包捕获就是
-/// 跨任务共享可变状态，Swift 并发会警告，语义上也说不清。
-/// 盒子是引用类型，`let` 捕获住它，`gen` 只在这里写一次、之后只读
-private final class SocketGenBox: @unchecked Sendable {
-    var gen: Int = -1
-}
 
 /// **不许自动跳转。**
 ///
@@ -340,11 +330,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             onMain { [weak self] in self?.droppedNoSink += 1 }
             return
         }
-        onMain { [weak self] in self?.eventsDelivered += 1 }
-        if Thread.isMainThread {
+        guard !Task.isCancelled else { return }
+        let generation = bindingLock.withLock { bindingGeneration }
+        onMain { [weak self] in
+            guard let self, self.bindingLock.withLock({ self.bindingGeneration == generation }) else { return }
+            self.eventsDelivered += 1
             sink(event)
-        } else {
-            DispatchQueue.main.async { sink(event) }
         }
     }
 
@@ -677,6 +668,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private static let blindRoundsLimit = 4
     /// 一轮对话正在跑：这期间 socket 归它，重连别来抢
     private var streaming = false
+    private var streamOwner: String?  // 与 bindingGeneration 共用锁，旧轮收尾不能释放新轮
     /// 最近一次 provider 调用失败的原因（`finish` 分片里那个）。
     ///
     /// **只是留个证，不影响流的生死** —— 引擎自己会重试，
@@ -1247,16 +1239,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                              images: [EngineImage],
                              requestId: String) -> AsyncThrowingStream<ChatService.Piece, any Error> {
         AsyncThrowingStream { continuation in
-            // **这一轮 socket 的代数，装在盒子里。**
-            // `onTermination` 那个闭包要用它判断「我关的是不是自己那条」，
-            // 声明在 Task 里面的话那个闭包看不见（作用域出不去）；
-            // 用裸 `var` 又是跨任务共享可变状态。盒子是引用类型，捕获得住
-            let genBox = SocketGenBox()
-            let generation = bindingLock.withLock { bindingGeneration }
+            let generation = bindingLock.withLock {
+                streamOwner = requestId
+                streaming = true
+                return bindingGeneration
+            }
             let task = Task {
                 do {
-                    // 这一轮 socket 归我们，重连别来抢（收尾时会放开 streaming）
-                    streaming = true
+                    try Task.checkCancellation()
                     resetTools()
                     guard let t = target else {
                         setConnection(.offline)
@@ -1289,7 +1279,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     if socket == nil || socket?.state != .running {
                         try await openSocket(t)
                     }
-                    genBox.gen = socketGen
+                    try Task.checkCancellation()
+                    try withBinding(generation) {}
                     // **正文订阅跟着 socket 代数走。**
                     //
                     // `observeEvent` 是一条**纯被动无限流**：Host 侧没有任何
@@ -1326,23 +1317,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                                           note: "后台任务名单流没开起来")
                         }
                     }
-                    // 审批走这条。它开不起来不该把整轮对话带走 ——
-                    // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
-                    do {
-                        if eventsStreamId == nil {
+                    // 保留原来的两次订阅机会，已有订阅直接复用。
+                    for _ in 0..<2 {
+                        guard eventsStreamId == nil else { break }
+                        try Task.checkCancellation()
+                        do {
                             try await openEventStream()
+                        } catch {
+                            recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
                         }
-                    } catch {
-                        recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
-                    }
-                    // 审批走这条。它开不起来不该把整轮对话带走 ——
-                    // 但要在未知事件里留一条，不然就是「审批永远不弹」且查不出原因
-                    do {
-                        if eventsStreamId == nil {
-                            try await openEventStream()
-                        }
-                    } catch {
-                        recordUnknown("$events/open", raw: ["error": "\(error)"], note: "事件流没开起来")
                     }
                     setConnection(.connected)
 
@@ -1350,6 +1333,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     let reqId = requestId
                     let content = Self.promptContent(text: text, images: images)
                     func postPrompt(_ sid: String) async throws {
+                        try Task.checkCancellation()
                         try withBinding(generation) {}
                         _ = try await rpc("session/prompt", args: [
                             "request": [
@@ -1401,21 +1385,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 } catch EngineChatError.unauthorized {
                     // cookie 过期了（引擎重启但端口复用，token 换了）。
                     // 把绑定和 cookie 一起清掉，下一轮重新握。
-                    self.boundAuth = nil
-                    self.authCookie = ""
-                    try? self.withBinding(generation) { self.sessionId = nil }
-                    self.setConnection(.connecting)
+                    if !Task.isCancelled {
+                        try? self.withBinding(generation) {
+                            self.boundAuth = nil
+                            self.authCookie = ""
+                            self.sessionId = nil
+                        }
+                        self.setConnection(.connecting)
+                    }
                     continuation.finish(throwing: EngineChatError.unauthorized)
                 } catch {
                     // 通道类的错才说「断了」。引擎回的业务错误（会话没了、参数不对）
                     // 说明连接是好的，报断开只会误导
-                    if Self.isConnectionFailure(error) {
+                    if !Task.isCancelled, Self.isConnectionFailure(error) {
                         self.setConnection(.reconnecting(attempt: 1))
                     }
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { [weak self] term in
+            continuation.onTermination = { [weak self] _ in
                 // **这一轮收尾时不要关 socket。**
                 //
                 // 以前这里无条件把连接关掉，有两个后果：
@@ -1427,17 +1415,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 //      （框架内建自愈），**正文那条没人补** —— 表现就是
                 //      「界面还在、消息不来了」，或者忽然显示断开。
                 //
-                // 所以这里只做两件：取消这一轮的读循环、必要时发中断。
-                // socket 的生命周期交给引擎状态（`connect` / `disconnect`），
-                // 不跟轮次绑在一起
+                // 停止按钮独自负责 session/cancel，切屏取消读流时不应中断引擎任务。
                 task.cancel()
-                let interrupted = { if case .cancelled = term { return true }; return false }()
-                Task {
+                Task { @MainActor in
                     guard let self else { return }
-                    if interrupted { await self.interrupt() }
-                    // 这一轮完了，把空闲通道接回来。
-                    // 连接**没**被关掉的话，`connect()` 里的 `channelLive` 会拦住重复连
-                    self.streaming = false
+                    let ownsStream = self.bindingLock.withLock {
+                        guard self.streamOwner == requestId else { return false }
+                        self.streamOwner = nil
+                        self.streaming = false
+                        return true
+                    }
+                    guard ownsStream else { return }
                     self.syncObserveStream()
                     self.connect()
                 }
@@ -1607,6 +1595,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 停止中 / 结算 / 移除）后推一帧 `{type:"rows", jobs:[…]}`，整份替换。
     /// 跟 `$events` 一样挂在 `remote.mux` 上：socket 一断就得重开。
     private func openJobsStream(_ t: (base: String, token: String), sessionId: String) async throws {
+        let (generation, current) = bindingLock.withLock { (bindingGeneration, self.sessionId) }
+        let connection = socketGen
+        guard current == sessionId, !Task.isCancelled else { throw CancellationError() }
         if let old = jobsStreamId {
             jobsStreamId = nil
             try? await sendFrame(["type": "cancel", "streamId": old])
@@ -1619,8 +1610,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             "payload": ["args": ["request": ["sessionId": sessionId]]]
         ]
         try await sendFrame(frame)
-        jobsStreamId = streamId
-        jobsStreamGen = socketGen
+        do {
+            try Task.checkCancellation()
+            guard socketGen == connection else { throw CancellationError() }
+            try withBinding(generation) {
+                jobsStreamId = streamId
+                jobsStreamGen = connection
+            }
+        } catch {
+            try? await sendFrame(["type": "cancel", "streamId": streamId])
+            throw error
+        }
     }
 
     private func cancelJobsStream() {
@@ -1635,6 +1635,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     /// 一条 `job/list` 的帧。`rows` 是整份替换；`end` 是流被服务端结束
     private func handleJobsFrame(_ obj: [String: Any]) {
+        guard let streamID = obj["streamId"] as? String, streamID == jobsStreamId else { return }
+        let generation = bindingLock.withLock { bindingGeneration }
         let kind = obj["type"] as? String ?? ""
         if kind == "end" {
             if let sid = obj["streamId"] as? String, sid == jobsStreamId { jobsStreamId = nil }
@@ -1642,13 +1644,19 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
         if kind == "error" {
             jobsStreamId = nil
-            Task { @MainActor in NearJobs.shared.note("job/list 出错") }
+            Task { @MainActor in
+                guard bindingLock.withLock({ bindingGeneration == generation }), jobsStreamId == nil else { return }
+                NearJobs.shared.note("job/list 出错")
+            }
             return
         }
         guard kind == "item", let value = obj["value"] as? [String: Any] else { return }
         guard (value["type"] as? String) == "rows",
               let rows = value["jobs"] as? [[String: Any]] else { return }
-        Task { @MainActor in NearJobs.shared.apply(rows) }
+        Task { @MainActor in
+            guard bindingLock.withLock({ bindingGeneration == generation }), streamID == jobsStreamId else { return }
+            NearJobs.shared.apply(rows)
+        }
     }
 
     // 用户终端独占一条连接，关闭时不打断聊天事件流。
@@ -2503,6 +2511,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         if let afterSeq { req["afterSeq"] = afterSeq }
 
         let value = try await rpc("session/wait", args: ["request": req], base: t.base)
+        try Task.checkCancellation()
+        guard bindingLock.withLock({ sessionId == sid }) else { throw CancellationError() }
         guard let obj = value as? [String: Any] else { return (0, false) }
         let output = obj["output"] as? [String: Any] ?? [:]
         let records = output["records"] as? [[String: Any]] ?? []
@@ -2567,6 +2577,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         idleStreak += 1
                         if idleStreak >= 2 {
                             _ = try? await self.waitForOutput(sessionId: sid, afterSeq: cursor())
+                            guard !Task.isCancelled else { return }
                             self.onMain { onIdle() }
                             return
                         }
@@ -2963,6 +2974,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// `seenSeqs` 会兜住重叠那几条，不会上两遍屏
     private func repairGap(sessionId: String, from: Int, to: Int) async {
         guard !gapRepairing else { return }
+        let (generation, current) = bindingLock.withLock { (bindingGeneration, self.sessionId) }
+        guard current == sessionId else { return }
         gapRepairing = true
         defer { gapRepairing = false }
         guard let t = target, !sessionId.isEmpty else { return }
@@ -2980,7 +2993,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     "maxMessages": max(8, min(60, to - from + 1))
                 ]]
             )
-            guard let value = reply.value as? [String: Any],
+            guard !Task.isCancelled, bindingLock.withLock({ bindingGeneration == generation }),
+                  let value = reply.value as? [String: Any],
                   let records = value["records"] as? [[String: Any]] else { return }
             var fed = 0
             for record in records {
@@ -3181,36 +3195,18 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         liveReason.removeAll()
     }
 
-    /// 流被外层取消时发的中断。
-    ///
-    /// **以前这里是一句 `_ = try?`**：界面显示已停，引擎那侧还在跑工具、
-    /// 还在改文件，失败一个字都不留 —— 最容易被当成「她装没听见」的一类。
-    /// 现在统一走 `cancelTurn()`（同一个动作只留一个出口），失败原因
-    /// **两头都留**：诊断页记一笔，界面也能拿到（`lastCancelFailure`）。
-    private func interrupt() async {
-        let why = await cancelTurn()
-        guard let why else { return }
-        recordUnknown("cancel/not-sent", raw: ["why": why],
-                      note: "流被取消时中断没送出去，引擎可能还在跑")
-        onMain { [weak self] in self?.lastCancelFailure = why }
-    }
-
     /// 最近一次「中断没送出去」的原因。nil = 上一次送出去了。
     ///
     /// 让上层（`AppStore`）能把它摆到界面上，而不是只躺在诊断页的环形缓冲里
     @Published private(set) var lastCancelFailure: String?
 
-    /// **主人按「停止」时真正用的那条。** 跟 `interrupt()` 的区别：
-    /// 它**把失败原因带回来**，界面能说一句「没停掉」。
-    ///
-    /// 为什么必须区分：`interrupt()` 是 `_ = try?`，失败一个字都不留 ——
-    /// 界面已经显示「已停」，引擎那侧还在跑工具、还在改文件，
-    /// 主人以为停了，实际没有。这是最容易被当成「她装没听见」的一类。
-    ///
-    /// - Returns: nil = 引擎确认收到了；字符串 = 为什么没停掉（原文给人看）
+    /// 仅由显式停止触发，主线程在首个挂起点前固定会话，失败同步给诊断和界面。
+    @MainActor
     func cancelTurn() async -> String? {
+        lastCancelFailure = nil
         guard let t = target else { return "引擎没起来" }
-        guard let sid = sessionId, !sid.isEmpty else { return "还没有会话" }
+        let (generation, current) = bindingLock.withLock { (bindingGeneration, sessionId) }
+        guard let sid = current, !sid.isEmpty else { return "还没有会话" }
         do {
             _ = try await rpc("session/cancel",
                               args: ["request": ["sessionId": sid]],
@@ -3218,6 +3214,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             return nil
         } catch {
             let msg = (error as? EngineChatError)?.errorDescription ?? error.localizedDescription
+            guard bindingLock.withLock({ bindingGeneration == generation }), !Task.isCancelled else { return nil }
+            recordUnknown("cancel/not-sent", raw: ["why": msg], note: "停止没送出去，引擎可能还在跑")
+            lastCancelFailure = msg
             return msg
         }
     }
@@ -3228,6 +3227,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         guard let socket = socket else { throw EngineChatError.socketClosed }
         while !Task.isCancelled {
             let message = try await socket.receive()
+            try Task.checkCancellation()
             self.framesRead += 1
             // 引擎发的是 text 帧；.data 也收着，属于防御
             let data: Data
@@ -3254,7 +3254,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 handleJobsFrame(obj)
                 continue
             }
-            if let streamId, !streamId.isEmpty, let mine = observeStreamId, streamId != mine {
+            if let streamId, !streamId.isEmpty, streamId != observeStreamId {
                 recordUnknown("other-stream/\(kind)", raw: obj, note: "streamId \(streamId)")
                 continue
             }
@@ -3355,11 +3355,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                             self.lastGapFrom = from
                             // **不 await 它。** 回补是旁路：这一帧照常往下走，
                             // 补回来的那几条会经同一个 reducer 落地（seq 去重兜底）
-                            Task { @MainActor [weak self] in
-                                // **`sessionId` 在这层是可选属性，要拆开** ——
-                                // 直接传会报 `value of optional type 'String?' must be unwrapped`
-                                guard let sid = self?.sessionId, !sid.isEmpty else { return }
-                                await self?.repairGap(sessionId: sid, from: from, to: to)
+                            if let sid = bindingLock.withLock({ sessionId }), !sid.isEmpty {
+                                Task { @MainActor [weak self] in
+                                    await self?.repairGap(sessionId: sid, from: from, to: to)
+                                }
                             }
                         }
                         followCursor = seq

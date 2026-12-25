@@ -14,23 +14,24 @@
 
 不得把这些说成「尚未实现」：
 
-- **iOS 原生 API 接入**（系统能力：手电、日历、提醒事项、定位、通讯录等，`NearSystemAbility.swift` / `NearSystemTools.swift` / `NearAbility.swift`）
+- **iOS 原生 API 接入**（日历、提醒事项、定位、剪贴板等见 `NearSystemAbility.swift` / `NearSystemTools.swift` / `NearAbility.swift`，手电筒走 `Intents.swift` 的 App Intents）
 - **系统音乐控制**（`NearMusicAbility.swift`）
 - **内置浏览器**（`NearBrowser.swift` / `NearBrowserWebView.swift` / `BrowserFullView.swift`，含小窗防闪、收纳成球、地址栏/前进后退/刷新/分享/全屏）
 - **iCTRL 手机操控**（`NearICTRL.swift` + `NearPhoneControl.swift`：本机 `127.0.0.1:8200` 的加密 RPC；前台守卫只看前台 App/屏幕尺寸/锁屏；一次性截图帧 `frame`；坐标校验；掉线不重放）
-- **NearTunnel 自研操控引擎第一阶段**（`ios/NearTunnel/` NetworkExtension packet tunnel + `NearTunnelPanel.swift`，「测试本机连接」；RSD/HID 配对注入尚未实现，当前触摸仍走 iCTRL）
+- **NearTunnel 第一阶段**（`ios/NearTunnel/` 的 NetworkExtension packet tunnel）。设置 → 操控手机 → 高级诊断 → 测试 VPN 端口（`PhoneControlPage.swift` / `NearTunnelPanel.swift`）只测本机配对端口。RSD 配对和 HID 注入尚未接入，触摸仍走 iCTRL。
 - **人格与视觉**：Live2D 角色（`Live2DView.swift` / `Live2DBridge.swift` / `Resources/web/live2d.js`）、直播间主题（`StudioDesktop.swift` / `StudioTheme.swift`）、默认主题（`Theme.swift`）；Live2D 陀螺仪已砍掉
-- **消息渲染系统**：黑白灰配色 + `MessageMarkdown.swift` / `MessageBlocks.swift`（Markdown、表格、代码块、SwiftMath 公式、图片视频、清单卡、流式排版、多模型共用）；AI 附件用 `ReplyFile.swift` / `ReplyFileCard.swift`
-- **语音**：输入 = `NearEar.swift`（SFSpeechRecognizer 优先 + 伶鹊 ASR 云端回退 `LingqueInput.swift`）；朗读 = `NearSystemAbility.swift`（伶鹊 TTS 优先 + AVSpeechSynthesizer 系统回退，非 Siri 音色）
+- **消息渲染系统**（`MessageMarkdown.swift` / `MessageBlocks.swift`）支持 Markdown、表格、代码块、SwiftMath 公式、图片视频、清单卡和流式排版。AI 附件由 `EngineEventReducer.swift`、`ReplyFile.swift` 和 `ReplyFileCard.swift` 处理。HTTP(S) 链接可打开，可读的工作区文件和内嵌数据可预览或分享，失效引用显示读取失败。
+- **语音输入**优先使用系统识别（`NearEar.swift`），配置伶鹊且密钥可用时支持云端回退（`LingqueInput.swift`）。**朗读**按 `VoicePage.swift` / `VoiceAPI.swift` 选择服务，支持 OpenAI 兼容接口、MiniMax 和伶鹊。未配置或请求失败时可回退到系统朗读（`NearSystemAbility.swift`）。
 - **系统入口**：App Intents / 快捷指令（`Intents.swift`，含连续语音、Ask Near、任务进度 `near://tasks`）、Siri 指定会话（`ShortcutSessionPage.swift`）
-- **后台与系统级 UI**：后台音频保活（`BackgroundKeeper.swift`）、后台回复本地通知（`Notifier.swift`）、Live Activity / 灵动岛（`NearLiveActivity.swift` / `NearWidget/`）、画中画任务小窗（`TaskPiP.swift`）
+- **后台运行**由 `BackgroundKeeper.swift` 按任务状态和本地偏好尝试通过音频维持，时长由 iOS 决定。已接入本地通知（`Notifier.swift`）、实时活动、灵动岛、小组件（`NearLiveActivity.swift` / `ios/NearWidget/`）和画中画任务小窗（`TaskPiP.swift`）。
+- **任务跟踪**（`TaskDesk.swift` / `TaskDeskView.swift` / `TaskReport.swift`）支持保存断点、回到前台补读已选会话、检查验收记录和整理经验。验收记录仍需核对原件。
 - **工作台**（`WorkbenchView.swift` / `WorkbenchTerminal.swift`）：终端连接、文件浏览、浏览器、改动记录、上下文管理
 - **构建**：GitHub Actions（`.github/workflows/ios.yml`，macos-15-intel）出未签名 ipa；另有 `tools/preflight.mjs` 静态预检
 
 ## 3. 现有架构与模块边界
 
 ```
-ios/Near/             SwiftUI App 源码（约 90 个 Swift 文件）
+ios/Near/             SwiftUI App 源码
   NearApp.swift       入口
   RootView.swift      主界面路由 / 深链 / 快捷指令入口（ShortcutEntry）
   ChatView.swift      聊天页（消息列表、输入栏、麦克风、附件、执行卡、浏览器小窗）
@@ -49,9 +50,9 @@ ios/Near/             SwiftUI App 源码（约 90 个 Swift 文件）
   Theme.swift / StudioTheme.swift / StudioDesktop.swift / Live2DView.swift  主题与角色
 ios/NearWidget/      小组件 / 灵动岛扩展
 ios/NearTunnel/      NetworkExtension packet tunnel 扩展
-ios/Resources/web/   Live2D 运行库与网页资源（编译时由 workflow 填充）
-ios/project.yml      XcodeGen 配置（部署目标 iOS 16.0）
-web/                 网页层（chat.html/js、app.js、characters.js 等）
+ios/Resources/web/   已入库的 Live2D 页面、脚本和模型，构建时 workflow 再复制其他资源
+ios/project.yml      XcodeGen 配置（主应用和 NearTunnel 最低 iOS 16.0，NearWidget 最低 16.2）
+仓库根目录            网页层（chat.html、chat.js、app.js、characters.js 等）
 tools/preflight.mjs  静态预检（源码文本断言）
 更新清单.md          每次改动/打包的记录（最新在最上面）
 路线图.md / 项目汇总.md / 引擎接口地图.md / 设置项清单.md  项目事实文档
@@ -66,7 +67,7 @@ tools/preflight.mjs  静态预检（源码文本断言）
 
 ## 4. 代码规范
 
-- 语言：Swift 5/6；最低部署 **iOS 16.0** —— 不要用 16.4+/17+ 才有的 API（例：`.monospaced()` 要换成 `.font(.system(.body, design: .monospaced))`）。
+- 主应用最低部署 **iOS 16.0**。较新的 API 需做可用性判断并提供降级路径。例如，`Text.monospaced()` 需要 iOS 16.4，改用 `.font(.system(.body, design: .monospaced))`。`Font.monospaced()` 在 iOS 16.0 可用。
 - 并发：UI 状态在 `@MainActor`；嵌套函数修改 `@MainActor` 属性要标 `@MainActor`；异步回包必须校验会话/轮次身份，防止旧任务污染新会话；Task 要可取消且取消后不再写入。
 - 资源：`AVAudioSession` 用完释放；定时器/观察者/delegate 要清理；WebKit 页面等就绪再调用。
 - 命名与风格：沿用现有注释风格（中文说明「为什么」），不写无意义注释。

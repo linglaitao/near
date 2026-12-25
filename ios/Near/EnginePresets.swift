@@ -126,7 +126,7 @@ final class EnginePresets: ObservableObject {
                                    broken: text("broken"))
             }
             presets = list
-            if let def = list.first(where: { $0.isDefault }) { defaultId = def.id }
+        defaultId = list.first(where: { $0.isDefault })?.id ?? ""
             lastError = nil
         } catch {
             lastError = Self.describe(error)
@@ -136,6 +136,8 @@ final class EnginePresets: ObservableObject {
     /// 读这一屏那条会话在跑哪个 preset（会话投影）
     func refreshSession(_ id: String) async {
         guard !id.isEmpty else { sessionId = ""; return }
+        guard let app = AppStore.shared, app.sessionId == id else { return }
+        let generation = app.sessionGeneration
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else { return }
         do {
@@ -145,10 +147,12 @@ final class EnginePresets: ObservableObject {
                 endpoint: "session/projections",
                 args: ["request": ["sessionId": id]]
             )
-            guard let value = reply.value as? [String: Any],
+            guard !Task.isCancelled, generation == app.sessionGeneration, app.sessionId == id,
+                  let value = reply.value as? [String: Any],
                   let values = value["values"] as? [String: Any] else { return }
             sessionId = (values["agentPreset"] as? String) ?? ""
         } catch {
+            guard !Task.isCancelled, generation == app.sessionGeneration, app.sessionId == id else { return }
             lastError = Self.describe(error)
         }
     }

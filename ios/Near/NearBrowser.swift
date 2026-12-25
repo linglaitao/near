@@ -85,7 +85,10 @@ final class NearBrowser: NSObject, ObservableObject {
     @Published private(set) var backAvailable = false
     @Published private(set) var forwardAvailable = false
     private var observations: [NSKeyValueObservation] = []
-    private let lock = NSLock()
+    // 单个 WebView 会复用。只有本次 load 返回的导航对象可以确认这次打开的结果。
+    private var pendingOpen: WKNavigation?
+    private var openFinished = false
+    private var openError: String?
     /// 聊天页右下角那个小窗用的页面快照（照鱼袋 `BrowserThumbnail`）
     @Published private(set) var thumbnail: UIImage?
     /// 上一张快照的灰度指纹 —— 画面没变就不赋值（详见 `takeThumbnail`）
@@ -202,24 +205,28 @@ final class NearBrowser: NSObject, ObservableObject {
     // MARK: - AI 操作提示（鱼袋的 presence）
 
     private var agentClearTask: Task<Void, Never>?
+    private var actionID = 0
 
     /// AI 开始一个浏览器动作
     @MainActor
-    func beginAgent(_ action: String) {
+    private func beginAgent(_ action: String) -> Int {
+        actionID &+= 1
         agentBusy = true
         agentAction = action
         agentClearTask?.cancel()
         agentClearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            try? await Task.sleep(nanoseconds: 22_000_000_000)
             guard !Task.isCancelled else { return }
             self?.agentBusy = false
             self?.agentAction = nil
         }
+        return actionID
     }
 
     /// AI 一次动作结束：留着提示一会儿（它多半还会接着读）
     @MainActor
-    func endAgent() {
+    private func endAgent(_ id: Int) {
+        guard id == actionID else { return }
         agentClearTask?.cancel()
         agentClearTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -377,6 +384,10 @@ final class NearBrowser: NSObject, ObservableObject {
 
           window.__nearIndex = function () {
             var out = [];
+            // 清掉上一轮的编号，否则滚出视口的旧元素会抢占新清单里相同的号。
+            document.querySelectorAll('[data-near-idx]').forEach(function (el) {
+              el.removeAttribute('data-near-idx');
+            });
             var nodes = document.querySelectorAll(SEL);
             for (var i = 0; i < nodes.length; i++) {
               var el = nodes[i];
@@ -571,20 +582,29 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 打开一个地址。回一句话（人话，给模型看）。**会等页面加载完**
     @MainActor
     func open(_ raw: String) async -> String {
-        beginAgent("open")
-        defer { endAgent() }
+        let result = await openResult(raw)
+        return result.message
+    }
+
+    typealias ActionResult = (message: String, failed: Bool)
+
+    @MainActor
+    func openResult(_ raw: String) async -> ActionResult {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "地址是空的" }
+        guard !text.isEmpty else { return ("地址是空的", true) }
         // 只认 http/https —— `file://` 能读本地文件，`javascript:` 能执任意脚本，
         // 这两个都不是「让模型看看这个网页」该走的路
         var s = text
         if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
             s = "https://" + s
         }
-        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(),
+        guard let u = URL(string: s), u.host?.isEmpty == false, let scheme = u.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
-            return "只支持 http / https，这个地址没打开：\(text)"
+            return ("只支持 http / https，这个地址没打开：\(text)", true)
         }
+        guard !Task.isCancelled else { return ("打开页面已取消", true) }
+        let action = beginAgent("open")
+        defer { endAgent(action) }
         let w = webView()
         // **加载前先挂进窗口**：不进窗口的 WebView 拿不到真实视口，
         // 页面里的 `innerWidth` 是 0，注入脚本会把所有元素跳过（模型看到空清单）
@@ -594,14 +614,23 @@ final class NearBrowser: NSObject, ObservableObject {
         let wantsDesktop = Self.asksForDesktop(u) ?? false
         w.customUserAgent = wantsDesktop ? Self.safariDesktopUserAgent : nil
         desktopMode = wantsDesktop
-        let nav = w.load(URLRequest(url: u))
-        _ = nav
-        // 等加载完（或超时）。**不用轮询 isFinished** ——
-        // `load()` 之后 `isLoading` 要下一帧才变 true，立刻判会误以为已完成
-        let ok = await waitUntilLoaded(w, timeout: 20)
-        guard web === w else { return "页面已关闭" }
-        if !ok {
-            return "打开 \(u.absoluteString) 超时了（20 秒）。页面可能很重，或者网不通"
+        guard let nav = w.load(URLRequest(url: u)) else { return ("无法开始加载页面", true) }
+        pendingOpen = nav
+        openFinished = false
+        openError = nil
+        defer { if pendingOpen === nav { pendingOpen = nil } }
+        // 失败和取消也会让 isLoading 变为 false，只有 didFinish 才算成功。
+        for _ in 0..<80 {
+            if pendingOpen !== nav || openFinished || openError != nil { break }
+            do { try await Task.sleep(nanoseconds: 250_000_000) }
+            catch { return ("打开页面已取消", true) }
+        }
+        guard !Task.isCancelled, web === w, pendingOpen === nav else {
+            return ("页面已关闭或已切换", true)
+        }
+        if let openError { return ("页面加载失败：" + openError, true) }
+        guard openFinished else {
+            return ("打开 \(u.absoluteString) 超时了（20 秒）。页面可能很重，或者网不通", true)
         }
         // **`load()` 之后 `title` / `url` 不一定马上有值** ——
         // `web.url` 是同步的，`title` 要等 `didFinish`。这里两个都读一遍，
@@ -616,13 +645,15 @@ final class NearBrowser: NSObject, ObservableObject {
         // 观察了会把整张聊天页 body 拖下来重算（之前已经栽过一次）
         pageOpenTick &+= 1
         NotificationCenter.default.post(name: .nearBrowserDidOpen, object: nil)
-        return "打开了 \(t.isEmpty ? now : t)\n\(now)"
+        return ("打开了 \(t.isEmpty ? now : t)\n\(now)", false)
     }
 
     @MainActor
     private func waitUntilLoaded(_ w: WKWebView, timeout: Int) async -> Bool {
         for _ in 0..<(timeout * 4) {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            do { try await Task.sleep(nanoseconds: 250_000_000) }
+            catch { return false }
+            guard web === w else { return false }
             if !w.isLoading { return true }
         }
         return !w.isLoading
@@ -633,6 +664,14 @@ final class NearBrowser: NSObject, ObservableObject {
     /// 关闭当前网页，保留站点数据和登录状态。
     @MainActor
     func closePage() {
+        pendingOpen = nil
+        actionID &+= 1
+        agentClearTask?.cancel()
+        agentClearTask = nil
+        agentBusy = false
+        agentAction = nil
+        pointerSample = nil
+        desktopMode = false
         observations.removeAll()
         web?.stopLoading()
         web?.navigationDelegate = nil
@@ -695,33 +734,36 @@ final class NearBrowser: NSObject, ObservableObject {
         } else {
             return []
         }
-        beginAgent("read")
-        defer { endAgent() }
+        let action = beginAgent("read")
+        defer { endAgent(action) }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearIndex ? window.__nearIndex() : null") { v, _ in
                 cont.resume(returning: v)
             }
         }
+        guard !Task.isCancelled, web === w else { return [] }
         return value as? [[String: Any]] ?? []
     }
 
     // MARK: 动作
 
-    /// 点一个号。**点完不立刻读** —— 框架改 DOM 是异步的
+    /// 点一个号。返回错误原因，nil 表示成功。框架改 DOM 是异步的，点完等一拍再读。
     @MainActor
-    func click(idx: Int) async -> String {
+    func click(idx: Int) async -> String? {
         // **没打开过页面就说「先 open」**，别为一次错误的调用白建一个 WebView。
         // 模型照着「点 3 号」直接来是常见情况 —— 那时候它还没 open
         guard let w = web else {
             return "还没打开任何页面。先用 browser_open 打开一个网址"
         }
-        beginAgent("click")
-        defer { endAgent() }
+        guard !Task.isCancelled else { return "点击已取消" }
+        let action = beginAgent("click")
+        defer { endAgent(action) }
         let value: Any? = await withCheckedContinuation { cont in
             w.evaluateJavaScript("window.__nearClick ? window.__nearClick(\(idx), \(VisualTheme.isStudio)) : null") { v, _ in
                 cont.resume(returning: v)
             }
         }
+        guard !Task.isCancelled, web === w else { return "页面已关闭或操作已取消" }
         guard let d = value as? [String: Any] else {
             return "执行脚本失败（注入脚本没跑？先 open 一个页面）"
         }
@@ -730,26 +772,22 @@ final class NearBrowser: NSObject, ObservableObject {
         }
         showPointer(d, pressed: true)
         // 等一拍再回报：点击多半会触发路由跳转 / 请求
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        let t = w.title ?? ""
-        let now = w.url?.absoluteString ?? ""
-        onMain {
-            if !t.isEmpty { self.title = t }
-            if !now.isEmpty { self.url = now }
-        }
-        let label = t.isEmpty ? now : t
-        return "点了 \(idx) 号。现在在：\(label)"
+        do { try await Task.sleep(nanoseconds: 600_000_000) }
+        catch { return "点击后等待已取消" }
+        guard web === w else { return "点击后页面已关闭" }
+        return nil
     }
 
-    /// 往一个输入框里填字
+    /// 往一个输入框里填字。返回错误原因，nil 表示成功。
     @MainActor
-    func type(idx: Int, text: String) async -> String {
+    func type(idx: Int, text: String) async -> String? {
         // 同 `click`：没打开过页面就别白建 WebView
         guard let w = web else {
             return "还没打开任何页面。先用 browser_open 打开一个网址"
         }
-        beginAgent("type")
-        defer { endAgent() }
+        guard !Task.isCancelled else { return "输入已取消" }
+        let action = beginAgent("type")
+        defer { endAgent(action) }
         // 走 JSON 编码塞进去，别自己拼引号 —— 文本里有引号就会把脚本拼坏
         guard let data = try? JSONSerialization.data(withJSONObject: [text]),
               let arr = String(data: data, encoding: .utf8) else {
@@ -762,6 +800,7 @@ final class NearBrowser: NSObject, ObservableObject {
                 cont.resume(returning: v)
             }
         }
+        guard !Task.isCancelled, web === w else { return "页面已关闭或操作已取消" }
         guard let d = value as? [String: Any] else {
             return "执行脚本失败（注入脚本没跑？先 open 一个页面）"
         }
@@ -769,7 +808,7 @@ final class NearBrowser: NSObject, ObservableObject {
             return "填 \(idx) 号失败：\(d["why"] as? String ?? "找不到元素")"
         }
         showPointer(d, pressed: false)
-        return "往 \(idx) 号填了 \(text.count) 个字"
+        return nil
     }
 }
 
@@ -788,11 +827,28 @@ final class NearBrowser: NSObject, ObservableObject {
 // 就投递到主线程，这里再显式 `onMain` 一遍是防万一（成本几十微秒）
 extension NearBrowser: WKNavigationDelegate {
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard web === webView else { return }
+        if navigation !== pendingOpen { pendingOpen = nil }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard web === webView, navigation === pendingOpen else { return }
+        openError = error.localizedDescription
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard web === webView, navigation === pendingOpen else { return }
+        openError = error.localizedDescription
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         Task { @MainActor in self.applyPointerTheme() }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard web === webView else { return }
+        if navigation === pendingOpen { openFinished = true }
         let t = webView.title ?? ""
         let now = webView.url?.absoluteString ?? ""
         var d = false
@@ -815,7 +871,11 @@ extension NearBrowser: WKNavigationDelegate {
             webView.customUserAgent = desktop ? Self.safariDesktopUserAgent : nil
             onMain { if self.desktopMode != desktop { self.desktopMode = desktop } }
         }
-        decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow, preferences)
+        // 有 preferences 的回调优先，必须在这里也经过同一条导航规则。
+        decideNavigationPolicy(for: navigationAction) { policy in
+            let download = policy == .allow && navigationAction.shouldPerformDownload
+            decisionHandler(download ? .download : policy, preferences)
+        }
     }
 
     /// **主人从菜单切换 电脑版 / 移动版**。记到站点上并重载当前页
@@ -833,8 +893,8 @@ extension NearBrowser: WKNavigationDelegate {
     @MainActor
     func reload() async {
         guard let w = web, w.url != nil else { return }
-        beginAgent("reload")
-        defer { endAgent() }
+        let action = beginAgent("reload")
+        defer { endAgent(action) }
         w.reload()
         _ = await waitUntilLoaded(w, timeout: 15)
     }
@@ -843,8 +903,8 @@ extension NearBrowser: WKNavigationDelegate {
     @MainActor
     func goBack() async {
         guard let w = web, w.canGoBack else { return }
-        beginAgent("back")
-        defer { endAgent() }
+        let action = beginAgent("back")
+        defer { endAgent(action) }
         w.goBack()
         _ = await waitUntilLoaded(w, timeout: 15)
     }
@@ -854,9 +914,8 @@ extension NearBrowser: WKNavigationDelegate {
     ///
     /// `decisionHandler` 是同步契约，不能扔进 `Task` 里再调 ——
     /// 那样 WebKit 会认为「你没响应」直接取消导航
-    func webView(_ webView: WKWebView,
-                 decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    private func decideNavigationPolicy(for navigationAction: WKNavigationAction,
+                                        decisionHandler: (WKNavigationActionPolicy) -> Void) {
         let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
         if scheme == "http" || scheme == "https" || scheme == "about" {
             decisionHandler(.allow)
