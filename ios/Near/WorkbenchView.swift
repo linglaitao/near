@@ -97,7 +97,7 @@ private struct WorkspaceFiles: View {
             Section(directory.lastPathComponent) {
                 if !error.isEmpty { Text(error) }
                 if error.isEmpty && entries.isEmpty { Text("文件夹为空") }
-                ForEach(entries, id: \.self) { url in
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, url in
                     if url.hasDirectoryPath {
                         NavigationLink {
                             WorkspaceFiles(directory: url)
