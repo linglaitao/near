@@ -8,19 +8,33 @@ private enum PluginStaging {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
+        try Task.checkCancellation()
+        if files.isUbiquitousItem(at: url) {
+            let status = try url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+            if status.ubiquitousItemDownloadingStatus == .notDownloaded {
+                do { try files.startDownloadingUbiquitousItem(at: url) }
+                catch { throw EngineStateFailure("iCloud 下载失败，请在「文件」中下载后重试：\(error.localizedDescription)") }
+            }
+        }
         let root = URL(fileURLWithPath: home, isDirectory: true)
             .deletingLastPathComponent().appendingPathComponent(".plugins", isDirectory: true)
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
             throw EngineStateFailure("导入目录不能是符号链接")
         }
-        let isZIP = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true
-        let name = UUID().uuidString.lowercased() + (isZIP ? ".zip" : "")
-        let target = root.appendingPathComponent(name, isDirectory: !isZIP)
+        var staged: URL?
         var coordinationError: NSError?
         var failure: Error?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { source in
             do {
+                // 等文件提供商交付后再判类型和大小，避免把云端占位文件当成空 ZIP。
+                let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                guard directory || url.pathExtension.lowercased() == "zip" else {
+                    throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
+                }
+                let name = UUID().uuidString.lowercased() + (directory ? "" : ".zip")
+                let target = root.appendingPathComponent(name, isDirectory: directory)
+                staged = target
                 var bytes = 0, count = 0
                 func stage(_ item: URL, to destination: URL, depth: Int) throws {
                     try Task.checkCancellation()
@@ -51,10 +65,14 @@ private enum PluginStaging {
             } catch { failure = error }
         }
         if let error = failure ?? coordinationError {
-            try? files.removeItem(at: target)
+            if let staged { try? files.removeItem(at: staged) }
+            if failure == nil {
+                throw EngineStateFailure("无法读取插件，请在「文件」中确认已下载且可访问：\(error.localizedDescription)")
+            }
             throw error
         }
-        return target
+        guard let staged else { throw EngineStateFailure("文件提供商未交付插件，请下载后重试") }
+        return staged
     }
 
     static func remove(_ url: URL) async {
@@ -65,7 +83,7 @@ private enum PluginStaging {
 /// 页面离开时不重发安装请求。重进页面从引擎读取未启用的包，也能继续启用。
 @MainActor
 final class NearPluginImport: ObservableObject {
-    struct Package: Identifiable {
+    struct Package: Identifiable, Equatable {
         var id: String { name }
         let name: String
         let version: String
@@ -91,8 +109,9 @@ final class NearPluginImport: ObservableObject {
     @Published private(set) var report: String?
     @Published private(set) var warning: String?
     @Published private(set) var failed = false
-    @Published private var loading = false
-    var busy: Bool { progress != nil || loading }
+    @Published private var refreshID: UUID?
+    var refreshing: Bool { refreshID != nil }
+    var busy: Bool { progress != nil || refreshing }
 
     private func request(_ method: String, _ args: [String: Any] = [:]) async throws -> Any {
         guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
@@ -109,38 +128,74 @@ final class NearPluginImport: ObservableObject {
     }
 
     func refresh() async {
-        guard !busy else { return }
+        // 快速退出再进入时，旧页面的 .task 可能尚未退出。新页面可以接管读取，不能打断安装。
+        guard progress == nil else { return }
         await reload()
     }
 
+    private nonisolated static func packages(_ value: Any) async throws -> [Package] {
+        try Task.checkCancellation()
+        guard let rows = value as? [[String: Any]] else {
+            throw EngineStateFailure("引擎返回的安装包清单无效")
+        }
+        return try rows.compactMap { row in
+            try Task.checkCancellation()
+            return Package(row)
+        }
+    }
+
     private func reload() async {
-        loading = true
-        defer { loading = false }
+        guard !Task.isCancelled else { return }
+        let id = UUID()
+        refreshID = id
+        defer { if refreshID == id { refreshID = nil } }
+        let base = NearEngine.shared.baseUrl
+        let token = NearEngine.shared.token
         do {
-            guard let rows = try await request("listBundles") as? [[String: Any]] else {
-                throw EngineStateFailure("引擎返回的安装包清单无效")
+            let value = try await request("listBundles")
+            let rows = try await Self.packages(value)
+            guard !Task.isCancelled, refreshID == id else { return }
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新插件")
             }
-            bundles = rows.compactMap(Package.init)
-            warning = nil
+            if bundles != rows { bundles = rows }
+            if warning != nil { warning = nil }
         } catch {
-            guard !Task.isCancelled else { return }
-            bundles = []
+            guard !Task.isCancelled, refreshID == id else { return }
+            if !bundles.isEmpty { bundles = [] }
             warning = "无法读取安装包 · " + error.localizedDescription
         }
         await NearPluginList.shared.refresh()
     }
 
+    // 通用数据类型也能被选中。非 ZIP 必须确认是目录，不能先下载任意大文件再拒绝。
+    nonisolated static func validateSelection(_ url: URL) async throws {
+        if url.pathExtension.lowercased() == "zip" || url.hasDirectoryPath { return }
+        // 有的文件提供商交付的目录 URL 没有尾斜杠。
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
+        }
+    }
+
     func install(_ url: URL) async {
-        guard !busy else { return }
-        progress = "正在读取 " + url.lastPathComponent
+        // 文件选择器关闭时可能触发页面重读。确认过的安装优先，结束后统一回读两份清单。
+        guard progress == nil else { return }
+        progress = "正在下载或读取 " + url.lastPathComponent
+        if refreshing { refreshID = nil }
         defer { progress = nil }
         var staged: URL?
         do {
-            guard let base = NearEngine.shared.baseUrl else { throw EngineStateFailure("请先启动引擎") }
+            guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
+                throw EngineStateFailure("请先启动引擎")
+            }
             let path = try await PluginStaging.copy(url, home: NearEngine.shared.dshHomePath)
             staged = path
             try Task.checkCancellation()
-            guard NearEngine.shared.baseUrl == base else { throw EngineStateFailure("引擎已重启，请重新导入") }
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请重新导入")
+            }
             progress = "正在安装 " + url.lastPathComponent
             let id = UUID().uuidString.lowercased()
             let answer: Any
@@ -150,6 +205,10 @@ final class NearPluginImport: ObservableObject {
                 ])
             } catch is URLError {
                 // 原请求可能仍在引擎中安装依赖。只等相同 requestId，不再安装一次。
+                try Task.checkCancellation()
+                guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                    throw EngineStateFailure("引擎已重启，请刷新清单确认结果")
+                }
                 progress = "正在向引擎核对安装结果"
                 answer = try await request("waitForInstall", ["requestId": id])
             }

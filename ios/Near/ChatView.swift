@@ -191,7 +191,12 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) + 38 : stageH + 58)
     }
-    private var topInset: CGFloat { studioTheme ? 5 : 24 }
+    private var floatingRoleHeight: CGFloat { min(96, max(64, H * 0.11)) }
+    private var topInset: CGFloat {
+        // 首条消息能完整露出来。留白随内容滚走，不从列表视口扣掉角色高度。
+        if chatZoom && store.showCharacter { return floatingRoleHeight + 12 }
+        return studioTheme ? 5 : 24
+    }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -271,7 +276,7 @@ struct ChatView: View {
                 // 这里再发一次就是同一个动作走两遍：bumpTouch 连加两次，
                 // 戳两下就跳到「别摸啦」，看着像她莫名其妙发脾气。
                 // （`Live2DScript.face` 那边会同步把 `nativeTap` 关掉，让网页接管）
-                if store.faceMode || studioTheme { return }
+                if store.faceMode || studioTheme || chatZoom { return }
                 // 全身模式下 WebView 不接触摸（`allowsHitTesting(isFace)`），
                 // 摸她这条只能由原生补 —— 判据跟网页 `stampPart` 保持一致
                 guard p.y > Screen.top + 56, p.y < stageH * 0.62 else { return }
@@ -586,6 +591,15 @@ struct ChatView: View {
             }
         }
         .clipped().modifier(StudioWindow(animateOpening: false))
+        .overlay(alignment: .topTrailing) {
+            if chatZoom && store.showCharacter {
+                StudioStage(store: store, characterOnly: true)
+                    .frame(width: floatingRoleHeight, height: floatingRoleHeight)
+                    .padding(.top, 30).padding(.trailing, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private var jineBar: some View {
@@ -612,9 +626,11 @@ struct ChatView: View {
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
             if store.showCharacter {
+                // 全屏只收起舞台占位。同一份 Live2D 悬在消息层上，滑动、点链接都交给下方列表。
                 characterLayer
-                    .opacity(compactStage ? 0 : 1)
+                    .opacity(isLandscape && !chatZoom ? 0 : 1)
                     .allowsHitTesting(!compactStage)
+                    .accessibilityHidden(compactStage)
                     .zIndex(3)
             }
 
@@ -740,8 +756,8 @@ struct ChatView: View {
         let cardW: CGFloat = min(Screen.width - 24, stageH * 1.75)
         let cardH: CGFloat = stageH
         let cardRadius: CGFloat = 22
-        let side: CGFloat = isFace ? faceSide : cardW
-        let boxH: CGFloat = isFace ? faceSide : cardH
+        let boxH = chatZoom ? floatingRoleHeight : (isFace ? faceSide : cardH)
+        let side = isFace ? boxH : (chatZoom ? boxH * cardW / cardH : cardW)
 
         // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
         let shape: AnyShape = isFace
@@ -753,13 +769,13 @@ struct ChatView: View {
             // 圆脸底下先垫一层渐变圆，跟设置页那个预览一模一样。
             // Live2D 的 canvas 是透明底，之前聊天页光秃秃一个圆浮在白背景上，
             // 脸边上什么都没有；设置页那圈浅蓝底 + 投影才是看着"精致"的原因
-            if isFace {
+            if isFace && !chatZoom {
                 Circle()
                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: side, height: side)
                     .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
-            } else {
+            } else if !chatZoom {
                 // **大形态那块「方块」**：上半屏一张圆角卡片，角色就住在这块里。
                 // 以前是全屏透明立绘、下沿渐变淡出；现在收进方形卡片里（像 Muse /
                 // 苹果的半屏 sheet）：24 边距 + 30 圆角 + 底下一点投影
@@ -792,7 +808,7 @@ struct ChatView: View {
             .frame(width: side, height: boxH)
             .overlay(
                 shape.stroke(isFace ? Palette.borderCool : Palette.hairline.opacity(0.45),
-                             lineWidth: isFace ? 2.5 : 1)
+                             lineWidth: chatZoom ? 0 : (isFace ? 2.5 : 1))
                     // 这层描边盖在 WebView 上面，Shape 的默认命中区是整块 path 内部 ——
                     // 不关掉的话手指全被它吃掉，WebView 一条触摸都收不到。
                     // 表现和「跟手坏了」一模一样，特别容易误判
@@ -819,12 +835,12 @@ struct ChatView: View {
             // pointerdown，触摸能进到那个 WebView，跟手和摸头就都由网页自己处理，
             // 原生一条都不用发。外面再挡一层的话手指永远到不了她身上
             // （之前「完全不跟手指」就卡在这里）。她只占中间一个小圆，挡不住多少滚动
-            .allowsHitTesting(isFace)
+            .allowsHitTesting(isFace && !chatZoom)
 
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // 大形态：卡片贴在安全区下面一点（以前立绘贴 Screen.top*0.55，现在穿进卡片里了）
-        .padding(.top, stageTop)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom ? .topTrailing : .top)
+        .padding(.trailing, chatZoom ? 12 : 0)
+        .padding(.top, chatZoom ? Screen.top + 52 : stageTop)
     }
 
     @ViewBuilder

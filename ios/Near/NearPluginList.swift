@@ -50,9 +50,9 @@ struct NearPlugin: Identifiable, Equatable {
     }
 
     /// 状态一行：把 `fiberPhase` 翻成人话。**引擎没给就写「未知」，不猜**
-    var stateLine: String {
+    func stateLine(expanded: Bool) -> String {
         if fiberPhase == "failed" {
-            let why = diagnostic?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let why = expanded ? (diagnostic ?? "") : String(diagnostic?.prefix(180) ?? "")
             return why.isEmpty ? "起不来（引擎没给原因）" : "起不来：\(why)"
         }
         switch fiberPhase {
@@ -75,7 +75,8 @@ final class NearPluginList: ObservableObject {
     static let shared = NearPluginList()
 
     @Published private(set) var plugins: [NearPlugin] = []
-    @Published private(set) var loading = false
+    @Published private var loadID: UUID?
+    var loading: Bool { loadID != nil }
     @Published private(set) var lastError: String?
 
     private init() {}
@@ -85,12 +86,14 @@ final class NearPluginList: ObservableObject {
     /// **不给 `_request`**：这个接口参数是空数组，多发一个 `_request` 键
     /// 会被 typert 的 strict 校验挡掉（`session/modelCatalog` 上栽过同一个坑）
     func refresh() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
+        guard !Task.isCancelled else { return }
+        let id = UUID()
+        loadID = id
+        defer { if loadID == id { loadID = nil } }
 
         guard let base = NearEngine.shared.baseUrl,
               let token = NearEngine.shared.token else {
+            plugins = []
             lastError = "引擎没跑，插件清单读不到"
             return
         }
@@ -101,16 +104,35 @@ final class NearPluginList: ObservableObject {
                 endpoint: "pluginManager/listPlugins",
                 args: [:]
             )
-            let rows = (reply.value as? [[String: Any]]) ?? []
-            plugins = rows.compactMap(Self.parseOne)
-            lastError = plugins.isEmpty ? "引擎回了清单，但里面一条都没有" : nil
+            let rows = try await Self.parse(reply.value)
+            guard !Task.isCancelled, loadID == id else { return }
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新插件")
+            }
+            if plugins != rows { plugins = rows }
+            let error = rows.isEmpty ? "引擎回了清单，但里面一条都没有" : nil
+            if lastError != error { lastError = error }
         } catch {
+            guard !Task.isCancelled, loadID == id else { return }
+            if !plugins.isEmpty { plugins = [] }
             lastError = "清单拉不到：\(Self.describe(error))"
         }
     }
 
+    // Swift 5.9 下非隔离的异步函数在通用执行器处理整份回包，主线程只接收显示模型。
+    private nonisolated static func parse(_ value: Any) async throws -> [NearPlugin] {
+        try Task.checkCancellation()
+        guard let rows = value as? [[String: Any]] else {
+            throw EngineStateFailure("引擎返回的插件清单无效")
+        }
+        return try rows.compactMap { row in
+            try Task.checkCancellation()
+            return parseOne(row)
+        }
+    }
+
     /// 一条 → `NearPlugin`。**纯函数**，好测
-    static func parseOne(_ row: [String: Any]) -> NearPlugin? {
+    nonisolated static func parseOne(_ row: [String: Any]) -> NearPlugin? {
         guard let entryId = row["entryId"] as? String, !entryId.isEmpty else { return nil }
         let moduleName = (row["moduleName"] as? String) ?? ""
         let meta = row["meta"] as? [String: Any]
@@ -123,7 +145,7 @@ final class NearPluginList: ObservableObject {
             // 真缺了说明版本对不上 —— 那时候「显示成已启用」比显示成停用更危险
             enabled: (row["enabled"] as? Bool) ?? false,
             fiberPhase: row["fiberPhase"] as? String,
-            diagnostic: (row["diagnostic"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            diagnostic: (row["diagnostic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
             patchId: (row["patchId"] as? String) ?? ""
         )
     }
@@ -131,7 +153,7 @@ final class NearPluginList: ObservableObject {
     /// `title` / `description` 两种形状：纯字符串，或 `{en: "…", zh: "…"}`。
     ///
     /// 字典里优先 `zh` 再 `en` —— 主人要中文；都没有就取第一个有值的
-    static func localized(_ any: Any?) -> String? {
+    nonisolated static func localized(_ any: Any?) -> String? {
         if let s = any as? String, !s.isEmpty { return s }
         guard let d = any as? [String: Any], !d.isEmpty else { return nil }
         for key in ["zh", "zh-Hans", "zh-CN", "en"] {

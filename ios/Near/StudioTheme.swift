@@ -226,11 +226,14 @@ struct StudioTitleBar: View {
 
 struct StudioStage: View {
     @ObservedObject var store: AppStore
+    var characterOnly = false
 
     @ObservedObject private var browser = NearBrowser.shared
     @AppStorage("near.studio.activity") private var activity = true
 
-    var body: some View { scene }
+    var body: some View {
+        if characterOnly { character } else { scene }
+    }
 
     private var scene: some View {
         GeometryReader { proxy in
@@ -240,7 +243,8 @@ struct StudioStage: View {
                     .aspectRatio(348.0 / 227, contentMode: .fill)
                     .frame(width: size.width, height: size.height)
                     .clipped()
-                if store.showCharacter {
+                // JINE 最大化后桌面高度为零，停止隐藏舞台的动图播放。
+                if store.showCharacter && size.height > 0 {
                     character.frame(width: size.width, height: size.height, alignment: .bottom)
                 }
             }
