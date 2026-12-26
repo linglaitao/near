@@ -16,6 +16,8 @@ struct MessageBlocks: View {
             }
         }
         .font(font)
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(ink)
         .tint(ink)
     }
@@ -92,7 +94,7 @@ struct MessageBlocks: View {
     }
 
     private func heading(_ level: Int) -> Font {
-        if VisualTheme.isStudio { return font.bold() }
+        if VisualTheme.isStudio { return .studio(level == 1 ? 19 : level == 2 ? 16 : 14, relativeTo: .headline).bold() }
         switch level {
         case 1: return .title2.bold()
         case 2: return .title3.bold()
@@ -187,8 +189,7 @@ private struct MessageMedia: View {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
-                        image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
-                            .accessibilityLabel(Text(verbatim: label))
+                        ChatPicture(image: image, label: label)
                     case .failure: Text("图片未能加载").font(.caption)
                     default: ProgressView().padding(18)
                     }

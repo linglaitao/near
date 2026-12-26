@@ -6,6 +6,51 @@ struct VoiceFailure: LocalizedError {
     var errorDescription: String? { reason }
 }
 
+// 正常以 task-finished 为准。仅当最后的任务帧丢失时，才用逐句回执核实音频是否收全。
+struct LingqueSynthesis {
+    private(set) var audio = Data()
+    private var index = 0
+    private var endedAt = 0
+    private var endedText = ""
+    private var inSentence = false
+    private var awaitingAudio = false
+    private var valid = true
+
+    mutating func result(_ payload: [String: Any]?) {
+        guard valid, !awaitingAudio,
+              let output = payload?["output"] as? [String: Any],
+              let sentence = output["sentence"] as? [String: Any],
+              sentence["index"] as? Int == index else { valid = false; return }
+        switch output["type"] as? String {
+        case "sentence-begin" where !inSentence:
+            inSentence = true
+        case "sentence-synthesis" where inSentence:
+            awaitingAudio = true
+        case "sentence-end" where inSentence:
+            guard let text = output["original_text"] as? String, audio.count > endedAt else {
+                valid = false
+                return
+            }
+            endedText += text
+            endedAt = audio.count
+            index += 1
+            inSentence = false
+        default: valid = false
+        }
+    }
+
+    mutating func append(_ bytes: Data) {
+        if !awaitingAudio { valid = false }
+        awaitingAudio = false
+        audio.append(bytes)
+    }
+
+    func covers(_ text: String) -> Bool {
+        valid && !inSentence && !awaitingAudio && endedAt > 0 && endedAt == audio.count &&
+        endedText.filter { !$0.isWhitespace } == text.filter { !$0.isWhitespace }
+    }
+}
+
 /// 一次合成只读一次配置。换服务、重试或切到下一段都不会混用两家的 Key。
 struct NearVoiceConfig {
     static let lingqueURL = "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
@@ -224,6 +269,21 @@ struct NearVoiceConfig {
             let long = String(repeating: "甲乙。", count: 1250)
             let parts = segments(long)
             guard parts.count > 1, parts.joined() == long else { return ["长文本合成分段缺字"] }
+            var stream = LingqueSynthesis()
+            for (index, text) in ["甲。", "乙。"].enumerated() {
+                func event(_ type: String) -> [String: Any] {
+                    let output: [String: Any] = ["type": type, "sentence": ["index": index], "original_text": text]
+                    return ["output": output]
+                }
+                stream.result(event("sentence-begin"))
+                stream.result(event("sentence-synthesis"))
+                stream.append(binary)
+                guard !stream.covers("甲。乙。") else { return ["伶鹊残句误判为完整音频"] }
+                stream.result(event("sentence-end"))
+                guard stream.covers("甲。乙。") == (index == 1) else { return ["伶鹊分句回执核对失败"] }
+            }
+            stream.append(binary)
+            guard !stream.covers("甲。乙。") else { return ["伶鹊未确认尾音误判为完整音频"] }
             return []
         } catch { return ["语音协议自检失败 · \(error.localizedDescription)"] }
     }

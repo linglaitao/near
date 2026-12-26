@@ -69,7 +69,12 @@ enum MessageMarkdown {
             }
             source = buffer as String
         }
-        return Parser(formulas: formulas).blocks(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        let blocks = Parser(formulas: formulas).blocks(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        // 只有引用定义等不产生可见节点的输入，仍应能读到原文。
+        if blocks.isEmpty, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return [.paragraph([.text(AttributedString(input))], level: 0)]
+        }
+        return blocks
     }
 
     private struct Parser {

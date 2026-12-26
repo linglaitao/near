@@ -379,7 +379,6 @@ final class ShortcutEntry {
                         return
                     }
                     let ear = NearEar.shared
-                    ear.onRecordingStopped = { VoiceActivity.end() }
                     // 后台不等场景激活。音频引擎启动成功也可能没有输入，等到首个非空缓冲才确认。
                     let recording = ear.recordingID
                     for _ in 0..<40 {
@@ -411,9 +410,6 @@ extension RootView {
         Group {
             if visualTheme == VisualTheme.studio.rawValue {
                 studioTabs
-            } else if #available(iOS 26.0, *) {
-                // 往下滚就把底栏收起来，对应之前手写的 chromeHidden
-                baseTabs.tabBarMinimizeBehavior(.onScrollDown)
             } else {
                 baseTabs
             }

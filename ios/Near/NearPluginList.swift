@@ -3,11 +3,7 @@ import Combine
 
 // MARK: - 插件清单（引擎的 `pluginManager/listPlugins`）
 //
-// 路线图第②段最后一件：**插件清单**。以前这页写「引擎不支持」——
-// 那半对：**安装 / 卸载在 iOS 上真不行**（引擎自己给的错是
-// `ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE`：装插件要 fork pnpm，iOS 起不了子进程）。
-// 但**列清单和启停是可以的**，接口一直在（`dsh-plugin-manager` 的
-// `typert.remote-client.js` 里 `pluginManager/listPlugins`）：
+// 安装包和其提供的插件分别列出。这里仅展示插件运行状态。
 //
 //   POST /api/pluginManager/listPlugins   args {}
 //   → [ { entryId, moduleName,
@@ -81,8 +77,6 @@ final class NearPluginList: ObservableObject {
     @Published private(set) var plugins: [NearPlugin] = []
     @Published private(set) var loading = false
     @Published private(set) var lastError: String?
-    /// 装 / 卸在 iOS 上行不行 —— 照引擎原话，不是我们的判断
-    @Published private(set) var installAvailable = true
 
     private init() {}
 
@@ -112,12 +106,6 @@ final class NearPluginList: ObservableObject {
             lastError = plugins.isEmpty ? "引擎回了清单，但里面一条都没有" : nil
         } catch {
             lastError = "清单拉不到：\(Self.describe(error))"
-            // **`ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE` 要单独认**：
-            // 那说明这个 runtime 连列表都不让读（不是我们请求写错了），
-            // 界面上该说「这版引擎不支持」，而不是摆一堆空行让人以为坏了
-            if Self.describe(error).contains("OHOS_PLUGIN_INSTALL_UNAVAILABLE") {
-                installAvailable = false
-            }
         }
     }
 

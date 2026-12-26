@@ -128,6 +128,10 @@ struct StudioDesktop<Tasks: View>: View {
                             Image(systemName: "globe").font(.title2).frame(width: 44, height: 44)
                                 .background(StudioPalette.raised, in: Circle())
                         }.accessibilityLabel("展开浏览器")
+                        .studioContext {
+                            Button("展开浏览器") { browser.folded = false; open(.web) }
+                            Button("关闭小窗") { close(.web) }
+                        }
                         .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     }
                     if menu {
@@ -285,6 +289,8 @@ private struct StudioFrame<Content: View>: View {
 
     var body: some View {
         let rect = pane.frame(in: size, move: translation, resize: resize)
+        // 调整窗口时只改变外框，在松手后一次性更新 WKWebView 的视口。
+        let webSize = pane.frame(in: size).size
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: 4) {
@@ -303,7 +309,10 @@ private struct StudioFrame<Content: View>: View {
                 Button(action: close) { StudioKey(glyph: .close) }.accessibilityLabel("关闭")
             }.frame(height: 26)
                 .background(focused ? Color(hex: 0x323299) : Color(hex: 0x766A92))
-            content().frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            content()
+                .frame(width: pane.id == .web ? max(1, webSize.width - 4) : nil,
+                       height: pane.id == .web ? max(1, webSize.height - 30) : nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
         }
         .frame(width: max(0, rect.width - 4), height: max(0, rect.height - 4))
         .modifier(StudioWindow(animateOpening: false))

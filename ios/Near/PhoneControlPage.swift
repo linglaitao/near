@@ -43,6 +43,12 @@ final class NearICTRLPairing: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .unreachable("还没测")
+    var canPair: Bool {
+        switch phase {
+        case .ready, .failed: return true
+        default: return false
+        }
+    }
     @Published private(set) var host = ICTRLClient.selectedHost
     /// 配对过程中显示「已经等了几秒」—— 卡 90 秒不给反馈，人会以为死了
     @Published private(set) var waitedSeconds = 0
@@ -91,9 +97,28 @@ final class NearICTRLPairing: ObservableObject {
             return
         }
         do {
-            _ = try await ICTRLClient.call(address, method: "device_info", timeout: 5)
+            do {
+                _ = try await ICTRLClient.call(address, method: "device_info", timeout: 5)
+            } catch ICTRLClient.ICTRLError.serverUnreachable {
+                // 冷启动时服务可能已能回答 whoami，但还没准备好处理 RPC。
+                // 只重新验证同一台设备，不重发配对或任何操控动作。
+                try await Task.sleep(nanoseconds: 500_000_000)
+                guard host == address, probeID == token else { return }
+                guard let next = await ICTRLClient.whoami(address, timeout: 3) else {
+                    throw ICTRLClient.ICTRLError.serverUnreachable
+                }
+                guard host == address, probeID == token, !Task.isCancelled else { return }
+                guard let id, !id.isEmpty, next["device_id"] as? String == id else {
+                    phase = .failed("设备身份已变化，请核对服务地址后重新配对")
+                    return
+                }
+                _ = try await ICTRLClient.call(address, method: "device_info", timeout: 8)
+            }
             guard host == address, probeID == token, !Task.isCancelled else { return }
             phase = .paired(device: name ?? saved.deviceName, id: id)
+        } catch ICTRLClient.ICTRLError.serverUnreachable {
+            guard host == address, probeID == token, !Task.isCancelled else { return }
+            phase = .unreachable("已读到设备信息，但 \(address) 在验证时未响应。已保留配对记录，请确认服务仍在运行后重新测试。")
         } catch {
             guard host == address, probeID == token, !Task.isCancelled else { return }
             phase = .failed("控制服务已响应，设备验证失败：" + Self.describe(error))
@@ -101,8 +126,10 @@ final class NearICTRLPairing: ObservableObject {
     }
 
     func pair() async {
-        guard !phase.isPaired else { return }
-        probeID = UUID()
+        guard canPair else { return }
+        let token = UUID()
+        probeID = token
+        let address = host
         phase = .pairing
         waitedSeconds = 0
         // 秒表：纯粹为了让人知道「它还在等，不是死了」
@@ -121,12 +148,17 @@ final class NearICTRLPairing: ObservableObject {
 
         do {
             let creds = try await ICTRLClient.pair(
-                host: host,
+                host: address,
                 clientName: "near",
                 timeout: 90
             )
+            guard probeID == token, address == host else { return }
             phase = .paired(device: creds.deviceName, id: creds.deviceId)
+        } catch ICTRLClient.ICTRLError.serverUnreachable {
+            guard probeID == token, address == host else { return }
+            phase = .unreachable("配对请求未收到 \(host) 的响应，请先测试控制服务。")
         } catch {
+            guard probeID == token, address == host else { return }
             phase = .failed(Self.describe(error))
         }
     }
@@ -266,7 +298,7 @@ struct PhoneControlPage: View {
                             .background(NearPill().fill(Palette.ink))
                     }
                     .buttonStyle(.plain)
-                    .disabled(busy)
+                    .disabled(busy || !pairing.canPair)
                 } else {
                     Button {
                         toast(pairing.forget() ? "钥匙删了，要用得重新配对" : "未删除。请检查操控状态和钥匙串。")

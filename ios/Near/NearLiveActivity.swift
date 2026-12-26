@@ -8,17 +8,23 @@ enum VoiceActivity {
     static let id = "near.continuous.recording"
     private static var current: AnyObject?
 
-    static func begin() throws {
-        guard #available(iOS 18.0, *) else {
-            throw NSError(domain: "Near.Voice", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "后台启动录音需要 iOS 18，请先在 near 内开启连续语音。"])
+    private static var inputTask: Task<Void, Never>?
+
+    static func begin(foreground: Bool = false) throws {
+        if !foreground {
+            guard #available(iOS 18.0, *) else {
+                throw NSError(domain: "Near.Voice", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "后台启动录音需要 iOS 18，请先在 near 内开启连续语音。"])
+            }
         }
+        guard #available(iOS 16.2, *) else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             throw NSError(domain: "Near.Voice", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "请在系统设置中允许 near 显示实时活动，再开启后台录音。"])
         }
-        let state = NearActivityAttributes.ContentState(key: "running", text: "连续语音输入中",
-                                                         phase: "listening", session: "Near")
+        if current != nil { return }
+        let state = NearActivityAttributes.ContentState(key: "running", text: "正在准备麦克风",
+                                                         phase: "preparing", session: "Near", startedAt: Date())
         let activity = try Activity<NearActivityAttributes>.request(
             attributes: NearActivityAttributes(sessionId: id),
             content: ActivityContent(state: state, staleDate: nil), pushType: nil)
@@ -34,8 +40,43 @@ enum VoiceActivity {
         }
     }
 
+    static func observeInput(_ ear: NearEar, name: String) {
+        guard #available(iOS 16.2, *) else { return }
+        inputTask?.cancel()
+        let recording = ear.recordingID
+        inputTask = Task {
+            while !Task.isCancelled, ear.recordingID == recording, ear.continuous {
+                if ear.capturing && ear.receivedInput {
+                    if current == nil, AppVisibility.isForeground { try? begin(foreground: true) }
+                    guard let activity = current as? Activity<NearActivityAttributes> else { return }
+                    var state = activity.content.state
+                    state.session = String(name.prefix(60))
+                    state.phase = "listening"
+                    state.text = "连续语音 · 说完一句自动发送"
+                    await activity.update(ActivityContent(state: state, staleDate: nil))
+                    return
+                }
+                do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+            }
+        }
+    }
+
+    static func playback(_ playing: Bool, recording: UUID) {
+        guard #available(iOS 16.2, *), NearEar.shared.recordingID == recording,
+              let activity = current as? Activity<NearActivityAttributes> else { return }
+        var state = activity.content.state
+        state.phase = playing ? "speaking" : "listening"
+        state.text = playing ? "正在朗读 · 结束后继续听" : "连续语音 · 说完一句自动发送"
+        Task {
+            guard current === activity else { return }
+            await activity.update(ActivityContent(state: state, staleDate: nil))
+        }
+    }
+
     static func end() {
-        guard #available(iOS 18.0, *), let activity = current as? Activity<NearActivityAttributes> else { return }
+        inputTask?.cancel()
+        inputTask = nil
+        guard #available(iOS 16.2, *), let activity = current as? Activity<NearActivityAttributes> else { return }
         current = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
@@ -117,8 +158,11 @@ final class NearLiveActivity {
             }
         }
 
+        let active = current as? Activity<NearActivityAttributes>
+        let start = active?.attributes.sessionId == sid ? active?.content.state.startedAt : nil
         let state = NearActivityAttributes.ContentState(key: key, text: text, phase: phase,
-                                                         session: name.isEmpty ? "Near" : name)
+                                                         session: name.isEmpty ? "Near" : name,
+                                                         startedAt: start ?? Date())
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
         if key == "running" || key == "waiting" {
             if let a = current as? Activity<NearActivityAttributes> {

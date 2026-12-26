@@ -1,12 +1,8 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 「插件」页
-//
-// 这一页以前写的是「引擎不支持」—— 那半对：
-//   · **装 / 卸在 iOS 上真不行**（引擎原话 `ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE`：
-//     装插件要 fork pnpm，iOS 起不了子进程）
-//   · **列清单是可以的**（`pluginManager/listPlugins`），启停也可以
-// 所以这页从「什么都不支持」改成「能看、能启停、不能装」。
+// 一份安装包可提供多个插件。包的启用选择和各插件的有效状态分别从引擎读取。
 //
 // 规矩：**只报引擎说的。** 启停状态用引擎的 `enabled`（含被祖先组关掉的情况），
 // 加载状态用 `fiberPhase`，坏了的原话用 `diagnostic` —— 一个都不自己推。
@@ -16,6 +12,11 @@ struct PluginPage: View {
     var toast: (String) -> Void
 
     @ObservedObject private var list = NearPluginList.shared
+    @ObservedObject private var installer = NearPluginImport.shared
+    @State private var pickingFolder = false
+    @State private var picking = false
+    @State private var selected: URL?
+    @State private var confirming = false
     @State private var expanded: Set<String> = []
     /// 正在启停的那一条（避免连点、也让按钮能转圈）
     @State private var savingId: String?
@@ -24,11 +25,9 @@ struct PluginPage: View {
         VStack(spacing: 18) {
             Color.clear.frame(height: 8)
 
-            // 第一块：这层到底能干什么。**先说清边界**，
-            // 免得主人点了半天才发现「装不了」
-            boundaries
+            importCard
 
-            if list.lastError != nil, list.plugins.isEmpty {
+            if list.lastError != nil {
                 // `errorCard` 是 computed property（没参数），不是函数 ——
                 // 这里原来写成 `errorCard(err)`，编译报
                 // `cannot call value of non-function type 'some View'`
@@ -41,55 +40,100 @@ struct PluginPage: View {
 
             footer
         }
-        .task {
-            // 进页面自动拉一次。`refresh` 自己有重入保护，
-            // 反复进出不会叠请求
-            await list.refresh()
+        .task { await installer.refresh() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: pickingFolder ? [.folder] : [.zip]) { result in
+            switch result {
+            case .success(let url):
+                selected = url
+                confirming = true
+            case .failure(let error):
+                toast(error.localizedDescription)
+            }
+        }
+        .alert("安装「\(selected?.lastPathComponent ?? "")」？", isPresented: $confirming) {
+            Button("取消", role: .cancel) { selected = nil }
+            Button("安装") {
+                guard let url = selected else { return }
+                selected = nil
+                Task { @MainActor in await installer.install(url) }
+            }
+        } message: {
+            Text("仅安装可信来源的插件。引擎可能联网获取依赖，安装后可在此启用。")
         }
     }
 
-    // MARK: 边界
+    // MARK: 本地安装
 
-    private var boundaries: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "info.circle")
-                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline))
-                    .foregroundStyle(Palette.inkSoft)
-                Text("iOS 上能做什么")
+    private var importCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("从文件添加插件")
                     .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
-                Spacer(minLength: 0)
+                Spacer()
+                Button {
+                    Task { @MainActor in await installer.refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("刷新插件")
+                .disabled(installer.busy || list.loading)
             }
-
-            bullet("能看", "引擎里现在有哪些插件、哪些在跑、哪些起不来（含引擎原话）。")
-            bullet("能启停", "改了写回引擎的 profile patch，重启引擎后生效。")
-            bullet("不能装、不能卸",
-                   "装插件要 fork pnpm 跑子进程，iOS 上起不了。引擎自己会回 "
-                   + "ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE —— 这一条不是 App 的限制。")
-            bullet("不能装", "想加插件得连电脑，或者换可以跑 pnpm 的环境。")
+            HStack {
+                pickButton("ZIP 文件", icon: "doc.zipper", folder: false)
+                pickButton("文件夹", icon: "folder", folder: true)
+            }
+            Text("选择含 package.json 的纯 JS 插件，解压前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
+            if let progress = installer.progress {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(progress)
+                }
+            } else if let report = installer.report {
+                Text(report).foregroundStyle(installer.failed ? Palette.failDeep : Palette.ink)
+            }
+            if let warning = installer.warning {
+                Text(warning).foregroundStyle(Palette.failDeep)
+            }
+            ForEach(installer.bundles) { bundle in
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(bundle.name).foregroundStyle(Palette.ink)
+                        Text(bundle.version + (bundle.enabled ? " · 已启用" : " · 未启用"))
+                        if let problem = bundle.problem {
+                            Text(problem).foregroundStyle(Palette.failDeep)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Button(bundle.enabled ? "停用" : "启用") {
+                        Task { @MainActor in await installer.setEnabled(bundle) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(bundle.readOnly || installer.busy || savingId != nil)
+                }
+            }
         }
+        .font(VisualTheme.isStudio ? .studio() : .system(.caption))
+        .foregroundStyle(Palette.dim)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentCard(radius: 20)
         .padding(.horizontal, 16)
     }
 
-    private func bullet(_ head: String, _ body: String) -> some View {
-        HStack(alignment: .top, spacing: 7) {
-            Text("·")
-                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
-                .foregroundStyle(Palette.dimFaint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(head)
-                    .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .semibold))
-                    .foregroundStyle(Palette.inkSoft)
-                Text(body)
-                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
-                    .foregroundStyle(Palette.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func pickButton(_ title: String, icon: String, folder: Bool) -> some View {
+        Button {
+            pickingFolder = folder
+            picking = true
+        } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, minHeight: 32)
         }
+        .buttonStyle(.bordered)
+        .tint(Palette.ink)
+        .disabled(installer.busy || savingId != nil)
     }
 
     // MARK: 清单
@@ -158,7 +202,7 @@ struct PluginPage: View {
                     ))
                     .labelsHidden()
                     .tint(Palette.ink)
-                    .disabled(savingId != nil)
+                    .disabled(savingId != nil || installer.busy)
                 } else {
                     Text("改不动")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
@@ -208,9 +252,7 @@ struct PluginPage: View {
     /// 意思是直接摆在最外层；跟 `session/projections` 那种包一层 `request` 的
     /// 不是一回事（那个接口的参数名就叫 `request`）。包错了引擎会直接拒。
     ///
-    /// **写的是 profile patch，不是当场生效** —— 引擎要重启才重载，
-    /// 所以写完立刻重拉清单，界面显示的还是引擎现在的真状态，
-    /// 再补一句「重启后生效」，别让人以为点了没反应
+    /// 写入 profile patch，按引擎的 application 回报是否需要重启。
     private func toggle(_ p: NearPlugin, to on: Bool) async {
         guard savingId == nil else { return }
         savingId = p.entryId
@@ -221,15 +263,14 @@ struct PluginPage: View {
             return
         }
         do {
-            _ = try await EngineState.shared.httpClient.call(
+            let reply = try await EngineState.shared.httpClient.call(
                 base: base,
                 token: token,
                 endpoint: "pluginManager/setPluginEnabled",
                 args: ["id": p.entryId, "enabled": on]
             )
             await list.refresh()
-            toast(on ? "「\(p.displayName)」已启用 · 重启引擎后生效"
-                     : "「\(p.displayName)」已停用 · 重启引擎后生效")
+            toast(try NearPluginImport.result(reply.value, success: "「\(p.displayName)」" + (on ? "已启用" : "已停用")))
         } catch {
             toast("改不动：\(Self.describe(error))")
         }
@@ -254,7 +295,7 @@ struct PluginPage: View {
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
-                Task { @MainActor in await list.refresh() }
+                Task { @MainActor in await installer.refresh() }
             } label: {
                 Text("再拉一次")
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
@@ -269,8 +310,7 @@ struct PluginPage: View {
     }
 
     private var footer: some View {
-        Text("清单来自 pluginManager/listPlugins。启停写的是 profile patch，重启引擎后生效；"
-             + "被别的组关掉的插件在这里会显示成停用 —— 那是引擎的有效值，不是配错。")
+        Text("下方清单显示引擎当前的有效状态。部分改动需重启引擎后生效，整组停用时组内插件也会显示为停用。")
             .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
             .foregroundStyle(Palette.dimFaint)
             .frame(maxWidth: .infinity, alignment: .leading)

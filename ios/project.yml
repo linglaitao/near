@@ -45,8 +45,18 @@ targets:
       - path: Resources/fixtures
         type: folder
         buildPhase: resources
-      - path: Resources/engine-runtime.zip
-        buildPhase: resources
+    # 在产物里合成本地插件源，原始运行时和用户 profile 保持不变。
+    postBuildScripts:
+      - name: Compose local plugin source
+        inputFiles:
+          - "$(SRCROOT)/Resources/engine-runtime.zip"
+          - "$(SRCROOT)/PluginSource/compose.py"
+          - "$(SRCROOT)/PluginSource/local.mjs"
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/engine-runtime.zip"
+        script: |
+          set -eu
+          python3 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
     dependencies:
       - package: swift-markdown
         product: Markdown

@@ -173,8 +173,12 @@ final class NearEar: ObservableObject {
             if !engine.isRunning {
                 let session = AVAudioSession.sharedInstance()
                 BackgroundKeeper.shared.setRecording(true)
+                // 从锁屏快捷指令启动时，非混音会话会尝试打断其他 App，被 iOS 以
+                // cannotInterruptOthers 拒绝。连发全程沿用允许混音的录放会话。
+                var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth]
+                if continuous { options.insert(.mixWithOthers) }
                 try session.setCategory(.playAndRecord, mode: continuous ? .default : .measurement,
-                                        options: [.defaultToSpeaker, .allowBluetooth])
+                                        options: options)
                 try BackgroundKeeper.shared.activateAudio(session)
                 active = true
             }
@@ -238,8 +242,8 @@ final class NearEar: ObservableObject {
         } catch {
             let e = error as NSError
             NearLog.log("asr", "录音启动失败 \(e.domain) \(e.code)")
-            if (error as NSError).code == 560557684 {
-                fail("系统暂不允许启用麦克风，请结束通话或其他录音后重试（\(e.code)）")
+            if e.code == Int(AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue) {
+                fail("系统不允许打断其他音频，请回到 near 前台重新开启录音（\(e.code)）")
             } else {
                 fail("开不了麦克风：\(error.localizedDescription)")
             }
@@ -356,6 +360,7 @@ final class NearEar: ObservableObject {
         paused = true
         feed?.setPaused(true)
         continuousHint = "正在朗读，结束后继续听"
+        Task { @MainActor [recordingID] in VoiceActivity.playback(true, recording: recordingID) }
         return true
     }
 
@@ -363,6 +368,7 @@ final class NearEar: ObservableObject {
         guard paused else { return }
         paused = false
         feed?.setPaused(false)
+        Task { @MainActor [recordingID] in VoiceActivity.playback(false, recording: recordingID) }
         continuousHint = "正在听，说完一句自动发送"
         if request == nil || !engine.isRunning { restart() }
     }

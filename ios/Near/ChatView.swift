@@ -197,7 +197,7 @@ struct ChatView: View {
     private var stageTop: CGFloat { Screen.top + (store.faceMode ? max(10, CGFloat(store.role.faceTop)) : 8) }
     private var stageBottom: CGFloat {
         if compactStage { return Screen.top + 52 }
-        return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) : stageH) + 58
+        return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) + 38 : stageH + 58)
     }
     private var topInset: CGFloat { studioTheme ? 5 : 24 }
 
@@ -693,7 +693,7 @@ struct ChatView: View {
                     }
                 }
             }
-            .zIndex(2)
+            .zIndex(store.faceMode && !compactStage ? 4 : 2)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
             // 用户只会以为「就是这样设计的」。characterError 这个字段一直没人读
@@ -796,8 +796,7 @@ struct ChatView: View {
 
     /// **小窗 = 一张页面快照**（照鱼袋 `BrowserThumbnail`）。
     ///
-    /// 规格也照它：112×140 的盒子、最多 2.2:1 的瘦长截取、右上角 ✕ 是「关掉预览」
-    /// （不是关页面）、点一下摊开浏览器那一页。
+    /// 112×140 的快照，轻点全屏，长按收纳或关闭预览。
     ///
     /// **只在有页面开着时才有**（`browser.hasPage`）—— 空 WebView 摆个小窗
     /// 只会让主人以为浏览器在跑
@@ -918,19 +917,19 @@ struct ChatView: View {
 
     @ViewBuilder
     private var roleStatus: some View {
-        if compactStage {
+        if compactStage || store.faceMode {
             Button {
                 renameDraft = store.sessionName
                 showRename = true
             } label: {
                 NamePill(title: store.sessionName,
-                         status: faceStatus, working: store.busy)
+                         status: faceStatus.isEmpty ? readiness : faceStatus, working: store.busy)
                     .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("重命名会话")
-            .padding(.leading, 64)
-            .padding(.trailing, 114)
+            .padding(.leading, compactStage ? 64 : 20)
+            .padding(.trailing, compactStage ? 114 : 20)
         } else {
             VStack(spacing: 3) {
                 HStack(spacing: 6) {
@@ -946,7 +945,7 @@ struct ChatView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("重命名会话")
-                    Text(store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中")
+                    Text(readiness)
                         .font(.caption).foregroundStyle(Palette.dim)
                 }
                 Text(faceStatus.isEmpty ? "待命中" : faceStatus)
@@ -969,10 +968,21 @@ struct ChatView: View {
     /// **秒数也挪到这儿了。** 以前它在底部 `statusDock` 那行「正在跑，用时 12 秒」，
     /// 而底部那一行跟输入条挤在一起、跑起来还一直跳 —— 主人说的
     /// 「正在跑跳秒」就是这个。现在只在这儿显示一次，底部那行不再写正在跑
+    private var readiness: String {
+        if !store.showCharacter { return "待命中" }
+        return store.characterError != nil ? "加载失败" : store.characterReady ? "已就绪" : "加载中"
+    }
+
     private var faceStatus: String {
         if ear.recognizingOnDevice && !store.busy { return "iPhone 端上识别中" }
+        if store.stateKey == "waiting" || store.stateKey == "fail" { return store.stateText }
         guard store.busy else { return "" }
-        let head = store.characterPhase == "tool" ? "工作中" : "思考中"
+        let head: String
+        switch store.characterPhase {
+        case "tool": head = "工作中"
+        case "writing": head = "正在回复"
+        default: head = "思考中"
+        }
         // 用时只在引擎真给了时间戳时才写（`elapsedKnown`）；不给就不写，
         // 免得摆个不动的死数字看着像卡死
         guard store.elapsedKnown, store.elapsed > 0 else { return head }
@@ -2198,43 +2208,7 @@ struct ChatView: View {
     /// `scaledToFit` 而不是 `scaledToFill`：fill 会撑出帧外，
     /// 在 ScrollView 里就是横向滚动的怪味
     private func pictureRow(_ m: ChatMessage) -> some View {
-        HStack(spacing: 0) {
-            if m.role == .me { Spacer(minLength: 18) }
-
-            VStack(alignment: m.role == .me ? .trailing : .leading, spacing: 6) {
-                ForEach(Array(m.images.enumerated()), id: \.offset) { index, data in
-                    if data.isEmpty {
-                        CachedSentPicture(request: m.rpcId, index: index)
-                    } else if let ui = UIImage(data: data) {
-                        Image(uiImage: ui)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 210, maxHeight: 250)
-                            .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16, style: .continuous)
-                                    .stroke(Palette.line, lineWidth: 1)
-                            )
-                            .shadow(color: Palette.shadow.opacity(0.06), radius: 7, x: 0, y: 4)
-                            .studioContext {
-                                Button {
-                                    UIPasteboard.general.image = ui
-                                } label: {
-                                    Label("复制图片", systemImage: "doc.on.doc")
-                                }
-                            }
-                    } else {
-                        // 解不出来的字节别静默吞掉：说一声，省得主人以为图没发
-                        Text("这张图读不出来")
-                            .font(.system(.caption))
-                            .foregroundStyle(Palette.failSoft)
-                    }
-                }
-            }
-
-            if m.role == .her { Spacer(minLength: 18) }
-        }
-        .frame(maxWidth: .infinity)
+        MessagePictures(message: m)
     }
 
     /// 她的思考过程。**照 dsh 那套摆法**（`ReasoningRow.tsx`）。
@@ -5020,14 +4994,15 @@ struct MarkdownTableModel {
             if ch == "\\" { escaped = true; continue }
             if ch == "|" { bars += 1 }
         }
-        return bars >= 2
+        return bars >= 1
     }
 
     static func parse(_ raw: String) -> MarkdownTableModel? {
         let lines = raw
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { String($0) }
-            .filter { looksLikeRow($0) }
+            // 范围已经由 Markdown 的 Table 节点确定，短行也要显示。
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         guard !lines.isEmpty else { return nil }
 
         let split = lines.map { splitRow($0) }
@@ -5158,6 +5133,7 @@ struct MarkdownTable: View {
     ///   · 三列但格子偏长 —— 均分后每格只有六七个字，中文会一字一行，
     ///     不如直接摊成「一行一条」，仍然不横滚
     private var useStacked: Bool {
+        if model.rows.isEmpty { return false }
         if model.columnCount >= 4 { return true }
         return model.columnCount == 3 && longestCell > 12
     }

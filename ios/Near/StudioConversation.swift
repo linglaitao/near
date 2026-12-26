@@ -21,9 +21,17 @@ struct StudioConversation: View {
                         ForEach(rows) { row in
                             switch row {
                             case .msg(let message):
-                                Text(message.text).textSelection(.enabled).padding(7)
-                                    .background(StudioBubble(mine: message.role == .me))
-                                    .frame(maxWidth: .infinity, alignment: message.role == .me ? .trailing : .leading)
+                                VStack(alignment: message.role == .me ? .trailing : .leading, spacing: 5) {
+                                    if !message.images.isEmpty { MessagePictures(message: message) }
+                                    ForEach(message.replyFiles) { file in ReplyFileCard(file: file) }
+                                    if !message.text.isEmpty {
+                                        RichText(text: message.text, role: message.role,
+                                                 font: .studio(12, relativeTo: .callout))
+                                            .textSelection(.enabled).padding(7)
+                                            .background(StudioBubble(mine: message.role == .me))
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: message.role == .me ? .trailing : .leading)
                             case .tool(let tool):
                                 DisclosureGroup(tool.text) {
                                     Text([tool.command, tool.result, tool.detail].filter { !$0.isEmpty }.joined(separator: "\n"))

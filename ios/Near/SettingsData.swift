@@ -136,7 +136,7 @@ enum SettingsData {
             SettingGroup(title: "通用", rows: [
                 SettingRow(label: "工作步骤", kind: .sub(go: "transcript"), value: ""),
                 SettingRow(label: "通知", kind: .sub(go: "notify"), value: "已开启"),
-                SettingRow(label: "朗读", kind: .sub(go: "tts"), value: "开 · 中文女声"),
+                SettingRow(label: "朗读", kind: .sub(go: "tts"), value: "自动朗读 · 音色"),
                 SettingRow(label: "语音输入", kind: .sub(go: "stt"), value: "自动"),
                 SettingRow(label: "快捷指令会话", kind: .sub(go: "shortcut"),
                            desc: "Ask Near 快捷指令 / Siri 说的那句发到哪个会话；不选就是当前会话",
@@ -330,9 +330,7 @@ enum SettingsData {
     /// 路由表里有 "plugins" 这个 key —— 它只在 `SettingsView.content`
     /// 的分支走不到时才被用到（比如老版本残留的 URL）
     ///
-    /// 以前这里写「引擎不支持」，那是错的：`pluginManager/listPlugins`
-    /// 一直在，能列清单、能启停；只有**安装/卸载**在 iOS 上真不行
-    /// （装插件要 fork pnpm，引擎自己回 ERR_OHOS_PLUGIN_INSTALL_UNAVAILABLE）
+    /// 本地 ZIP、目录安装及清单都走引擎 pluginManager。
     static let pluginsPage = SettingPage(title: "插件", groups: [
         SettingGroup(rows: [
             SettingRow(label: "MCP 服务", kind: .readonly(value: ""), value: ""),
@@ -578,6 +576,10 @@ enum SettingsData {
         SettingGroup(title: "朗读", rows: [
             SettingRow(label: "朗读开关", kind: .toggle(key: "tts.enabled", on: true),
                        desc: "关闭后停止自动播报和 speak 工具朗读，仍可手动朗读及试听。", value: "开"),
+            SettingRow(label: "自动朗读回复", kind: .toggle(key: "tts.auto", on: false),
+                       desc: "在 near 前台收到完整回复时朗读。需要打开上方朗读开关。", value: "关"),
+            SettingRow(label: "后台自动朗读", kind: .toggle(key: "tts.background", on: true),
+                       desc: "在后台或锁屏时朗读新回复。关闭后仍可接收回复通知。", value: "开"),
             SettingRow(label: "语速", kind: .segment(key: "tts.rate",
                                                     options: ["慢", "标准", "快"], pick: 1),
                        desc: "AVSpeechUtterance 的 rate，不是秒数", value: "标准"),

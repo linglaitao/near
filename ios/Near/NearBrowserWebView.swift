@@ -108,7 +108,7 @@ struct NearBrowserWebView: UIViewRepresentable {
             guard canAdopt else { return }
             guard bounds.width > 0, bounds.height > 0 else { return }
             if web.superview === self, web.frame != bounds {
-                web.frame = bounds
+                UIView.performWithoutAnimation { web.frame = bounds }
             } else if web.superview !== self {
                 adoptIfNeeded()
             }
@@ -124,7 +124,7 @@ struct NearBrowserWebView: UIViewRepresentable {
                 web.frame = bounds
                 addSubview(web)
             } else if web.frame != bounds {
-                web.frame = bounds
+                UIView.performWithoutAnimation { web.frame = bounds }
             }
         }
     }
@@ -163,7 +163,7 @@ private struct ThumbnailCanvas: UIViewRepresentable {
 // MARK: - 聊天页右下角的小窗
 //
 // 照鱼袋 `BrowserThumbnail`：112×140 的盒子、页面快照、点一下摊开浏览器页、
-// 右上角 ✕ 只关预览不关页面。
+// 长按打开操作面板，关闭预览保留页面。
 //
 // **自己观察 NearBrowser、自己起快照循环。** 不能让 ChatView 观察 ——
 // 那 2 秒一次的 `@Published thumbnail` 会把整张聊天页的 body 每次都重算
@@ -178,8 +178,10 @@ struct BrowserThumbView: View {
     /// **停靠位置**（左上角点，屏幕坐标）。nil = 还没拖过 → 默认右下角
     @State private var resting: CGPoint?
     /// 当前手势位移
-    @State private var drag: CGSize = .zero
-    /// 滑到屏幕外、只露一点点
+    @GestureState private var drag: CGSize = .zero
+    @State private var still: UIImage?
+    @State private var showActions = false
+    @State private var openAfterDismiss = false
 
     /// **固定尺寸**（不再按快照图片比例算）。
     ///
@@ -197,45 +199,79 @@ struct BrowserThumbView: View {
         if browser.hasPage && browser.previewShown {
             GeometryReader { geo in
                 if browser.folded {
-                    Button { browser.folded = false } label: {
+                    Button { if !showActions { browser.folded = false } } label: {
                         Image(systemName: "globe").font(.title2)
-                            .foregroundStyle(.white).frame(width: 48, height: 48)
-                            .background(Color.indigo, in: Circle())
-                            .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                            .foregroundStyle(Palette.ink).glassCircle(48)
                     }
                     .buttonStyle(.plain).accessibilityLabel("展开浏览器小窗")
+                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                        Haptics.tap()
+                        showActions = true
+                    })
+                    .accessibilityHint("长按查看小窗操作")
+                    .accessibilityAction(named: "小窗操作") { showActions = true }
                     .padding(14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 } else {
                     thumb(in: geo.size)
-                        .onAppear { browser.watchThumbnail(true) }
+                        .onAppear { still = browser.thumbnail; browser.watchThumbnail(true) }
+                        .onChange(of: browser.thumbnail) { image in
+                            if drag == .zero { still = image }
+                        }
+                        .onChange(of: drag == .zero) { released in
+                            if released { still = browser.thumbnail }
+                        }
                         .onDisappear { browser.watchThumbnail(false) }
                 }
+            }
+            .sheet(isPresented: $showActions, onDismiss: {
+                if openAfterDismiss {
+                    openAfterDismiss = false
+                    if browser.hasPage { onTap() }
+                }
+            }) {
+                VStack(spacing: 14) {
+                    Text(browser.title.isEmpty ? "浏览器" : browser.title)
+                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                    Button { showActions = false; browser.folded = false } label: {
+                        Label("展开小窗", systemImage: "rectangle").frame(maxWidth: .infinity).glassCapsule()
+                    }
+                    Button { openAfterDismiss = true; showActions = false } label: {
+                        Label("全屏浏览", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .frame(maxWidth: .infinity).glassCapsule()
+                    }
+                    Button(role: .destructive) { showActions = false; browser.dismissPreview() } label: {
+                        Text("关闭小窗").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .presentationDetents([.height(270), .large])
+                .presentationDragIndicator(.visible)
             }
         }
     }
 
-    /// 当前位置：隐藏时贴右边缘露一点点；否则 `resting ?? 右下角`，再加手势位移
-    private func origin(in box: CGSize) -> CGPoint {
+    /// 停靠点和全局手势位移分开，避免移动中的局部坐标反过来影响位移。
+    private func origin(in box: CGSize, translation: CGSize) -> CGPoint {
         let home = CGPoint(x: box.width - Self.edge - Self.box.width,
                            y: box.height - Self.edge - Self.box.height)
         let point = resting ?? home
         let base = CGPoint(x: min(max(0, point.x), max(0, box.width - Self.box.width)),
                            y: min(max(14, point.y), max(14, box.height - Self.box.height)))
-        return CGPoint(x: base.x + drag.width, y: base.y + drag.height)
+        return CGPoint(x: base.x + translation.width, y: base.y + translation.height)
     }
 
     @ViewBuilder
     private func thumb(in container: CGSize) -> some View {
-        let p = origin(in: container)
+        let p = origin(in: container, translation: drag)
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         ZStack(alignment: .topLeading) {
             ZStack {
                 Palette.cardSoft
                 // 常驻 UIKit 画面层（见 ThumbnailCanvas）：同一身份、同一张图不重画
-                ThumbnailCanvas(image: browser.thumbnail)
+                ThumbnailCanvas(image: still)
                     .frame(width: Self.box.width, height: Self.box.height)
-                if browser.thumbnail == nil {
+                if still == nil {
                     Image(systemName: "globe")
                         .font(.system(.title3, weight: .light))
                         .foregroundStyle(Palette.dimFaint)
@@ -246,47 +282,33 @@ struct BrowserThumbView: View {
             .overlay(shape.strokeBorder(Palette.hairline.opacity(0.25), lineWidth: 1))
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .contentShape(shape)
-            // **固定几何、不跟着快照变**：`.animation(nil)` 关掉隐式动画，
-            // 免得 2 秒一张的新图走默认的 0.35s 交叉淡入（那就是「一闪一闪」）
-            .transaction { $0.disablesAnimations = true }
             .onTapGesture { Haptics.tap(); onTap() }
-            .highPriorityGesture(dragGesture(container: container))
+            .simultaneousGesture(dragGesture(container: container))
+            .contextMenu {
+                Button(action: onTap) { Label("全屏浏览", systemImage: "arrow.up.left.and.arrow.down.right") }
+                Button { browser.folded = true } label: { Label("收纳为小球", systemImage: "circle") }
+                Button(role: .destructive) { browser.dismissPreview() } label: { Label("关闭小窗", systemImage: "xmark") }
+            }
+            .accessibilityHint("轻点全屏，长按查看小窗操作")
             .offset(x: p.x, y: p.y)
-
-            // ✕ 独立在卡片外（不能被拖动手势吃掉）—— 只关预览，页面还在
-            Button { browser.folded = true } label: {
-                Image(systemName: "minus").font(.caption.bold())
-                    .frame(width: 32, height: 32).background(Palette.card, in: Circle())
+            // 位移和快照都不继承聊天页的隐式动画。
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
             }
-            .buttonStyle(.plain).accessibilityLabel("收纳为小球")
-            .offset(x: p.x + 4, y: p.y - 12)
-            Button {
-                Haptics.tap()
-                NearBrowser.shared.dismissPreview()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Palette.dimSoft)
-                    .frame(width: 32, height: 32)
-                    .background(Palette.card, in: Circle())
-                    .overlay(Circle().strokeBorder(Palette.hairline.opacity(0.2), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-            }
-            .buttonStyle(.plain)
-            .offset(x: p.x + Self.box.width - 36, y: p.y - 12)
-            .accessibilityLabel("关掉小窗")
         }
         .frame(width: container.width, height: container.height, alignment: .topLeading)
         .accessibilityLabel(browser.title.isEmpty ? "浏览器" : "浏览器：" + browser.title)
     }
 
     private func dragGesture(container: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { v in
-                drag = v.translation
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($drag) { value, state, transaction in
+                transaction.animation = nil
+                state = value.translation
             }
             .onEnded { v in
-                let p = origin(in: container)   // 已含 drag
+                let p = origin(in: container, translation: v.translation)
                 let right = p.x >= container.width - Self.peep
                 let left = p.x + Self.box.width <= Self.peep
                 let bottom = p.y >= container.height - Self.peep
@@ -296,17 +318,13 @@ struct BrowserThumbView: View {
                     withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
                         browser.folded = true
                         resting = nil
-                        drag = .zero
                     }
                     return
                 }
                 // 放哪停哪（夹在屏幕内）
                 let nx = min(max(0, p.x), max(0, container.width - Self.box.width))
-                let ny = min(max(0, p.y), max(0, container.height - Self.box.height))
-                withAnimation(Motion.spring(response: 0.26, dampingFraction: 0.82)) {
-                    resting = CGPoint(x: nx, y: ny)
-                    drag = .zero
-                }
+                let ny = min(max(14, p.y), max(14, container.height - Self.box.height))
+                resting = CGPoint(x: nx, y: ny)
             }
     }
 }

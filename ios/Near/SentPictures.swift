@@ -42,10 +42,9 @@ struct CachedSentPicture: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit()
+                ChatPicture(image: Image(uiImage: image))
                     .frame(maxWidth: 210, maxHeight: 250)
-                    .clipShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : 16))
-                    .contextMenu {
+                    .studioContext {
                         Button("复制图片") { UIPasteboard.general.image = image }
                     }
             } else if missing {

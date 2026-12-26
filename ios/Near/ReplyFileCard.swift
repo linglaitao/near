@@ -12,16 +12,16 @@ struct ReplyFileCard: View {
     var body: some View {
         Group {
             if let url = file.webURL {
-                Link(destination: url) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        if file.image {
-                            AsyncImage(url: url) { phase in
-                                if let image = phase.image { picture(image) }
-                                else if phase.error == nil { ProgressView() }
-                            }
+                VStack(alignment: .leading, spacing: 5) {
+                    if file.image {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                ChatPicture(image: image, label: file.name)
+                                    .frame(maxWidth: 235, maxHeight: 260)
+                            } else if phase.error == nil { ProgressView() }
                         }
-                        label("打开链接")
                     }
+                    Link(destination: url) { label("打开链接") }
                 }
             } else {
                 Button {

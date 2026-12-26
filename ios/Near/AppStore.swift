@@ -309,6 +309,7 @@ final class AppStore: ObservableObject {
         resetEngineSession()
         sessionId = row.id
         sessionName = row.displayTitle
+        applyRunState(.idle, elapsedMs: nil)
         // 把「App 这一屏」和「引擎那条会话」绑上：不绑的话发送时会另建一条
         EngineChatService.shared.bindEngineSession(row.id, appSession: row.id)
         viewingEngineHistory = true
@@ -325,6 +326,8 @@ final class AppStore: ObservableObject {
             guard !Task.isCancelled, sessionId == row.id else { return }
             await loadHistoryPage(reset: true)
             guard !Task.isCancelled, sessionId == row.id else { return }
+            // 正文不依赖权限或预设，避免这几次 RPC 把正在生成的回答挡在后面。
+            EngineChatService.shared.ensureFollowing()
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
             guard !Task.isCancelled, sessionId == row.id else { return }
@@ -601,7 +604,7 @@ final class AppStore: ObservableObject {
     // `sheetOpen` 删了。
     //
     // 它原来是「底部弹出面板开着的时候，常亮底栏要让位」的开关，但底栏早就交给
-    // 系统的 `TabView` 了（`RootView:139` 用 `tabBarMinimizeBehavior`），
+    // 系统的 `TabView` 了，
     // 这个值**全项目 0 处读、9 处只写** —— 每次面板开合都白推一次 `@Published`，
     // 让 ChatView 多重算一遍 body。留着是死状态
     /// 往下翻的时候把底栏和输入条收起来，往上翻再浮回来
@@ -888,6 +891,10 @@ final class AppStore: ObservableObject {
         // 以前只在 DEBUG 跑，而主人装的是 Release 包 —— 自检等于没写，
         // 「改没改对」只能靠他自己在手机上试
         selfCheckFailures = EngineEventReducerSelfCheck.run() + NearVoiceConfig.selfCheck()
+        Task { @MainActor [weak self] in
+            let failures = EngineChatService.followSelfCheck()
+            if !failures.isEmpty { self?.selfCheckFailures.append(contentsOf: failures) }
+        }
     }
 
     /// 盯住引擎那几样"真值"，一变就刷新 App 上的显示。
@@ -1340,6 +1347,9 @@ final class AppStore: ObservableObject {
     ///
     /// 除了「历史整片替换」和「乐观更新」这两处，`items` 不许有别的写入口
     private func ingest(_ event: EngineSessionEvent) {
+        // follow 的首屏比历史页更宽。旧记录由向上翻页加载，不能追加在最新一轮下方。
+        // 断线缺口的补包走独立来源，仍交给 reducer 按 seq 去重。
+        if event.source == .snapshot, let seq = event.seq, reducer.maxSeq > 0, seq <= reducer.maxSeq { return }
         // **攒一小会儿再刷**，不要来一个分片就改一次 `items`。
         //
         // 引擎吐正文是一秒几十片，每片都写一次 `@Published items` 的话，
@@ -1349,7 +1359,7 @@ final class AppStore: ObservableObject {
         //
         // 80ms 是折中：视觉上还是流式的，一帧内最多刷一次
         pendingEvents.append(event)
-        if event.type == "turn/end" {
+        if event.type == "turn/end", event.source != .snapshot {
             flushEvents()
             return
         }
@@ -1379,6 +1389,8 @@ final class AppStore: ObservableObject {
     /// 认三种形状：`reasoning-chunks`（批量）、`chunk` 里 `type=reasoning-delta`、
     /// 以及 `content` 里 `type=reasoning` 的 part —— 三种引擎版本都发过
     private static func hasReasoning(_ data: [String: Any]) -> Bool {
+        if data["type"] as? String == "reasoning-chunks",
+           let texts = data["texts"] as? [String], texts.contains(where: { !$0.isEmpty }) { return true }
         if let arr = data["reasoning-chunks"] as? [String], !arr.isEmpty { return true }
         if let chunk = data["chunk"] as? [String: Any],
            (chunk["type"] as? String) == "reasoning-delta" { return true }
@@ -1388,6 +1400,8 @@ final class AppStore: ObservableObject {
 
     /// 有没有正文分片。只看文本，不看工具调用
     private static func hasText(_ data: [String: Any]) -> Bool {
+        if data["type"] as? String == "text-chunks",
+           let texts = data["texts"] as? [String], texts.contains(where: { !$0.isEmpty }) { return true }
         if let chunk = data["chunk"] as? [String: Any],
            (chunk["type"] as? String) == "text-delta",
            let s = chunk["text"] as? String, !s.isEmpty { return true }
@@ -1420,8 +1434,12 @@ final class AppStore: ObservableObject {
             case "tool/call", "tool/result":
                 phase = "tool"
             case "assistant/attempt":
-                if Self.hasReasoning(event.data) { phase = "thinking" }
-                else if Self.hasText(event.data) { phase = "writing" }
+                // 实时帧同时带着先前的推理和正在增长的正文，正文优先。
+                let stream = event.data["stream"] as? [[String: Any]] ?? []
+                if Self.hasText(event.data) || stream.contains(where: Self.hasText) { phase = "writing" }
+                else if Self.hasReasoning(event.data) || stream.contains(where: Self.hasReasoning) { phase = "thinking" }
+            case "step/start":
+                phase = "thinking"
             case "turn/start":
                 phase = "thinking"
             default:
@@ -1429,7 +1447,11 @@ final class AppStore: ObservableObject {
             }
 
             let delta = reducer.feed(event)
-            if event.type == "turn/end", delta.changed { ended = true }
+            if event.type == "turn/end", delta.changed {
+                let reason = event.data["reason"] as? [String: Any]
+                ended = reason?["kind"] as? String == "completed"
+                    && (event.source == .live || belongsToActiveRequest())
+            }
             if !delta.upserts.isEmpty { collected.append(contentsOf: delta.upserts) }
             // **压缩要说一句。** 上下文被删了一截换成摘要 ——
             // 不吭声主人只会觉得「她怎么忘了我刚说过什么」。
@@ -1687,31 +1709,6 @@ final class AppStore: ObservableObject {
         if keyChanged { stateKey = key }
         if stateText != text { stateText = text }
 
-        // **灵动岛 / 桌面小组件跟着这一套走。** key / text / phase 都是上面算好的，
-        // 那边只搬运不编状态（见 NearLiveActivity.swift）。
-        // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
-        // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
-        let detail: String
-        switch state {
-        case .running(let turn) where turn >= 0:
-            detail = reducer.taskTool.map { "执行 " + String($0.prefix(24)) }
-                ?? (characterPhase == "writing" ? "正在回复" : "思考中")
-        case .failed: detail = "失败"
-        case .idle: detail = reducer.taskOutcome ?? "空闲"
-        default: detail = text
-        }
-        let step = state == .running(turnId: -1) ? nil : reducer.taskStep
-        let progress = (step.map { "第\($0)步 · " } ?? "") + detail
-        let liveActivityKey = [key, progress, characterPhase, sessionName, sessionId].joined(separator: "|")
-        if liveActivityLast != liveActivityKey {
-            liveActivityLast = liveActivityKey
-            let ak = key, at = progress, ap = characterPhase, asid = sessionId, anm = sessionName
-            Task { @MainActor in
-                TaskPiP.shared.update(key: ak, title: anm, progress: at)
-                NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)
-            }
-        }
-
         // **用时一律照引擎给的时间来，不做本地秒表。**
         //
         // 主人原话：「别一直数秒按时间来」。
@@ -1736,6 +1733,34 @@ final class AppStore: ObservableObject {
             // 只有"这一轮已经不在跑"的时候才归零 —— 在跑的时候清零会让数字往回跳
             elapsedKnown = false
             if elapsed != 0 { elapsed = 0 }
+        }
+
+        // **灵动岛 / 桌面小组件跟着这一套走。** key / text / phase 都是上面算好的，
+        // 那边只搬运不编状态（见 NearLiveActivity.swift）。
+        // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
+        // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
+        let detail: String
+        switch state {
+        case .running(let turn) where turn >= 0:
+            detail = reducer.taskTool.map { "执行 " + String($0.prefix(24)) }
+                ?? (characterPhase == "writing" ? "正在回复" : "思考中")
+        case .failed: detail = "失败"
+        case .idle: detail = reducer.taskOutcome ?? "空闲"
+        default: detail = text
+        }
+        let step = state == .running(turnId: -1) ? nil : reducer.taskStep
+        let progress = (step.map { "第\($0)步 · " } ?? "") + detail
+        let livePhase = reducer.taskTool != nil ? "tool" : (characterPhase == "tool" ? "thinking" : characterPhase)
+        let liveActivityKey = [key, progress, livePhase, sessionName, sessionId].joined(separator: "|")
+        if liveActivityLast != liveActivityKey {
+            liveActivityLast = liveActivityKey
+            let ak = key, at = progress, ap = livePhase, asid = sessionId, anm = sessionName
+            let generation = sessionGeneration
+            Task { @MainActor in
+                guard self.liveActivityLast == liveActivityKey, self.sessionGeneration == generation else { return }
+                TaskPiP.shared.update(key: ak, title: anm, progress: at)
+                NearLiveActivity.shared.sync(key: ak, text: at, phase: ap, sessionId: asid, name: anm)
+            }
         }
 
         // 角色那侧跟运行态走（表情是本地偏好，但"现在在跑"这件事是引擎说的）。
@@ -2166,6 +2191,10 @@ final class AppStore: ObservableObject {
             prepare = nil
             self.sendNextVoice()
         })
+        if ear.continuous {
+            ear.onRecordingStopped = { VoiceActivity.end() }
+            VoiceActivity.observeInput(ear, name: sessionName)
+        }
     }
 
     func stopContinuousVoice() {
@@ -2446,9 +2475,16 @@ final class AppStore: ObservableObject {
         // 人不在看着屏幕的时候推一条。在看着就不推 —— 那叫打扰
         if case .failed = runState {
             Notifier.shared.failed("这轮没答完，进来看看")
-        } else {
-            deliverReply()
         }
+    }
+
+    // 重连快照可能包含许多历史轮次。只允许补播本机正在等的那轮。
+    private func belongsToActiveRequest() -> Bool {
+        guard let activeRoundID else { return false }
+        for case .msg(let message) in reducer.items.reversed() where message.role == .me {
+            return message.rpcId == activeRoundID
+        }
+        return false
     }
 
     private var handledReply: UUID?
@@ -2456,9 +2492,13 @@ final class AppStore: ObservableObject {
     private func deliverReply() {
         guard let message = lastAssistantMessage(), handledReply != message.id else { return }
         handledReply = message.id
-        guard !AppVisibility.isForeground else { return }
-        Notifier.shared.reply(session: sessionName, preview: message.text, id: message.id)
-        NearSpeaker.shared.say(message.text)
+        let foreground = AppVisibility.isForeground
+        if !foreground {
+            Notifier.shared.reply(session: sessionName, preview: message.text, id: message.id)
+        }
+        let key = foreground ? "tts.auto" : "tts.background"
+        let enabled = UserDefaults.standard.object(forKey: "near." + key) as? Bool ?? !foreground
+        if enabled { NearSpeaker.shared.say(message.text) }
     }
 
     private func lastAssistantText() -> String? { lastAssistantMessage()?.text }
@@ -2667,7 +2707,8 @@ final class AppStore: ObservableObject {
             // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
                 if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn"
-                    || key == "tts.enabled" || key == "statusBar" || key == "bg.always" {
+                    || key == "tts.enabled" || key == "tts.auto" || key == "tts.background"
+                    || key == "statusBar" || key == "bg.always" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
                     return d.bool(forKey: "near." + key)
@@ -2679,6 +2720,7 @@ final class AppStore: ObservableObject {
                     NearNotifyPrefs.set(key, v)
                 }
                 if key == "animOn" || key == "glassOn" || key == "tts.enabled"
+                    || key == "tts.auto" || key == "tts.background"
                     || key == "statusBar" || key == "bg.always" {
                     UserDefaults.standard.set(v, forKey: "near." + key)
                 }

@@ -95,7 +95,7 @@ struct VoicePage: View {
                   apiKind == "lingque" ? "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
                   : (apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech"),
                   $api.address)
-            field("API Key", "sk-…", $api.key, secure: true)
+            field(api.key.isEmpty ? "API Key" : "API Key · 已填写（隐藏）", "sk-…", $api.key, secure: true)
             if apiKind != "lingque" {
                 field("模型", apiKind == "minimax" ? "speech-2.8-hd" : "默认 tts-1，可填兼容模型名", $api.model)
             }
@@ -122,7 +122,7 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
                 Button("试听") {
                     guard saveAPI() else { return }
-                    speaker.say("你好主人，我是这个音色。", manual: true, notice: toast)
+                    speaker.say("你好主人，我是这个音色。", manual: true, audition: true, notice: toast)
                 }
                 .disabled(!loaded)
                 .buttonStyle(.bordered)

@@ -41,6 +41,9 @@ import CoreFoundation
 struct EngineSessionEvent {
 
     let type: String
+    /// 首屏快照和补页仍参与归约，但不能单凭旧 turn/end 触发通知或朗读。
+    enum Source { case live, snapshot, gap }
+    var source: Source = .live
     /// 引擎日志里的序号。历史翻页和实时流靠它去重
     let seq: Int?
     /// 引擎给的时间，**毫秒**（实测 1796821528752）。
@@ -179,6 +182,10 @@ final class EngineEventReducer {
     private(set) var maxSeq: Int = 0
     /// "turn-step" → assistant 气泡在 items 里的下标
     private var assistantAt: [String: Int] = [:]
+    // step 是生成过程的身份。同一步可以提交多条有独立 id 的消息。
+    private var committedReplies: [String: [String: String]] = [:]
+    // 只含附件或推理的消息不能封住这一步后续的正文。
+    private var committedTextSteps: Set<String> = []
     /// callId → 工具行在 items 里的下标
     private var toolAt: [String: Int] = [:]
     /// 这一轮 `turn/start` 的时间（毫秒）
@@ -198,6 +205,8 @@ final class EngineEventReducer {
         seenSeqs = []
         maxSeq = 0
         assistantAt = [:]
+        committedReplies = [:]
+        committedTextSteps = []
         toolAt = [:]
         turnStartMs = nil
         lastEventMs = nil
@@ -257,10 +266,11 @@ final class EngineEventReducer {
     }
 
     private func remember(_ event: EngineSessionEvent) {
-        if event.type == "assistant/attempt" || event.type == "assistant/message" {
+        if event.type == "assistant/attempt" {
             let key = Self.stepKey(event)
-            if let index = liveAt[key] {
-                if event.seq != nil { liveAt.removeValue(forKey: key) }
+            // 保留最后一份实时快照，落盘只含附件时翻页仍有正文。迟到的快照不覆盖成稿。
+            guard event.seq != nil || !committedTextSteps.contains(key) else { return }
+            if event.seq == nil, let index = liveAt[key] {
                 allEvents[index] = event
                 return
             }
@@ -617,9 +627,10 @@ final class EngineEventReducer {
     private func appendAttempt(_ event: EngineSessionEvent,
                                into delta: inout EngineReduceDelta) -> ChatMessage? {
         let key = Self.stepKey(event)
+        guard !committedTextSteps.contains(key) else { return nil }
         let stream = event.data["stream"] as? [[String: Any]] ?? []
 
-        var text = ""
+        var textParts: [Int: String] = [:]
         var thinking = ""
         var files = ReplyFile.parts(in: event.data)
         for entry in stream {
@@ -627,9 +638,10 @@ final class EngineEventReducer {
             case "chunk":
                 if let chunk = entry["chunk"] as? [String: Any] {
                     if let file = ReplyFile(chunk) { files.append(file); continue }
+                    let index = EngineJSON.int(chunk["index"]) ?? 0
                     if (chunk["type"] as? String) == "text-delta",
                        let s = chunk["text"] as? String, !s.isEmpty {
-                        text += s
+                        textParts[index, default: ""] += s
                         continue
                     }
                     if let t = chunk["type"] as? String, t.contains("reason") || t.contains("think"),
@@ -637,10 +649,10 @@ final class EngineEventReducer {
                         thinking += Self.chunkText(chunk)
                         continue
                     }
-                    Self.takeChunk(chunk, text: &text, thinking: &thinking)
+                    Self.takeChunk(chunk, text: &textParts[index, default: ""], thinking: &thinking)
                 }
             case "text-chunks":
-                text += (entry["texts"] as? [String] ?? []).joined()
+                textParts[EngineJSON.int(entry["index"]) ?? 0, default: ""] += (entry["texts"] as? [String] ?? []).joined()
             case "reasoning-chunks":
                 thinking += (entry["texts"] as? [String] ?? []).joined()
             case "tool-call-chunks":
@@ -659,7 +671,18 @@ final class EngineEventReducer {
             }
         }
 
+        let text = Self.joinTextParts(textParts.sorted { $0.key < $1.key }.map(\.value))
         return mergeReply(event, key: key, text: text, thinking: thinking, files: files)
+    }
+
+    /// 同一 index 的 delta 原样拼接。不同正文块要保留行首，否则 Markdown 标记失效。
+    static func joinTextParts(_ parts: [String]) -> String {
+        var result = ""
+        for part in parts where !part.isEmpty {
+            if !result.isEmpty, !result.hasSuffix("\n"), !part.hasPrefix("\n") { result += "\n" }
+            result += part
+        }
+        return result
     }
 
     private func mergeReply(_ event: EngineSessionEvent, key: String, text: String,
@@ -687,20 +710,20 @@ final class EngineEventReducer {
     /// 结构 { turn, step, message:{content:[…]}, stream:[…], usage? }
     private func appendWholeMessage(_ event: EngineSessionEvent,
                                     into delta: inout EngineReduceDelta) -> ChatMessage? {
-        let key = Self.stepKey(event)
+        let step = Self.stepKey(event)
         let message = event.data["message"] as? [String: Any] ?? [:]
         let raw = message["content"] ?? event.data["content"]
         let content = raw as? [[String: Any]] ?? []
         let files = ReplyFile.parts(in: event.data)
 
-        var text = raw as? String ?? ""
+        var parts = (raw as? String).map { [$0] } ?? []
         var thinking = ""
         for part in content {
             switch part["type"] as? String {
             case "text":
                 let s = part["text"] as? String ?? ""
                 if s.isEmpty { break }
-                text += s
+                parts.append(s)
             case "reasoning":
                 // **推理内容在这儿，不在 `reasoning-delta` chunk 里。**
                 //
@@ -723,7 +746,30 @@ final class EngineEventReducer {
                 continue
             }
         }
-        return mergeReply(event, key: key, text: text, thinking: thinking, files: files)
+        let id = (message["id"] ?? event.data["id"]) as? String
+        let identity = id.flatMap { $0.isEmpty ? nil : "id:\($0)" }
+            ?? event.seq.map { "seq:\($0)" } ?? "current"
+        let key = committedReplies[step]?[identity] ?? (committedReplies[step] == nil ? step : "\(step)/\(identity)")
+        var text = Self.joinTextParts(parts)
+        if let stream = event.data["stream"] as? [[String: Any]] {
+            var indexed: [Int: String] = [:]
+            for entry in stream {
+                let chunk = entry["chunk"] as? [String: Any] ?? entry
+                let index = EngineJSON.int(chunk["index"]) ?? 0
+                switch chunk["type"] as? String {
+                case "text-chunks": indexed[index, default: ""] += (chunk["texts"] as? [String] ?? []).joined()
+                case "text-delta": indexed[index, default: ""] += Self.chunkText(chunk)
+                default: continue
+                }
+            }
+            let full = Self.joinTextParts(indexed.sorted { $0.key < $1.key }.map(\.value))
+            // 落盘消息可能只含预览。仅当同一条记录的流确实补全该前缀时才采用它。
+            if text.isEmpty || full.hasPrefix(text) { text = full }
+        }
+        guard let reply = mergeReply(event, key: key, text: text, thinking: thinking, files: files) else { return nil }
+        committedReplies[step, default: [:]][identity] = key
+        if !text.isEmpty { committedTextSteps.insert(step) }
+        return reply
     }
 
 
@@ -1262,6 +1308,50 @@ enum EngineEventReducerSelfCheck {
         guard textItems(reducer.items).map({ $0.1 }) == ["前一条", "甲乙丙"],
               reducer.items.count == 3, case .note(let note) = reducer.items.last,
               note.text.contains("输出上限") else { return ["落盘去重或输出上限提示失败"] }
+        let rendered = EngineEventReducer()
+        func committed(_ seq: Int, _ id: String, _ content: [[String: String]]) -> EngineSessionEvent? {
+            let message: [String: Any] = ["id": id, "content": content]
+            let data: [String: Any] = ["turn": 1, "step": 2, "message": message]
+            return EngineSessionEvent(record: ["type": "assistant/message", "seq": seq, "data": data])
+        }
+        guard let header = committed(21, "a", [["type": "text", "text": "前言"], ["type": "text", "text": "## 标题"]]),
+              let tail = committed(22, "b", [["type": "text", "text": "尾段"]]),
+              let body = attempt(["完整", "正文"], seq: 19),
+              let partial = committed(20, "p", [["type": "reasoning", "text": "过程"]]) else {
+            return ["多段消息测试记录解析失败"]
+        }
+        rendered.feed(partial)
+        rendered.feed(header)
+        rendered.feed(tail)
+        rendered.feed(live)
+        rendered.rebuild(inserting: [body, header])
+        guard textItems(rendered.items).map({ $0.1 }) == ["完整正文", "前言\n## 标题", "尾段"] else {
+            return ["同一步多消息、倒序翻页或 Markdown 边界丢失"]
+        }
+        let delayed = EngineEventReducer()
+        delayed.feed(partial)
+        delayed.feed(first)
+        delayed.feed(live)
+        guard textItems(delayed.items).map({ $0.1 }) == ["甲乙"] else {
+            return ["仅有过程的消息阻断了后续正文"]
+        }
+        let short: [String: Any] = ["turn": 1, "step": 2, "id": "p", "content": "甲乙",
+                                    "stream": final.data["stream"] ?? []]
+        guard let preview = EngineSessionEvent(record: ["type": "assistant/message", "seq": 2011, "data": short])
+        else { return ["预览记录解析失败"] }
+        delayed.feed(preview)
+        delayed.rebuild()
+        guard textItems(delayed.items).map({ $0.1 }) == ["甲乙丙"] else {
+            return ["落盘预览截断了同一条记录的完整流"]
+        }
+        #if DEBUG
+        let table = MarkdownTableModel.parse("|列一|列二|\n|---|---|\n甲|乙\n丙")
+        guard table?.rows == [["甲", "乙"], ["丙", ""]] else { return ["两列表格短行被丢弃"] }
+        let blocks = MessageMarkdown.parse("## 标题\n\n- 列表\n\n~~~swift\nlet i = 1\n~~~\n\n$$x^2$$\n\n![图](https://example.org/image.png)")
+        guard blocks.count == 5, case .paragraph(_, level: 2) = blocks[0],
+              case .item = blocks[1], case .code = blocks[2], case .formula = blocks[3],
+              case .media = blocks[4] else { return ["富文本分块回归"] }
+        #endif
         return []
     }
 

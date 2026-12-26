@@ -12,7 +12,7 @@ struct NearTunnelPanel: View {
             Text("\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion) · 本机系统读取")
                 .font(.caption).foregroundStyle(.secondary)
             Text(tunnel.note).font(.subheadline)
-            Text("临时 VPN 可能断开其他 VPN。端口测试仅检查 TCP 握手，结束后自动断开。")
+            Text("临时 VPN 可能断开其他 VPN。这里只检查配对端口的 TCP 握手，结束后自动断开，不会启动上方的控制服务。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button(tunnel.testing ? "停止并断开" : "测试 VPN 端口") {
@@ -227,10 +227,7 @@ private final class NearTunnelCheck: ObservableObject {
                 }
                 #endif
                 note = "VPN 已连接，正在检查本机配对端口…"
-                guard try await Self.message(1, session) else {
-                    note = "VPN 已连接，扩展未就绪"
-                    return
-                }
+                try await waitForProvider(session)
                 try Task.checkCancellation()
                 let connected = await Self.connect()
                 try Task.checkCancellation()
@@ -239,13 +236,31 @@ private final class NearTunnelCheck: ObservableObject {
                 if connected && returned {
                     note = "本机 TCP 49152 握手成功，服务身份尚未验证"
                 } else {
-                    note = "VPN 已连接，未确认 49152 握手。请检查开发者模式，配对端口也可能已变化"
+                    note = "未确认 49152 握手。请检查开发者模式，配对端口也可能已变化"
                 }
             } catch is CancellationError {
                 note = "已停止测试"
             } catch {
                 note = "连接测试失败 · " + error.localizedDescription
             }
+        }
+    }
+
+    // 系统报告 connected 时扩展可能还没有处理完启动回调。只重试就绪查询。
+    private func waitForProvider(_ session: NETunnelProviderSession) async throws {
+        for attempt in 1...3 {
+            try Task.checkCancellation()
+            guard session.status == .connected else { throw NearPhoneFailure("等待扩展时 VPN 已断开") }
+            note = "正在等待 VPN 扩展响应（\(attempt)/3）"
+            do {
+                let ready = try await Self.message(1, session)
+                if ready { return }
+                if attempt == 3 { throw NearPhoneFailure("扩展未确认就绪，请检查 NearTunnel 是否与主应用一起安装并签名") }
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 3 { throw error }
+            }
+            try await Task.sleep(nanoseconds: 350_000_000)
         }
     }
 
@@ -256,9 +271,15 @@ private final class NearTunnelCheck: ObservableObject {
             let reply = NearTunnelReply(continuation)
             do {
                 try session.sendProviderMessage(bytes) { data in
+                    if code == 1 && data == nil {
+                        reply.finish(.failure(NearPhoneFailure("VPN 扩展未返回就绪状态，请检查扩展安装和签名")))
+                        return
+                    }
                     reply.finish(.success(data == Data([1])))
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { reply.finish(.success(false)) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    reply.finish(.failure(NearPhoneFailure("等待 VPN 扩展响应超时")))
+                }
             } catch {
                 reply.finish(.failure(error))
             }

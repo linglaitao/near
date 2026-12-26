@@ -24,5 +24,7 @@ struct NearActivityAttributes: ActivityAttributes {
         var phase: String
         /// 会话名（主人 12-21：灵动岛应该显示会话名，不该写死「绫濑桃」）
         var session: String
+        /// 交给系统计时，避免每秒从 App 推送一次状态。
+        var startedAt: Date? = nil
     }
 }

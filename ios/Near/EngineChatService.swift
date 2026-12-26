@@ -606,6 +606,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 单看 `observeStreamId == nil` 判不出来 —— 它会一直挂着旧值
     private var observeGen = -1
     private var observeStreamId: String?
+    // 空闲泵可能先于 send 的完成回调拿到首帧。等同一次 open 确认后再判归属。
+    @MainActor private var openingFollow: Task<Void, Error>?
 
     /// `session/follow` 读到哪儿了（排他游标）。
     ///
@@ -645,6 +647,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     private var liveTurn = 0
     private var liveStep = 0
     private var liveAfterSeq: Int?
+    // 引擎的外层 revision 按帧递增。内层 chunk.index 只标识正文块，会反复出现。
+    private var streamRevision: Int?
     private var liveText: [Int: String] = [:]
     private var liveReason: [Int: String] = [:]
     private var observer: Task<Void, Never>?
@@ -1308,7 +1312,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         eventsClientId = nil
                         jobsStreamId = nil
                         try await observe(t, sessionId: sid)
-                        observeGen = socketGen
                     }
                     // 后台任务名单也跟著 socket 走（socket 一换就得重开）
                     if jobsStreamId == nil || jobsStreamGen != socketGen {
@@ -1507,6 +1510,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         } catch {
             // 这条 socket 死了。连 cookie 一起作废 —— 引擎侧那个 peer
             // 跟着 socket 走，留着它也没用
+            guard self.socket === socket else { throw error }
             self.socket?.cancel(with: .goingAway, reason: nil)
             self.socket = nil
             self.observeStreamId = nil
@@ -1909,12 +1913,15 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //
         // 鱼袋没这坑是因为它**一条会话一个 `SessionModel` 实例**，
         // `followTask` / `cursor` 都是实例属性，切会话就是换实例、顺手 cancel。
+        // 重新点开当前会话也会重置 AppStore 的账本，需要重新获取未落盘前缀。
+        observeTask?.cancel()
+        observeTask = nil
+        cancelObserveStream()
+        clearLiveAttempt()
+        followCursor = -1
         if sessionId != engineSessionId {
-            cancelObserveStream()
             cancelJobsStream()
             Task { @MainActor in NearJobs.shared.clear() }
-            clearLiveAttempt()
-            followCursor = -1
             // `eventsStreamId` 是 `$events` 那条转发流 —— 它跟会话无关
             // （审批/提问是全种会话共用的），**不清**
         }
@@ -1983,11 +1990,14 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         liveTurn = 0
         liveStep = 0
         liveAfterSeq = nil
+        streamRevision = nil
         liveText.removeAll()
         liveReason.removeAll()
     }
 
     func unbindEngineSession() {
+        observeTask?.cancel()
+        observeTask = nil
         bindingLock.withLock {
             bindingGeneration &+= 1
             sessionId = nil
@@ -2526,7 +2536,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 每一条都走跟实时流同一个归一化入口 → 同一个 reducer。
         // 两条路喂同一个解析器，结果必然一致（`seq` 去重兜重叠）
         for record in records {
-            if let wire = EngineSessionEvent(record: record) { emitEngineEvent(wire) }
+            if var wire = EngineSessionEvent(record: record) {
+                if afterSeq == nil { wire.source = .snapshot }
+                emitEngineEvent(wire)
+            }
         }
         let state = obj["state"] as? [String: Any] ?? [:]
         let running = (state["running"] as? Bool) == true
@@ -2669,17 +2682,18 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //
         // 鱼袋 `SessionModel.start()` 第一句就是 `guard followTask == nil` ——
         // 拿任务句柄做闸门，句柄没有「置了还没落地」的窗口（Kimi/分身都点到这）
-        guard observeTask == nil else { return }
+        guard !streaming, observeTask == nil else { return }
+        if observeStreamId != nil, observeGen == socketGen { return }
         guard let t = target, let sid = sessionId, !sid.isEmpty else { return }
-        observeTask = Task { [weak self] in
+        observeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                // 只清自己那一次 —— 期间可能已经被 cancel 换过
-                self.onMain { [weak self] in self?.observeTask = nil }
+                if !Task.isCancelled { self.observeTask = nil }
             }
             do {
                 try await self.observe(t, sessionId: sid)
             } catch {
+                guard !Task.isCancelled else { return }
                 self.recordUnknown("observe/resubscribe",
                                    raw: ["error": "\(error)"],
                                    note: "补正文订阅失败")
@@ -2817,15 +2831,16 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// 重连成功后接着读 socket。空闲期只吃 `$events` 帧 ——
-    /// 不读的话收到的帧全堆在 socket 缓冲里
+    /// 重连后继续接收当前会话正文、审批和任务名单。
     private func startIdlePump() {
         idlePump?.cancel()
         idlePump = Task { [weak self] in
+            guard let socket = self?.socket else { return }
             while let self, !Task.isCancelled {
-                guard let socket = self.socket else { return }
+                guard self.socket === socket else { return }
                 do {
                     let message = try await socket.receive()
+                    guard !Task.isCancelled, self.socket === socket else { return }
                     self.framesRead += 1
                     let data: Data
                     switch message {
@@ -2840,8 +2855,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     //
                     // 以前这里只判 `$events`，别的全丢 —— 后台轮次（goal / 子智能体）
                     // 产生的正文帧就这么被扔了，而且 Host 侧的清单还认为送达了
-                    if let sid, !sid.isEmpty, sid == self.observeStreamId {
-                        self.handleBackgroundItem(obj)
+                    if let sid, sid == self.observeStreamId || sid.hasPrefix("observe-") {
+                        await self.handleBackgroundItem(obj, streamID: sid, socket: socket)
                         continue
                     }
                     if let sid, !sid.isEmpty, sid == self.eventsStreamId {
@@ -2852,7 +2867,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         self.handleJobsFrame(obj)
                     }
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || self.socket !== socket { return }
                     self.setConnection(.reconnecting(attempt: 1))
                     self.scheduleReconnect()
                     return
@@ -2896,7 +2911,10 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///
     /// 处理方式跟 `readLoop` 里那段一致：转成 `EngineSessionEvent` 递给 reducer。
     /// 工具行也顺手走一遍，不然后台跑的命令在界面上是一条都没有
-    private func handleBackgroundItem(_ obj: [String: Any]) {
+    @MainActor
+    private func handleBackgroundItem(_ obj: [String: Any], streamID: String, socket: URLSessionWebSocketTask) async {
+        if let openingFollow { _ = await openingFollow.result }
+        guard !Task.isCancelled, self.socket === socket, streamID == observeStreamId else { return }
         let kind = obj["type"] as? String ?? ""
         // **`end` 意味着这条订阅在服务端已经结束了，本地标记必须跟着清。**
         //
@@ -2907,21 +2925,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //     正是靠这个标记判「已经挂着」→ 永远不放行
         //   · `ensureFollowing()` 的两个调用点（进会话 / running 帧）全被挡掉
         // 于是只能等 socket 整个断掉（切后台被杀 / 重启引擎）才自己好。
-        if kind == "end" {
-            if let sid = obj["streamId"] as? String, sid == observeStreamId {
-                observeStreamId = nil
-                clearLiveAttempt()
-            }
+        if kind == "end" || kind == "error" {
+            observeStreamId = nil
+            clearLiveAttempt()
+            if kind == "error" { recordUnknown("observe/error", raw: obj, note: "空闲正文订阅中断") }
             return
         }
-        if kind == "error" { return }
         guard kind == "item", let value = obj["value"] as? [String: Any] else { return }
-        guard (value["type"] as? String) == "event",
-              let event = value["event"] as? [String: Any] else { return }
+        _ = consumeFollow(value, into: nil)
+    }
 
-        if let wire = EngineSessionEvent(record: value) {
-            emitEngineEvent(wire)
-        }
+    private func backgroundEvent(_ event: [String: Any]) {
         let type = event["type"] as? String ?? ""
         let data = event["data"] as? [String: Any] ?? [:]
         switch type {
@@ -3004,8 +3018,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                   let records = value["records"] as? [[String: Any]] else { return }
             var fed = 0
             for record in records {
-                guard let wire = EngineSessionEvent(record: record) else { continue }
+                guard var wire = EngineSessionEvent(record: record) else { continue }
                 guard let seq = wire.seq, seq >= from, seq <= to else { continue }
+                wire.source = .gap
                 emitEngineEvent(wire)
                 fed += 1
             }
@@ -3022,54 +3037,48 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     /// 订阅某个会话的事件流：帧里带 assistant/* —— 正文就在那儿
-    private func observe(_ t: (base: String, token: String), sessionId: String) async throws {        _ = t
-        // **先关旧的那条，等它真的发出去。** 同 `openEventStream`：本地覆盖
-        // streamId 不等于停服务端，旧 follow 不走就成了僵尸流
-        // （帧全落 other-stream，还顺带推进 followCursor）
-        await cancelObserveStreamNow()
-        let streamId = "observe-\(UUID().uuidString.prefix(8))"
-        // **换成 `session/follow`，这是鱼袋的做法，也是「感觉有延迟」的解药。**
-        //
-        // 以前用的是 `session/observeEvent`，请求体只有 address ——
-        // 一条**纯被动的 surface 事件流**，参数里没有 `assistantStream`。
-        // 而引擎的 `assistantStream` 描述原文是：
-        //   「Include process-local assistant presentation frames for the Web client.」
-        // 也就是**正文分片要带这个开关才会推**。不带它，App 拿到的只是
-        // 会话状态类事件，正文要么等一大段攒好、要么干脆没有 ——
-        // 表现就是「消息和后端有延迟」「第二条起空白」。
-        //
-        // 鱼袋（`SessionModel.start()`）用的是：
-        //   session/follow {
-        //     request: {
-        //       address: {kind:"session", sessionId},
-        //       assistantStream: true,
-        //       maxMessages: 500,
-        //       turnWindow: {minMessages: 50, minTurns: 2}
-        //     }
-        //   }
-        // 它是**快照 + 增量**的长流：一上来先把这条会话目前的窗口整片给出来
-        // （所以断线重连、切回前台都能自己补齐），之后推增量，断了重开即可。
-        let frame: [String: Any] = [
-            "type": "open",
-            "streamId": streamId,
-            "endpoint": "session/follow",
-            "payload": ["args": ["request": [
-                "address": ["kind": "session", "sessionId": sessionId],
-                "assistantStream": true,
-                "maxMessages": 500,
-                "turnWindow": ["minMessages": 50, "minTurns": 2]
-            ]]]
-        ]
-        // 必须是 **text 帧**。引擎那侧（dsh-api-gateway/lib/index.js:432-437）
-        // 收到 isBinary 直接 close(1003, "text messages required")，
-        // 而它自己发出去的也是 text 帧（同文件 :551-564）
-        //
-        // **发成功了才记 streamId。** 先记后发的话，send 一失败就留下一个
-        // 「已经订阅了」的假标记，`syncObserveStream` 从此再也不补 ——
-        // 界面看着连着、正文永远不来。
-        // 走 `sendFrame`：它失败时会把这条 socket 和 cookie 一起作废
-        try await sendFrame(frame)
-        observeStreamId = streamId
+    @MainActor
+    private func observe(_ t: (base: String, token: String), sessionId: String) async throws {
+        let (generation, current) = bindingLock.withLock { (bindingGeneration, self.sessionId) }
+        guard sessionId == current, let channel = socket else { throw CancellationError() }
+        while let openingFollow { _ = await openingFollow.result }
+        try Task.checkCancellation()
+        try withBinding(generation) {}
+        guard socket === channel else { throw CancellationError() }
+        if observeStreamId != nil, observeGen == socketGen { return }
+        let opening = Task { @MainActor [self] in
+            defer { openingFollow = nil }
+            try withBinding(generation) {}
+            guard socket === channel else { throw CancellationError() }
+            // 先等旧订阅关闭，再让引擎发送快照和未落盘的正文。
+            await cancelObserveStreamNow()
+            try withBinding(generation) {}
+            guard socket === channel else { throw CancellationError() }
+            let streamId = "observe-\(UUID().uuidString.prefix(8))"
+            let frame: [String: Any] = [
+                "type": "open",
+                "streamId": streamId,
+                "endpoint": "session/follow",
+                "payload": ["args": ["request": [
+                    "address": ["kind": "session", "sessionId": sessionId],
+                    "assistantStream": true,
+                    "maxMessages": 500,
+                    "turnWindow": ["minMessages": 50, "minTurns": 2]
+                ]]]
+            ]
+            // 只在发送成功后登记。等待期间切屏时，撤回旧会话的订阅。
+            try await sendFrame(frame)
+            observeStreamId = streamId
+            guard socket === channel, bindingLock.withLock({ bindingGeneration == generation }) else {
+                if socket === channel { cancelObserveStream() } else { observeStreamId = nil }
+                throw CancellationError()
+            }
+            observeGen = socketGen
+        }
+        openingFollow = opening
+        try await opening.value
+        try Task.checkCancellation()
+        try withBinding(generation) {}
     }
 
     /// 一条 `assistant-stream` 的 frame（`session/follow` + `assistantStream: true` 才给）。    ///
@@ -3090,9 +3099,16 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 攒完转成跟 `assistant/attempt` 一样的形状递给 reducer ——
     /// 界面上两条路共用同一个解析器，不会出现"实时的和历史的排版不一样"
     private func handleAssistantStream(_ f: [String: Any],
-                                       into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation) {
+                                       into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation?) {
         let type = f["type"] as? String ?? ""
         let attempt = f["attemptId"] as? String ?? ""
+        if type != "start", let live = liveAttempt, !attempt.isEmpty, attempt != live { return }
+        if let revision = EngineJSON.int(f["revision"]) {
+            // 会话进程重启时从 start / 1 重新计数。快照覆盖过的帧不能再拼一次。
+            if type == "start", revision == 1, attempt != liveAttempt { streamRevision = nil }
+            if let last = streamRevision, revision <= last { return }
+            streamRevision = revision
+        }
 
         switch type {
         case "start":
@@ -3104,12 +3120,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             liveTurn = turn
             liveStep = step
             liveAfterSeq = EngineJSON.int(f["startedAfterSeq"])
-            // 让 reducer 知道新一轮开始了（它按 turn-step 记账）
-            let startEvent: [String: Any] = [
-                "event": ["type": "step/start", "time": Date().timeIntervalSince1970 * 1000,
-                          "data": ["turn": turn, "step": step]]
-            ]
-            if let wire = EngineSessionEvent(record: startEvent) { emitEngineEvent(wire) }
+            emitLiveStep()
 
         case "chunk":
             // **`start` 没收到时不能一律丢。**
@@ -3119,7 +3130,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 死判 `attempt != liveAttempt` 会把整轮活字全扔掉 ——
             // 界面又是"没延迟但什么都没有"。
             // 所以只有「手上已经有一轮、而且这条不是它」才丢
-            if let live = liveAttempt, !attempt.isEmpty, attempt != live { return }
             if liveAttempt == nil, !attempt.isEmpty {
                 liveAttempt = attempt
                 liveText.removeAll()
@@ -3139,18 +3149,18 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             // 「stream/gap」，还把那一片正文扔了 —— 界面上就是缺字。
             //
             // 真正的丢片检测要靠 `revision`（协议要求一连接内严格 +1），
-            // 那个另算。这里不拦。
+            // 只丢弃已处理过的帧，序号有缺口也先显示这一片，落盘时再对齐全文。
 
             switch chunk["type"] as? String {
             case "text-delta":
                 guard !text.isEmpty else { return }
-                liveText[index] = (liveText[index] ?? "") + text
-                continuation.yield(.content(text))
+                liveText[index, default: ""] += text
+                continuation?.yield(.content(text))
                 bumpChunkCount("text-delta")
             case "reasoning-delta":
                 guard !text.isEmpty else { return }
-                liveReason[index] = (liveReason[index] ?? "") + text
-                continuation.yield(.thinking(text))
+                liveReason[index, default: ""] += text
+                continuation?.yield(.thinking(text))
                 bumpChunkCount("reasoning-delta")
             case "tool-call-delta":
                 let id = chunk["id"] as? String ?? ""
@@ -3176,7 +3186,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         case "end":
             if attempt.isEmpty || attempt == liveAttempt {
                 flushChunkCounts()
+                let revision = streamRevision
                 clearLiveAttempt()
+                streamRevision = revision
             }
 
         default:
@@ -3184,10 +3196,17 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
     }
 
+    private func emitLiveStep() {
+        let step: [String: Any] = ["turn": liveTurn, "step": liveStep]
+        if let wire = EngineSessionEvent(record: ["type": "step/start", "data": step]) {
+            emitEngineEvent(wire)
+        }
+    }
+
     private func emitLiveAttempt() {
         var stream: [[String: Any]] = []
         let reason = liveReason.sorted(by: { $0.key < $1.key }).map(\.value).joined()
-        let text = liveText.sorted(by: { $0.key < $1.key }).map(\.value).joined()
+        let text = EngineEventReducer.joinTextParts(liveText.sorted(by: { $0.key < $1.key }).map(\.value))
         if !reason.isEmpty { stream.append(["type": "reasoning-chunks", "texts": [reason]]) }
         if !text.isEmpty { stream.append(["type": "text-chunks", "texts": [text]]) }
         guard !stream.isEmpty else { return }
@@ -3206,6 +3225,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         liveTurn = EngineJSON.int(active["turn"]) ?? 0
         liveStep = EngineJSON.int(active["step"]) ?? 0
         liveAfterSeq = EngineJSON.int(active["startedAfterSeq"])
+        emitLiveStep()
         for entry in active["stream"] as? [[String: Any]] ?? [] {
             let chunk = entry["chunk"] as? [String: Any] ?? entry
             let index = EngineJSON.int(chunk["index"]) ?? 0
@@ -3252,6 +3272,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         while !Task.isCancelled {
             let message = try await socket.receive()
             try Task.checkCancellation()
+            guard self.socket === socket else { throw CancellationError() }
             self.framesRead += 1
             // 引擎发的是 text 帧；.data 也收着，属于防御
             let data: Data
@@ -3307,114 +3328,114 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 recordUnknown("observe/\(kind)", raw: obj, note: "observeEvent 上没见过的帧")
                 continue
             }
+            let done = try await MainActor.run {
+                guard !Task.isCancelled, self.socket === socket,
+                      streamId == nil || streamId == self.observeStreamId else {
+                    throw CancellationError()
+                }
+                return self.consumeFollow(value, into: continuation)
+            }
+            if done { return }
+        }
+    }
 
-            switch value["type"] as? String {
-            case "ready":
-                // 流已就位
-                setConnection(.connected)
-                continue
-            case "snapshot":
-                // **`session/follow` 的第一帧：整片快照。**
-                //
-                // 形状（鱼袋 `SessionModel.apply` 的 `case "snapshot"` 实证）：
-                //   { type:"snapshot", records:[{type:"event", event:{…}}],
-                //     cursor: Int, hasMore: Bool,
-                //     projections: { values: {…} } }
-                //
-                // 为什么要有它：`follow` 是**快照 + 增量**的长流，一上来先把
-                // 这条会话当前的窗口整片给出来。断线重连、切回前台、
-                // 换设备接管，都靠它一次性对齐 —— 不会漏掉中间那一段。
-                // 旧代码只认增量事件，所以一断就永远缺一块。
-                //
-                // **快照也要过 seq 闸。** 以前这一段逐条 emit 不看 seq，而
-                // `followCursor` 是到下面才被赋值的 —— 于是重进会话时：
-                // 历史页已经把整段推过一遍、主 reducer 刚被 reset、快照又
-                // 把同一段 records 灌进来，`seenSeqs` 里没有 → 当成新消息
-                // 各建一条 `.me`，屏幕上自己那句话就变两条。
-                // 用局部 `base` 兜住：直接挪 `followCursor = c` 到循环前的话，
-                // 整个快照会被自己丢掉（cursor 是日志**末尾** seq）
-                let base = followCursor
-                if let records = value["records"] as? [[String: Any]] {
-                    for record in records {
-                        if let wire = EngineSessionEvent(record: record) {
-                            if let seq = wire.seq, seq <= base { continue }
-                            emitEngineEvent(wire)
-                        }
-                    }
-                }
-                if let c = value["cursor"] as? Int { followCursor = c }
-                // **快照里还带着「现在有没有正在进行的一轮」。**
-                //
-                // 形状：`assistantStream: {revision, activeAttempt?}`，
-                // activeAttempt = {attemptId, startedAfterSeq, turn, step, nextIndex, …}
-                //
-                // 重连时靠它知道半路断开的那一轮还在跑：
-                //   · 没有 activeAttempt → 引擎那边没有在写的字，`live` 清掉
-                //   · 有 → 记下 attemptId/index，接着攒（不然重连后
-                //     新来的 chunk 因为 attemptId 对不上全被丢掉，界面停在半截）
-                let stream = value["assistantStream"] as? [String: Any] ?? [:]
-                if let active = stream["activeAttempt"] as? [String: Any] {
-                    restoreLiveAttempt(active)
-                } else {
-                    clearLiveAttempt()
-                }
-                setConnection(.connected)
-                continue
-            case "event":
-                if let event = value["event"] as? [String: Any] {
-                    // **按 seq 去重。** `follow` 的增量帧带 seq，重连后快照
-                    // 会把已经收过的再给一遍 —— 只处理比游标新的
-                    if let seq = event["seq"] as? Int {
-                        if seq <= followCursor { continue }
-                        // **跳号 = 中间几条丢了，要回补。**
-                        //
-                        // 正常是 +1。`followCursor >= 0` 才判（第一次收到的
-                        // 那条前面本来就没有「上一条」可接，拿它判会误报一次缺口）
-                        if followCursor >= 0, seq > followCursor + 1 {
-                            let from = followCursor + 1
-                            let to = seq - 1
-                            self.lastGapFrom = from
-                            // **不 await 它。** 回补是旁路：这一帧照常往下走，
-                            // 补回来的那几条会经同一个 reducer 落地（seq 去重兜底）
-                            if let sid = bindingLock.withLock({ sessionId }), !sid.isEmpty {
-                                Task { @MainActor [weak self] in
-                                    await self?.repairGap(sessionId: sid, from: from, to: to)
-                                }
-                            }
-                        }
-                        followCursor = seq
-                    }
-                    // 先把**原始事件**递给 reducer：界面上的气泡和运行态只有它一处产出。
-                    // `value` 的形状是 {"type":"event","event":{…}}，和历史里
-                    // `records[i]` 一模一样，所以两条路走同一个归一化入口
-                    if let wire = EngineSessionEvent(record: value) {
+    /// 切回会话、空闲重连和主动发送共用快照、游标及活字缓冲。只有发送方需要回传 Piece。
+    private func consumeFollow(_ value: [String: Any],
+                               into continuation: AsyncThrowingStream<ChatService.Piece, any Error>.Continuation?) -> Bool {
+        guard !Task.isCancelled else { return false }
+
+        switch value["type"] as? String {
+        case "ready":
+            setConnection(.connected)
+            return false
+        case "snapshot":
+            let base = followCursor
+            if let records = value["records"] as? [[String: Any]] {
+                for record in records {
+                    if var wire = EngineSessionEvent(record: record) {
+                        if let seq = wire.seq, seq <= base { continue }
+                        wire.source = .snapshot
                         emitEngineEvent(wire)
                     }
-                    if let done = handle(event: event, into: continuation) { if done { return } }
-                } else {
-                    recordUnknown("observe/event", raw: value, note: "event 里没有 event 对象")
                 }
-            case "assistant-stream":
-                // **`assistantStream: true` 带来的实时正文帧。**
-                //
-                // 形状（鱼袋 `SessionModel.applyStream` 实证）：
-                //   { type:"assistant-stream",
-                //     frame: { type:"start"|"chunk"|"end", attemptId, turn, step,
-                //              chunk: { index, type:"text-delta"|"reasoning-delta"|
-                //                       "tool-call-delta", text, id, name, argumentsDelta } } }
-                //
-                // 这是**每几十毫秒一片**的活字，比 `assistant/attempt` 那种
-                // 一整段来得快得多 —— 界面上"有延迟"就是缺了这条：
-                // 以前只等 `assistant/attempt`，那要攒到引擎落盘才给。
-                if let f = value["frame"] as? [String: Any] {
-                    handleAssistantStream(f, into: continuation)
-                }
-            default:
-                recordUnknown("observe/item:\(value["type"] as? String ?? "?")",
-                              raw: value, note: "follow 上没见过的 item")
-                continue
             }
+            if let c = value["cursor"] as? Int { followCursor = max(base, c) }
+            let stream = value["assistantStream"] as? [String: Any] ?? [:]
+            if let active = stream["activeAttempt"] as? [String: Any] {
+                restoreLiveAttempt(active)
+            } else {
+                clearLiveAttempt()
+            }
+            streamRevision = EngineJSON.int(stream["revision"])
+            setConnection(.connected)
+            return false
+        case "event":
+            if let event = value["event"] as? [String: Any] {
+                if let seq = event["seq"] as? Int {
+                    if seq <= followCursor { return false }
+                    if followCursor >= 0, seq > followCursor + 1 {
+                        let from = followCursor + 1
+                        let to = seq - 1
+                        self.lastGapFrom = from
+                        if let sid = bindingLock.withLock({ sessionId }), !sid.isEmpty {
+                            Task { @MainActor [weak self] in
+                                await self?.repairGap(sessionId: sid, from: from, to: to)
+                            }
+                        }
+                    }
+                    followCursor = seq
+                }
+                if let wire = EngineSessionEvent(record: value) {
+                    emitEngineEvent(wire)
+                }
+                if let continuation { return handle(event: event, into: continuation) == true }
+                backgroundEvent(event)
+            } else {
+                recordUnknown("observe/event", raw: value, note: "event 里没有 event 对象")
+            }
+        case "assistant-stream":
+            if let f = value["frame"] as? [String: Any] {
+                handleAssistantStream(f, into: continuation)
+            }
+        default:
+            recordUnknown("observe/item:\(value["type"] as? String ?? "?")",
+                          raw: value, note: "follow 上没见过的 item")
+            return false
         }
+        return false
+    }
+
+    /// 用独立实例回放切回正在生成的会话。没有发送方，也没有网络请求。
+    @MainActor
+    static func followSelfCheck() -> [String] {
+        let service = EngineChatService()
+        defer { service.session.invalidateAndCancel() }
+        service.connection = .connected
+        let reducer = EngineEventReducer()
+        service.onEngineEvent = { event in _ = reducer.feed(event) }
+        let prefix: [String: Any] = ["type": "text-chunks", "index": 1, "texts": ["## ", "结果"]]
+        let active: [String: Any] = ["attemptId": "a", "turn": 4, "step": 2,
+                                     "startedAfterSeq": 10, "stream": [prefix]]
+        let stream: [String: Any] = ["revision": 3, "activeAttempt": active]
+        let snapshot: [String: Any] = ["type": "snapshot", "cursor": 10, "assistantStream": stream]
+        _ = service.consumeFollow(snapshot, into: nil)
+        guard reducer.state.isRunning, EngineEventReducerSelfCheck.textItems(reducer.items).first?.1 == "## 结果"
+        else { return ["切回会话时未恢复正在生成的前缀"] }
+        for (revision, text) in [(3, "结果"), (4, "\n"), (4, "\n"), (5, "正文")] {
+            let chunk: [String: Any] = ["type": "text-delta", "index": 1, "text": text]
+            let frame: [String: Any] = ["type": "chunk", "attemptId": "a", "revision": revision, "chunk": chunk]
+            _ = service.consumeFollow(["type": "assistant-stream", "frame": frame], into: nil)
+        }
+        let expected = "## 结果\n正文"
+        guard EngineEventReducerSelfCheck.textItems(reducer.items).map({ $0.1 }) == [expected]
+        else { return ["同一正文块的实时分片缺失或重复"] }
+        let data: [String: Any] = ["turn": 4, "step": 2, "content": expected]
+        let event: [String: Any] = ["type": "assistant/message", "seq": 11, "data": data]
+        _ = service.consumeFollow(["type": "event", "event": event], into: nil)
+        reducer.rebuild()
+        guard reducer.maxSeq == 11, EngineEventReducerSelfCheck.textItems(reducer.items).map({ $0.1 }) == [expected]
+        else { return ["落盘后重放与实时正文不一致"] }
+        return []
     }
 
     /// 处理一条 SessionWireEvent。返回 true 表示这一轮结束了

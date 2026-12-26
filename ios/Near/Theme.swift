@@ -690,7 +690,7 @@ struct NamePill: View {
 
     var body: some View {
         VStack(spacing: 1.5) {
-            Text(title)
+            Text(title.isEmpty ? "新会话" : title)
                 .font(.system(.footnote, weight: .semibold))
                 .lineLimit(1).truncationMode(.middle)
                 .tracking(0.4)
@@ -710,9 +710,7 @@ struct NamePill: View {
                 }
             }
         }
-        .padding(.horizontal, 17)
-        .padding(.vertical, 7)
-        .background(GlassSurface(radius: 18, strength: 1.15))
+        .glassCapsule()
     }
 }
 
