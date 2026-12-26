@@ -94,16 +94,25 @@ enum ICTRLClient {
     // MARK: 探活
 
     /// `GET /whoami` → `{device_id, name, …}`。
-    /// 服务没起、或者版本太老，都返回 nil
+    /// 轮询只关心有没有身份，设置页还需要区分网络、HTTP 和协议错误。
     static func whoami(_ host: String, timeout: TimeInterval = 5) async -> [String: Any]? {
-        guard let url = URL(string: "http://\(host)/whoami") else { return nil }
+        try? await serviceIdentity(host, timeout: timeout)
+    }
+
+    static func serviceIdentity(_ host: String, timeout: TimeInterval) async throws -> [String: Any] {
+        guard let url = URL(string: "http://\(host)/whoami") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = timeout
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["device_id"] as? String != nil else { return nil }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else {
+            throw ICTRLError.badPayload("/whoami 返回 HTTP \(http.statusCode)，请核对服务与端口")
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = obj["device_id"] as? String, !id.isEmpty else {
+            throw ICTRLError.badPayload("/whoami 未提供有效设备 ID，请核对控制服务版本")
+        }
         return obj
     }
 

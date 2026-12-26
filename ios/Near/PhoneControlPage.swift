@@ -69,18 +69,35 @@ final class NearICTRLPairing: ObservableObject {
         let token = UUID()
         probeID = token
         let address = host
-        var identity = await ICTRLClient.whoami(address, timeout: 2)
-        if identity == nil, !Task.isCancelled, host == address {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, host == address else { return }
-            identity = await ICTRLClient.whoami(address)
+        var identity: [String: Any]?
+        var detail = ""
+        for timeout in [2.0, 5.0] {
+            guard !Task.isCancelled, probeID == token, host == address else { return }
+            do {
+                identity = try await ICTRLClient.serviceIdentity(address, timeout: timeout)
+                break
+            } catch let error as URLError {
+                switch error.code {
+                case .cannotConnectToHost: detail = "无法建立连接，请确认 iCTRL 服务已启动并监听此端口"
+                case .timedOut: detail = "等待 /whoami 响应超时，请检查控制服务是否仍在运行"
+                case .appTransportSecurityRequiresSecureConnection: detail = "系统阻止了该地址的 HTTP 请求"
+                default: detail = error.localizedDescription
+                }
+                detail += "（\(error.code.rawValue)）"
+                guard timeout == 2, [.timedOut, .cannotConnectToHost, .networkConnectionLost].contains(error.code) else { break }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            } catch {
+                detail = error.localizedDescription
+                break
+            }
         }
         guard !Task.isCancelled, host == address, probeID == token else { return }
         if case .pairing = phase { return }
         guard let info = identity else {
             if ICTRLClient.hasKey(host) {
-                // 有钥匙但服务连不上 —— 不是「没配对」，是服务没起
-                phase = .unreachable("连不上 \(host)，配对记录已保留。请确认控制服务正在运行且端口一致。")
+                phase = .unreachable("连不上 \(host)，配对记录已保留。\(detail)")
+            } else if !detail.isEmpty {
+                phase = .unreachable("\(host) · \(detail)")
             } else {
                 phase = .unreachable("连不上 \(host) 的 /whoami")
             }

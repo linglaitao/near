@@ -54,9 +54,7 @@ enum Screen {
 struct ChatView: View {
 
     @ObservedObject var store: AppStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("near.animOn") private var animationsEnabled = true
-    private var animateKeyboard: Bool { !reduceMotion && animationsEnabled }
+    @Environment(\.displayScale) private var displayScale
     var openSettings: (String) -> Void
     var expandProjection: () -> Void = {}
 
@@ -115,19 +113,12 @@ struct ChatView: View {
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
     @State private var isLandscape = UIDevice.current.orientation.isLandscape
-    /// 上一帧的滚动位置 + 「主人还在不在底部」。**故意不是 `@State`。**
-    ///
-    /// 它只用来算增量（`y - last`）和判「要不要跟着流式滚到底」，
-    /// 没有任何视图**读它来画** —— 原来是 `@State`，且赋值写在 `guard` 之前：
-    /// **滚动期间每帧写一次 @State** → 整个 `body` 每帧重算（含 `rows` 整段重算）。
-    /// 这就是「有时候会卡住什么都点不了」最硬的一条。
-    ///
-    /// `followBottom` 的默认值是 true：新进页面 / 新会话要跟着写。
-    /// 主人一旦往上翻过一屏，`handleScroll` 把它置 false，流式就不再抢位置
+    // 只在跟随意图变化时更新视图，滚动增量留在引用里。
+    @State private var following = true
     private final class ScrollYRef {
         var value: CGFloat = 0
-        var followBottom = true
-        /// 主人自己的手在拖滚动（iOS 18 的滚动阶段判出来的；低版本恒 false）
+        var viewportHeight: CGFloat = 0
+        /// 18+ 读滚动阶段，旧系统用拖动手势。
         var userDriving = false
         /// 点了「一键到底」、程序正在滚：中途那一串距离不许把 followBottom 反写掉
         var jumpingToBottom = false
@@ -192,7 +183,8 @@ struct ChatView: View {
     @FocusState private var inputFocused: Bool
 
     private var H: CGFloat { Screen.height }
-    private var compactStage: Bool { kbHeight > 0 || isLandscape || !store.showCharacter }
+    // 键盘只影响底边。折叠角色会移动列表原点，让历史消息整块跳动。
+    private var compactStage: Bool { chatZoom || isLandscape || !store.showCharacter }
     private var stageH: CGFloat { min(232, max(128, H * 0.235)) }
     private var stageTop: CGFloat { Screen.top + (store.faceMode ? max(10, CGFloat(store.role.faceTop)) : 8) }
     private var stageBottom: CGFloat {
@@ -201,12 +193,7 @@ struct ChatView: View {
     }
     private var topInset: CGFloat { studioTheme ? 5 : 24 }
 
-    /// 输入条离屏幕底多远。只留一条缝 —— 底栏和键盘都由系统算，
-    /// 之前写在这里的 `kbHeight + 10` 和 `dockH` 是把系统活儿抢过来重做了一遍
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
-
-    /// 消息区底部要空出来的高度，正好等于输入条那一条占的地方。
-    /// 输入条是浮在页面上的，它盖住多少，消息就必须让出多少
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
     private var engineMode: Bool {
         store.useLocalEngine && EngineChatService.shared.isAvailable && NearEngine.shared.phase == .running
@@ -240,15 +227,7 @@ struct ChatView: View {
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
         pageContent
             .ignoresSafeArea(.container, edges: .top)
-            // **面板压在最外层，不能被输入条盖住。**
-            //
-            // 以前 `plusSheet` / `modePanel` / `workspacePicker` 挂在 `pageContent`
-            // 的 ZStack 里，而输入条在 `.safeAreaInset(edge: .bottom)` ——
-            // SwiftUI 的 safeAreaInset **是叠在页面内容之上的**，所以面板
-            // 虽然 zIndex 20，输入条还是画在它上面：加号弹窗被输入框挡住了。
-            //
-            // 挪到 body 这一层，整棵页面树之后，才真正在最上层。
-            // `ignoresSafeArea` 让它铺满全屏，遮罩才能压住输入条
+            // 面板在输入条和消息列表外面，遮罩才能覆盖两者。
             .overlay {
                 ZStack {
                     if showPlus {
@@ -383,6 +362,7 @@ struct ChatView: View {
         .onChange(of: store.sessionGeneration) { _ in
             // 旧会话停在历史中间时，新会话仍应从最新消息开始。
             scrollYRef = ScrollYRef()
+            following = true
             showJumpBottom = false
             toastQueue.removeAll()
             toastText = nil
@@ -479,37 +459,15 @@ struct ChatView: View {
             }
         }
         .animation(Motion.spring(response: 0.32, dampingFraction: 0.85), value: toastText)
+        .onReceive(NearSpeaker.shared.automaticFailure) { message in
+            if AppVisibility.isForeground { pushToast(message) }
+        }
+        // 通知只切换输入条装饰间隙。失焦、键盘帧和安全区不再各发一次滚动。
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            // 第三方键盘（百度、搜狗那类）带的工具栏，frame.height 里算的是“控件总高”，
-            // 跟真正占屏的高度对不上，所以还是用「屏幕高 - 键盘顶」来量。
-            // 坐标系统一走 UIScreen，别混 window.bounds —— 之前混着用就多出一截
-            let screenH = UIScreen.main.bounds.height
-            let shown = frame.minY < screenH - 1
-            let h = shown ? max(0, screenH - frame.minY) : 0
-            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
-            let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
-            // 键盘那条曲线是私有的（curveRaw = 7），AnimationCurve 认不出来。
-            // 以前落到 easeInOut，收放总比键盘慢半拍，用 easeOut 最接近
-            let curve = UIView.AnimationCurve(rawValue: curveRaw) ?? .easeOut
-            // 第三方键盘会连着发好几次高度（工具栏伸缩），每次都带动画会抖，只在真变了才动
-            if abs(h - kbHeight) > 1 {
-                withAnimation(animateKeyboard ? animationForKeyboard(curve: curve, duration: dur) : nil) {
-                    kbHeight = h
-                }
-            } else {
-                kbHeight = h
-            }
-        }
-        .onChange(of: inputFocused) { on in
-            // 收键盘时立刻把键盘高度归零，不等通知。
-            // `keyboardWillChangeFrame` 在部分第三方键盘上收起来那一帧不发，
-            // 高度留着就等于输入条下面一直空一截
-            if !on {
-                if kbHeight != 0 {
-                    withAnimation(animateKeyboard ? .easeOut(duration: 0.16) : nil) { kbHeight = 0 }
-                }
-            }
+            let bounds = ((note.object as? UIScreen) ?? UIScreen.main).bounds
+            let overlap = frame.maxY >= bounds.maxY ? bounds.intersection(frame).height : 0
+            if (kbHeight > 0) != (overlap > 0) { kbHeight = overlap }
         }
     }
 
@@ -539,29 +497,15 @@ struct ChatView: View {
         withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) { toastText = next }
     }
 
-    // MARK: - 键盘
+    // MARK: - 聊天布局
 
-    /// **键盘位置只靠一条来源：`keyboardWillChangeFrame`。**
-    ///
-    /// 以前这里还有一套「量输入条底边 → 比键盘顶边 → 补差」的自反馈垫片
-    /// （`kbPad` / `fixKeyboardOcclusionIfNeeded`）。它有三个问题：
-    ///
-    ///   · `safeAreaInset(edge: .bottom)` 本身就在做键盘避让，再补是第二遍
-    ///     → 键盘一弹输入条飞得比键盘还高
-    ///   · 补了之后量到的底边会变，于是算出「不再被压」、把垫片归零
-    ///     → 输入条在键盘上方一上一下地抖
-    ///   · 第三方键盘带候选栏时 `frame.height` 跟真实占屏对不上，越算越歪
-    ///
-    /// 现在只用高度：有键盘就把底部那条 12pt 缝收掉，没有就留着。
-    /// 抬多高由系统的 `safeAreaInset` 负责，我们不插手。
-
-    @ViewBuilder
+    // 输入条作为同级布局。列表的实际高度就是可见高度，安全区和键盘只由系统扣一次。
     private var pageContent: some View {
-        if studioTheme {
-            studioPageContent
-        } else {
-            standardPageContent
+        VStack(spacing: 0) {
+            if studioTheme { studioPageContent } else { standardPageContent }
+            if !isLandscape || !studioTheme { composer }
         }
+        .background { AppBackground() }
     }
 
     @State private var jineHidden = false
@@ -575,7 +519,6 @@ struct ChatView: View {
             let fill = desktopOnly || jineHidden || jineMinimized
             let normal = min(desktop.size.width * 3 / 5, max(0, available - 75))
             ZStack {
-                StudioWallpaper().ignoresSafeArea()
                 VStack(spacing: 0) {
                     StudioDesktop(store: store, showTasks: Binding(
                         get: { store.showJobsSheet },
@@ -607,9 +550,6 @@ struct ChatView: View {
                     questionLayer.zIndex(31)
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !isLandscape || !studioTheme { composer }
         }
         .onChange(of: inputFocused) { focused in
             if focused { jineHidden = false; jineMinimized = false }
@@ -671,8 +611,6 @@ struct ChatView: View {
 
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
-            AppBackground()
-                .zIndex(0)
             if store.showCharacter {
                 characterLayer
                     .opacity(compactStage ? 0 : 1)
@@ -761,16 +699,6 @@ struct ChatView: View {
                 }
             }
 
-            // **输入条不再叠在 ZStack 里。**
-            //
-            // 原来它靠 `frame(maxHeight: .infinity, alignment: .bottom)` 自己贴底，
-            // 而消息区底部留白是手算的 `composerGap` —— 那个值只算了输入框本身，
-            // `statusDock`、断线提示那两行没算进去。键盘一弹，最后一条就压在
-            // 那片没算到的区域底下。
-            //
-            // 挂到 `safeAreaInset` 之后，高度由系统量、键盘也由系统避让，
-            // 两边不会再各算各的
-
             // 引擎在等一句「行不行」。不弹出来它就永远卡着，界面上看着像死机
             approvalLayer
                 .zIndex(30)
@@ -780,14 +708,8 @@ struct ChatView: View {
             questionLayer
                 .zIndex(31)
 
-            // 面板（加号 / 模式 / 工作区）已经挪到 body 那一层的 overlay 里了 ——
-            // 挂在这儿会被 `.safeAreaInset` 里的输入条盖住
         }
-        // 输入条交给系统的安全区。高度、键盘避让、滚动区让位，全由 SwiftUI 算，
-        // 不再靠 `composerGap` 那个手量出来的数字去凑
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            composer
-        }
+        .toolbar(chatZoom ? .hidden : .visible, for: .tabBar)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
     }
@@ -807,16 +729,6 @@ struct ChatView: View {
         // 快照写 `@Published thumbnail` → **整张聊天页的 body 每 2 秒重算一遍**
         // （rows 是 O(items) 的计算属性，一重算就全量扫）。现在快照只重算这个小窗
         BrowserThumbView(onTap: { showBrowser = true })
-    }
-
-    private func animationForKeyboard(curve: UIView.AnimationCurve, duration: Double) -> Animation {
-        switch curve {
-        case .easeIn:    return .easeIn(duration: duration)
-        case .easeOut:   return .easeOut(duration: duration)
-        case .linear:    return .linear(duration: duration)
-        case .easeInOut: return .easeInOut(duration: duration)
-        @unknown default: return .easeInOut(duration: duration)
-        }
     }
 
     // MARK: - 角色
@@ -928,7 +840,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("重命名会话")
-            .padding(.leading, compactStage ? 64 : 20)
+            .padding(.leading, compactStage ? 114 : 20)
             .padding(.trailing, compactStage ? 114 : 20)
         } else {
             VStack(spacing: 3) {
@@ -998,11 +910,6 @@ struct ChatView: View {
         return head + tail
     }
 
-    /// 键盘是不是真压到她身上了。
-    ///
-    /// 她顶在安全区下面，高度是 `boxH`（圆脸 = 圆直径，全身 = 整个上半屏）。
-    /// 底边比键盘顶边还低，才算被压住 —— 那时候才该让开
-
     /// 朗读：再点一次就停
     private func speak(_ text: String) {
         let speaker = NearSpeaker.shared
@@ -1022,7 +929,7 @@ struct ChatView: View {
         // 上面这个 y 是「离顶多远」：滚到最下面它最小，拿它当离底距离正好是反的
         // （滚到底按钮一直挂着、短内容又永远够不着）。现在搬去
         // `handleBottomDistance(_:)`（按真·离底距离判），这里只管增量与顶栏折叠
-        guard !store.isEmptySession else { return }
+        guard !store.isEmptySession, scrollYRef.userDriving, !inputFocused else { return }
         // 往下翻：收起来；往上翻：浮回来。都用弹簧，别硬切
         //
         // **`chromeHidden` 只在真的翻转时才写。** 它一写就是整个页面重排，
@@ -1038,32 +945,13 @@ struct ChatView: View {
         }
     }
 
-    /// **离底距离联动。** `BottomDistanceObserver` 在 iOS 18+ 走
-    /// `onScrollGeometryChange`，低版本走 `MessageBottomYKey` —— 两条路都进这里。
-    ///
-    /// 传进来的是**内容底边到视口底边的距离**（0 = 贴底，越大说明翻得越上面）。
-    /// 显隐 `showJumpBottom` 只在跨越阈值时才写 `@State`，滚动期间不惊动整页
-    ///
-    /// `legacyFallback`：低版本没有滚动阶段 API，只能把「距离变大」当主人翻上去；
-    /// iOS 18+ 则由 `ScrollDriverWatcher` 判「是不是手在拖」（GPT 复审：内容变长
-    /// 把距离推大时不能把跟随关掉；首次布局也不能把自己关掉）
-    private func handleBottomDistance(_ distance: CGFloat, legacyFallback: Bool = false) {
-        // 点「一键到底」之后程序正在滚：中途距离还是很大，但那是动画在飞 ——
-        // 不许把刚设好的 followBottom 又反写回 false。真到底了才解除
+    // 只有手势可改变跟随意图。收键盘使历史页面恰好触底也不能重新开启跟随。
+    private func handleBottomDistance(_ distance: CGFloat, legacyFallback _: Bool = false) {
+        let atBottom = (distance * displayScale).rounded() <= 0
         if scrollYRef.jumpingToBottom {
-            if distance < 40 {
-                scrollYRef.jumpingToBottom = false
-                scrollYRef.followBottom = true
-            }
-            updateJumpButton(distance)
-            return
-        }
-        if distance < 40 {
-            scrollYRef.followBottom = true
-            scrollYRef.userDriving = false
-        } else if distance > 80, legacyFallback || scrollYRef.userDriving {
-            // 只有「手在拖」才算主人自己翻上去了
-            scrollYRef.followBottom = false
+            if atBottom { scrollYRef.jumpingToBottom = false }
+        } else if scrollYRef.userDriving {
+            if following != atBottom { following = atBottom }
         }
         updateJumpButton(distance)
     }
@@ -1078,8 +966,8 @@ struct ChatView: View {
         }
     }
 
-    /// 流式要不要跟着滚到底。**读的是引用类型的字段，不是 `@State`**
-    private var followBottom: Bool { scrollYRef.followBottom }
+    /// 主人拖动和手动跳转期间由当前手势或跳转动画接管。
+    private var followBottom: Bool { following && !scrollYRef.userDriving && !scrollYRef.jumpingToBottom }
 
     // MARK: - 消息流
 
@@ -1194,7 +1082,7 @@ struct ChatView: View {
             return Self.plainRows(store.items.filter { item in
                 if case .msg(let m) = item { return !m.text.isEmpty || !m.images.isEmpty || !m.replyFiles.isEmpty }
                 return true
-            })
+            }, processing: store.runState.isRunning)
         }
         var out: [ChatRow] = []
 
@@ -1235,8 +1123,10 @@ struct ChatView: View {
             }
             let replies = hers.filter { !$0.text.isEmpty || !$0.images.isEmpty || !$0.replyFiles.isEmpty }
             let answer = replies.last
-            // 有没有「工作」：思考或工具。没有的话这就是一句干聊，不套轮壳
-            let hasWork = seg.contains { item in
+            // 进入运行态就建立同一张卡，后续过程和正文按到达顺序补入。
+            let isLastSeg = seg.last?.id == store.items.last?.id
+            let running = store.busy && isLastSeg
+            let hasWork = running || seg.contains { item in
                 switch item {
                 case .tool: return true
                 case .msg(let m): return m.role == .her && !m.thinking.isEmpty
@@ -1295,10 +1185,6 @@ struct ChatView: View {
             for item in seg {
                 if case .msg(let m) = item, m.role == .me { meID = m.id; break }
             }
-            // 这一轮在跑：引擎说 busy，而且**这一段就是最后一段**。
-            // 用「段尾是不是 items 的最后一条」判，比拿 UUID 去比稳
-            let isLastSeg = seg.last?.id == store.items.last?.id
-            let running = store.busy && isLastSeg
             out.append(.turn(WorkTurn(id: meID,
                                       answer: answer,
                                       steps: steps,
@@ -1316,7 +1202,12 @@ struct ChatView: View {
     }
 
     /// 不套轮的那些条目：连续工具收组，消息单独一行
-    private static func plainRows(_ seg: [ChatItem]) -> [ChatRow] {
+    private static func plainRows(_ seg: [ChatItem], processing: Bool = false) -> [ChatRow] {
+        // 直播间仍按时间展示工具，不展开原始推理。运行中的记录放在本轮第一条回复前。
+        let current = processing ? seg.last(where: {
+            if case .msg(let m) = $0 { return m.role == .me }
+            return false
+        })?.id : nil
         var out: [ChatRow] = []
         var bucket: [ToolLine] = []
         func flush() {
@@ -1329,6 +1220,9 @@ struct ChatView: View {
             case .msg(let m):
                 flush()
                 out.append(.msg(m))
+                if m.id == current {
+                    out.append(.turn(WorkTurn(id: m.id, answer: nil, steps: [], running: true, seconds: nil)))
+                }
             case .tool(let t):
                 bucket.append(t)
             case .note(let n):
@@ -1440,8 +1334,7 @@ struct ChatView: View {
                             )
                         }
 
-                        Color.clear.frame(height: 1).id("bottom")
-                            .padding(.top, 14)
+                        Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
                     }
                     // LazyVStack 里光给 transition 不一定会动，得挂个值盯着。
                     //
@@ -1450,17 +1343,7 @@ struct ChatView: View {
                     // 稳住这个值不动，等于整个列表在流式期间不做布局动画
                     .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
                     .padding(.horizontal, 18)
-                    // 顶部那片留白：
-                    //   空会话 —— 给角色让出大半屏
-                    //   有消息 + 圆脸 —— 那颗小圆浮在顶上，消息必须从它下面开始，
-                    //                 不然第一段字被脸啃掉一半（截图里就是这样）
-                    //   有消息 + 全身 —— 她是背景板，消息从导航栏下面开始就行
                     .padding(.top, topInset)
-                    // **不用再手量输入条高度了。**
-                    // 输入条现在挂在 `safeAreaInset(edge: .bottom)` 上，SwiftUI 会把
-                    // 滚动区自动缩到它上面（键盘弹起时一并算）。这里再叠一层
-                    // `composerGap` 就是双份留白 —— 滚到底会空出一大块
-                    .padding(.bottom, 8)
 
                     // **离底距离探针（低版本兜底）。**
                     //
@@ -1477,6 +1360,7 @@ struct ChatView: View {
                 }
             }
             .coordinateSpace(name: "msgScroll")
+            .modifier(ChatResizeAnchor(following: following))
             .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
@@ -1489,29 +1373,18 @@ struct ChatView: View {
             // 只有手在拖才算他要翻历史（见 handleBottomDistance 的注释）
             .modifier(ScrollDriverWatcher { phase in
                 switch phase {
-                case .user: scrollYRef.userDriving = true
+                case .user:
+                    scrollYRef.jumpingToBottom = false
+                    scrollYRef.userDriving = true
                 case .idle:
                     scrollYRef.userDriving = false
                     scrollYRef.jumpingToBottom = false
-                default: break
+                case .animating, .other:
+                    scrollYRef.userDriving = false
                 }
             })
-            .onChange(of: store.items.count) { _ in
-                // 新气泡出现才滚过来 —— 主人往上翻着看历史时也不该被拽走
-                guard followBottom else { return }
-                withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-            }
-            // **光盯 `items.count` 不够。**
-            // 流式回复的时候条目数量不变，涨的是**最后那一条的字**；
-            // 所以除了新气泡出现，还得盯住正文长度，不然她一行一行往外写，
-            // 画面停在上一条，得自己往下扒 —— 看着像"不会自动滚"
-            //
-            // **滚动不带动画。** 引擎一秒推几十片，每片都开一个
-            // `.easeOut(0.16)` 的话，几十个动画同时在路上互相打断，
-            // 主线程光算插值就满了 —— 这是「前端慢」的另一半。
-            // 每片直接跳到底，观感一样是跟着写，但不排队动画
+            // 支持尺寸锚点的系统会同时处理内容增长和键盘动画，不再叠加命令式滚动。
+            // 旧系统将条数和正文合为一次变更，首块正文抵达时只跟随一次。
             .onChange(of: streamTailLength) { _ in
                 // **主人往上翻历史时不许抢他的位置。**
                 //
@@ -1521,20 +1394,19 @@ struct ChatView: View {
                 guard followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
-            // 键盘一起来就得贴回底部：消息区虽然让了位，但不滚还是会停在原地被盖住
-            //
-            // **要等一拍再滚。** 键盘高度是跟着动画一点点变的，`kbHeight` 第一次
-            // 变化时那口气还没落定，这会儿滚过去算的是旧的底部 ——
-            // 表现就是「滚是滚了，最后一行还是被挡住一截」
-            .task(id: kbHeight) {
-                guard kbHeight > 0, followBottom else { return }
-                let generation = store.sessionGeneration
-                do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
-                guard !Task.isCancelled, generation == store.sessionGeneration,
-                      kbHeight > 0, followBottom, !scrollYRef.userDriving else { return }
-                withAnimation(animateKeyboard ? .easeOut(duration: 0.2) : nil) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
+            // 键盘一起来就得贴回底部。17+ 由尺寸锚点处理，16 只处理实际缩小的视口。
+            // 视口变大时系统自然夹到合法底边，不从旧偏移再减键盘高度。
+            .onAppear {
+                scrollYRef.viewportHeight = viewport.size.height
+                if #available(iOS 17, *) { return }
+                if followBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: viewport.size.height) { height in
+                let old = scrollYRef.viewportHeight
+                scrollYRef.viewportHeight = height
+                if #available(iOS 17, *) { return }
+                guard height > 0, height < old, followBottom else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onTapGesture {
                 inputFocused = false
@@ -1567,7 +1439,7 @@ struct ChatView: View {
                 Haptics.tap()
                 // GPT 复审（12-21）：留两行日志，真机上「点没点到 / 滚没滚」一眼分得清
                 print("[JumpBottom] tapped")
-                scrollYRef.followBottom = true
+                following = true
                 scrollYRef.jumpingToBottom = true
                 jumpBottomTick &+= 1
             } label: {
@@ -1658,15 +1530,18 @@ struct ChatView: View {
         min(Screen.width * 0.82, 360)
     }
 
-    /// 最后一条**她自己说的**正文长度。
+    /// 旧系统没有尺寸锚点，同一帧条数与正文同时变化时只触发一次跟随。
     ///
     /// 流式回复时 `items.count` 不变，涨的只有这一条的字 —— 自动滚动要盯它。
     /// 从后往前找第一条 `msg`：工具行可能插在末尾，直接取 `items.last` 会拿错
-    private var streamTailLength: Int {
+    private var streamTailLength: [Int] {
+        if #available(iOS 17, *) { return [] }
         for item in store.items.reversed() {
-            if case .msg(let m) = item, m.role == .her { return m.text.count + m.replyFiles.count }
+            if case .msg(let m) = item, m.role == .her {
+                return [store.items.count, m.text.count, m.replyFiles.count, m.thinking.isEmpty ? 0 : 1]
+            }
         }
-        return 0
+        return [store.items.count]
     }
     /// 折叠判定：callout 一行大约 18~20 个汉字
 
@@ -2259,17 +2134,20 @@ struct ChatView: View {
                     HStack(alignment: .top, spacing: 8) {
                         executionHeader(summary, running: t.running)
                         Spacer(minLength: 0)
-                        Image(systemName: studioTheme ? "square" : "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(Palette.dim)
-                            .rotationEffect(.degrees(open ? 90 : 0))
+                        if !t.steps.isEmpty {
+                            Image(systemName: studioTheme ? "square" : "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Palette.dim)
+                                .rotationEffect(.degrees(open ? 90 : 0))
+                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(t.steps.isEmpty)
                 .accessibilityHint(open ? "收起步骤" : "展开步骤")
-                if open {
+                if open && !t.steps.isEmpty {
                     Divider()
                     ForEach(t.steps) { step in
                         executionStep(step, turn: t, current: summary.current)
@@ -2350,8 +2228,7 @@ struct ChatView: View {
             icon = phone ? "iphone" : "bolt.circle"
             detail = "工作中 · " + oneLine(operationName(active), limit: 34)
         } else if t.running {
-            let phase = t.answer == nil ? "分析请求" : "组织回复"
-            title = calls.isEmpty ? "思考中 · " + phase : "正在整理结果"
+            title = calls.isEmpty ? "思考记录" : "正在整理结果"
             icon = "ellipsis.bubble"
         } else if warning {
             title = failed > 0 ? "有步骤失败" : "部分步骤未确认"
@@ -2359,7 +2236,11 @@ struct ChatView: View {
         } else {
             title = calls.isEmpty ? "思考记录" : "操作已完成"
         }
-        var progress = calls.isEmpty ? "查看过程" : "已完成 \(done) / \(calls.count) 步"
+        var progress = "已完成 \(done) / \(calls.count) 步"
+        if calls.isEmpty {
+            let phase = t.answer == nil ? "分析请求" : "组织回复"
+            progress = t.running ? "思考中 · " + phase : "查看过程"
+        }
         if failed > 0 { progress += " · \(failed) 步失败" }
         if pending > 0 { progress += t.running ? " · \(pending) 步进行中" : " · \(pending) 步未确认" }
         if !t.running, !warning, !calls.isEmpty {
@@ -2902,6 +2783,13 @@ struct ChatView: View {
             Button { store.showSessions = true } label: {
                 Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle())
             }.accessibilityLabel("会话列表")
+            Button {
+                store.chromeHidden = false
+                chatZoom.toggle()
+            } label: {
+                Image(systemName: chatZoom ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel(chatZoom ? "还原会话" : "全屏消息")
             Spacer()
             Button {
                 NearBrowser.shared.showPreview()
@@ -2972,24 +2860,12 @@ struct ChatView: View {
                 .padding(.horizontal, studioTheme ? 5 : 12)
         }
         .padding(.top, 8)
-        // **底部只留这一条缝，且键盘弹出时缩成 0。**
-        //
-        // 这里以前是 `composerBottom` + `kbPad` 两截叠着：
-        //   · `safeAreaInset(edge: .bottom)` 本身已经把整块抬到键盘上方了
-        //     （SwiftUI 的键盘避让就是在这个 inset 上做的）
-        //   · 再补 `kbPad` 等于补第二遍，键盘一弹输入条就飞高
-        //   · 而 `kbPad` 是「量输入条底边 → 比键盘顶边 → 补差」这套
-        //     自反馈回路，贴边那 1pt 抖动会让它反复加减，看着像抖
-        //
-        // 现在：有键盘就贴 0（系统已经让到位了），没键盘才留那 12pt 缝
+        // 输入条自身只留装饰间距。键盘、安全区和底栏由父容器处理。
         .padding(.bottom, kbHeight > 0 ? 0 : composerBottom)
-        // **不再 `frame(maxHeight: .infinity, alignment: .bottom)`。**
-        // 它现在挂在 `safeAreaInset(edge: .bottom)` 上，高度由系统量 ——
-        // 自己再撑满的话整块会被算成全屏
+        .layoutPriority(1)
         .offset(y: hidden ? 140 : 0)
         .opacity(hidden ? 0 : 1)
         .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: hidden)
-        .animation(animateKeyboard ? .easeOut(duration: 0.2) : nil, value: kbHeight > 0)
     }
 
     /// 状态统一到底部这一条小字。
@@ -4041,20 +3917,8 @@ struct ChatView: View {
                 .contentCard(radius: 18)
                 .padding(.horizontal, 16)
             }
-            // **面板要避让底栏。**
-            //
-            // 两个坑叠在一起：
-            //   ① 它挂在 `.safeAreaInset(edge: .bottom)` 里，那截 inset 已被
-            //      输入条占掉 —— 以前底下又留 `28 + Screen.bottom`，
-            //      整块被顶到屏幕中段（「这么高干嘛」）
-            //   ② 但也不能真贴屏幕底：**底栏是系统 TabView 画的，它画在
-            //      所有页面内容之上**，任何页面里的 overlay 都盖不住它。
-            //      所以面板下缘必须停在底栏上沿，否则那一行会被底栏吃掉
-            //      （主人：「加号点开会被底部的底栏挡住」）
-            //
-            // `Metrics.dockH`（56）就是底栏那条的高度。加上底部安全区，
-            // 再给 8pt 缝，正好坐在它上面
-            .padding(.bottom, studioTheme ? 14 : Metrics.dockH + Screen.bottom + 8)
+            // 全屏消息已隐藏系统底栏，只保留安全区。
+            .padding(.bottom, studioTheme ? 14 : (chatZoom ? 0 : Metrics.dockH) + Screen.bottom + 8)
             .background(
                 // 同一块玻璃：从加号那个小圆长成整面板
                 GlassSurface(radius: 34, thin: false, veil: 0, border: true,

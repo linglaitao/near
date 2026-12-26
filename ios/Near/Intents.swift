@@ -79,12 +79,19 @@ struct StartContinuousVoiceIntent: AppIntent {
     static var title: LocalizedStringResource = "开始连续语音输入"
     static var description = IntentDescription("在后台启动连续听写，按停顿逐句发送。需要已授权麦克风、语音识别和实时活动。")
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     static var openAppWhenRun: Bool { false }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        try await ShortcutEntry.shared.start()
+        do {
+            try await ShortcutEntry.shared.start()
+        } catch let pending as ShortcutEntry.ForegroundRequired {
+            guard #available(iOS 26.0, *) else { throw pending }
+            // 保留后台启动能力。仅当系统拒绝时，由系统确认转到前台，再尝试一次。
+            try await continueInForeground("系统不允许在后台开启麦克风。打开 near 继续录音？")
+            try await ShortcutEntry.shared.resume(pending)
+        }
         return .result()
     }
 }

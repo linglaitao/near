@@ -20,6 +20,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let id = UUID()
             self.generation = id
             self.direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
+            let probe = !self.direct && (options?["nearProbe"] as? NSNumber)?.boolValue == true
             self.pending = completionHandler
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
             let mask = "255.255.255.255"
@@ -35,6 +36,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     if error != nil {
                         self.generation = nil
                     } else {
+                        self.gate = NearLocalFlow()
+                        if probe { self.gate.deadline = .now() + 6 }
                         self.pump(id)
                     }
                     finish?(error)
@@ -72,10 +75,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             if self.direct {
                 completionHandler?(Data([self.gate.authorize(messageData) ? 1 : 0]))
-            } else if messageData == Data([1]) {
-                self.gate = NearLocalFlow()
-                self.gate.deadline = .now() + 6
-                completionHandler?(Data([1]))
             } else if messageData == Data([2]) {
                 completionHandler?(Data([self.gate.answered ? 1 : 0]))
                 self.gate = NearLocalFlow()

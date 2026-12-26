@@ -57,7 +57,15 @@ private final class NearTunnelCheck: ObservableObject {
     @Published private(set) var testing = false
     private var work: Task<Void, Never>?
     private var manager: NETunnelProviderManager?
-    private var providerID: String { (Bundle.main.bundleIdentifier ?? "com.near.app") + ".NearTunnel" }
+    // 重签后扩展标识未必是主包名拼后缀。只选择随当前应用嵌入的 packet tunnel。
+    private var embeddedProviderID: String? {
+        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("NearTunnel.appex"),
+              let plugin = Bundle(url: url),
+              let info = plugin.infoDictionary?["NSExtension"] as? [String: Any],
+              info["NSExtensionPointIdentifier"] as? String == "com.apple.networkextension.packet-tunnel"
+        else { return nil }
+        return plugin.bundleIdentifier
+    }
 
     #if NEAR_DIRECT
     @Published private(set) var pin: String?
@@ -167,6 +175,10 @@ private final class NearTunnelCheck: ObservableObject {
         work = Task {
             defer { finish() }
             do {
+                guard let providerID = embeddedProviderID, !providerID.isEmpty else {
+                    note = "当前安装包缺少有效的 NearTunnel 扩展，请检查重签后是否保留了扩展。"
+                    return
+                }
                 #if NEAR_DIRECT
                 var controlPort: UInt16?
                 if direct {
@@ -208,7 +220,8 @@ private final class NearTunnelCheck: ObservableObject {
                 if direct {
                     try session.startTunnel(options: ["nearDirect": NSNumber(value: true)])
                 } else {
-                    try session.startTunnel()
+                    // 仅本次诊断由启动选项开启原有的单端口、限时握手。就绪由启动完成回调保证。
+                    try session.startTunnel(options: ["nearProbe": NSNumber(value: true)])
                 }
                 manager = profile
                 for _ in 0..<60 {
@@ -227,11 +240,19 @@ private final class NearTunnelCheck: ObservableObject {
                 }
                 #endif
                 note = "VPN 已连接，正在检查本机配对端口…"
-                try await waitForProvider(session)
                 try Task.checkCancellation()
                 let connected = await Self.connect()
                 try Task.checkCancellation()
-                let returned = try await Self.message(2, session)
+                guard session.status == .connected else { throw NearPhoneFailure("检查端口时 VPN 已断开") }
+                let returned: Bool
+                do {
+                    returned = try await Self.message(2, session)
+                } catch {
+                    try Task.checkCancellation()
+                    let tcp = connected ? "本机 TCP 已连接" : "本机 TCP 未连接"
+                    note = "\(tcp)，扩展未确认握手。\(error.localizedDescription)"
+                    return
+                }
                 try Task.checkCancellation()
                 if connected && returned {
                     note = "本机 TCP 49152 握手成功，服务身份尚未验证"
@@ -246,24 +267,6 @@ private final class NearTunnelCheck: ObservableObject {
         }
     }
 
-    // 系统报告 connected 时扩展可能还没有处理完启动回调。只重试就绪查询。
-    private func waitForProvider(_ session: NETunnelProviderSession) async throws {
-        for attempt in 1...3 {
-            try Task.checkCancellation()
-            guard session.status == .connected else { throw NearPhoneFailure("等待扩展时 VPN 已断开") }
-            note = "正在等待 VPN 扩展响应（\(attempt)/3）"
-            do {
-                let ready = try await Self.message(1, session)
-                if ready { return }
-                if attempt == 3 { throw NearPhoneFailure("扩展未确认就绪，请检查 NearTunnel 是否与主应用一起安装并签名") }
-            } catch {
-                try Task.checkCancellation()
-                if attempt == 3 { throw error }
-            }
-            try await Task.sleep(nanoseconds: 350_000_000)
-        }
-    }
-
     private static func message(_ code: UInt8, _ session: NETunnelProviderSession, port: UInt16? = nil) async throws -> Bool {
         var bytes = Data([code])
         if let port { bytes.append(contentsOf: [UInt8(port >> 8), UInt8(port & 255)]) }
@@ -271,8 +274,8 @@ private final class NearTunnelCheck: ObservableObject {
             let reply = NearTunnelReply(continuation)
             do {
                 try session.sendProviderMessage(bytes) { data in
-                    if code == 1 && data == nil {
-                        reply.finish(.failure(NearPhoneFailure("VPN 扩展未返回就绪状态，请检查扩展安装和签名")))
+                    guard let data, data == Data([0]) || data == Data([1]) else {
+                        reply.finish(.failure(NearPhoneFailure("VPN 扩展通信异常（指令 \(code)），没有有效回执")))
                         return
                     }
                     reply.finish(.success(data == Data([1])))

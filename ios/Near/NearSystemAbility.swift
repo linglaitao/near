@@ -333,12 +333,13 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var didStartSpeech = false
     private var playbackNotice: ((String) -> Void)?
     @Published private(set) var modelStatus: String?
-    private var manualModel = false
+    let automaticFailure = PassthroughSubject<String, Never>()
+    private var lingqueTask: Task<Void, Never>?
     private var remainingSpeech: (config: NearVoiceConfig, url: URL, parts: ArraySlice<String>)?
     private var lingqueTimeout: DispatchWorkItem?
     // 模型、系统 PCM 和内置的已知有声样本走同一套会话与播放器。
     private enum Source: String {
-        case model = "语音模型", system = "系统音色", test = "离线测试", fragment = "伶鹊试听片段（传输中断）"
+        case model = "语音模型", system = "系统音色", test = "离线测试"
     }
     private var source: Source = .model
     private var signalSeen = false
@@ -366,7 +367,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let route = session.currentRoute.outputs.first?.portName ?? "无输出设备"
             NearLog.log("tts", "isSpeaking=\(s.isSpeaking) route=\(route) volume=\(session.outputVolume)")
             self.playbackNotice?(session.outputVolume == 0 ? "媒体音量为零，请按音量加键" : "系统直读 · \(route)")
-            Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
+            Live2DBridge.speech(true)
         }
     }
 
@@ -414,6 +415,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             self.apiPlayer = nil
             self.playingText = ""
             if self.source == .model {
+                Live2DBridge.speech(false)
                 if var next = self.remainingSpeech, let part = next.parts.popFirst() {
                     self.remainingSpeech = next
                     self.speakViaModel(part, config: next.config, url: next.url)
@@ -432,7 +434,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         playbackNotice = nil
         remainingSpeech = nil
         sessionInUse = false
-        Live2DBridge.shared?.send("window.dshNear && dshNear.tts(false)")
+        Live2DBridge.speech(false)
         NearEar.shared.resumeAfterPlayback()
         BackgroundKeeper.shared.setSpeaking(false)
     }
@@ -499,16 +501,15 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     /// 自动播报遵守开关。主动点击试听或朗读也走已配置的音色。
     @discardableResult
-    func say(_ text: String, manual: Bool = false, audition: Bool = false, notice: ((String) -> Void)? = nil) -> Bool {
+    func say(_ text: String, manual: Bool = false, notice: ((String) -> Void)? = nil) -> Bool {
         guard manual || Self.isEnabled else { return false }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.say(text, manual: manual, audition: audition, notice: notice) }
+            DispatchQueue.main.async { self.say(text, manual: manual, notice: notice) }
             return true
         }
         stop()
         playbackNotice = notice
-        manualModel = manual
         modelStatus = nil
         do {
             let config = try NearVoiceConfig.load(NearVoiceConfig.kind)
@@ -516,12 +517,13 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 speakSystem(text, voice: Self.currentVoice)
                 return true
             }
-            var parts = NearVoiceConfig.segments(text)[...]
+            let limit = config.provider == "lingque" ? NearVoiceConfig.lingqueLimit : 3600
+            var parts = NearVoiceConfig.segments(text, limit: limit)[...]
             guard let first = parts.popFirst() else { return false }
             remainingSpeech = (config, url, parts)
-            speakViaModel(first, config: config, url: url, audition: manual && audition)
+            speakViaModel(first, config: config, url: url)
         } catch {
-            fallback(text, error.localizedDescription)
+            modelFailed(error.localizedDescription)
         }
         return true
     }
@@ -531,7 +533,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         remainingSpeech = nil
         lingqueTimeout?.cancel()
         lingqueTimeout = nil
-        if apiTask != nil || lingqueWS != nil || (apiPlayer != nil && source == .model) {
+        if lingqueTask != nil || apiTask != nil || lingqueWS != nil || (apiPlayer != nil && source == .model) {
             modelStatus = "已停止模型朗读"
         }
         playbackNotice = nil
@@ -539,6 +541,8 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         utterance = nil
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
+        lingqueTask?.cancel()
+        lingqueTask = nil
         apiTask?.cancel()
         apiTask = nil
         apiPlayer?.stop()
@@ -565,7 +569,11 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let session = AVAudioSession.sharedInstance()
         do {
             if !NearEar.shared.capturing {
-                try session.setCategory(.playback, mode: .spokenAudio)
+                if AppVisibility.isForeground {
+                    try session.setCategory(.playback, mode: .spokenAudio)
+                } else {
+                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                }
             }
             try BackgroundKeeper.shared.activateAudio(session)
         } catch {
@@ -588,16 +596,15 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         return true
     }
 
-    private func fallback(_ text: String, _ reason: String) {
-        let label = remainingSpeech?.config.provider ?? "语音模型"
-        let status = "\(label) · \(reason)" + (manualModel ? "" : "，改用系统朗读")
+    // 只有明确选了系统音色才进 speakSystem。手动、自动、锁屏共用同一失败策略。
+    private func modelFailed(_ reason: String) {
+        let label = remainingSpeech?.config.provider ?? NearVoiceConfig.kind
+        let status = "\(label) · \(reason)"
         modelStatus = status
-        playbackNotice?(status)
-        NearLog.log("tts", "\(label) 合成或播放失败，系统回退=\(!manualModel)")
-        let rest = remainingSpeech?.parts.joined() ?? ""
-        remainingSpeech = nil
-        if manualModel { endPlayback() }
-        else { speakSystem(text + rest, voice: Self.currentVoice) }
+        if let notice = playbackNotice { notice(status) }
+        else { automaticFailure.send(status) }
+        NearLog.log("tts", "\(label) 合成或播放失败，未切换音色")
+        endPlayback()
     }
 
     func preview(_ voice: AVSpeechSynthesisVoice?, notice: @escaping (String) -> Void) {
@@ -699,18 +706,23 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
     }
 
-    private func speakViaModel(_ text: String, config: NearVoiceConfig, url: URL, audition: Bool = false) {
+    private func speakViaModel(_ text: String, config: NearVoiceConfig, url: URL) {
         let request: URLRequest
         do {
-            request = try config.request(text, url: url)
+            let pace: Double = Self.rate < 0.4 ? 0.85 : (Self.rate > 0.55 ? 1.2 : 1.0)
+            request = try config.request(text, url: url, pace: pace)
         } catch {
-            fallback(text, error.localizedDescription)
+            modelFailed(error.localizedDescription)
             return
         }
         modelStatus = "\(config.provider) · 正在合成"
         NearLog.log("tts", "\(config.provider) 请求合成 \(text.count) 字")
         if config.provider == "lingque" {
-            speakViaLingque(text, config: config, request: request, audition: audition)
+            if url.absoluteString == NearVoiceConfig.lingqueHTTP {
+                synthesizeLingque(text, config: config, request: request)
+            } else {
+                speakViaLingque(text, config: config, request: request)
+            }
             return
         }
         let my = sayGen
@@ -730,7 +742,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 NearLog.log("tts", "\(config.provider) HTTP \(status) · \(data?.count ?? 0) 字节")
                 switch result {
                 case .success(let audio): self.playAudio(audio, text: text, source: .model)
-                case .failure(let failure): self.fallback(text, failure.localizedDescription)
+                case .failure(let failure): self.modelFailed(failure.localizedDescription)
                 }
             }
         }
@@ -751,8 +763,8 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard activateSession() else {
             playingText = ""
             if source == .model {
-                fallback(text, "应用音频会话未能激活，请检查当前音频设备")
-            } else if source == .test || source == .fragment {
+                modelFailed("应用音频会话未能激活，请检查当前音频设备")
+            } else if source == .test {
                 playbackNotice?("无法激活音频会话，请检查音频设备")
                 endPlayback()
             } else {
@@ -779,20 +791,27 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     // play() 只说明启动请求成功。时间推进且检测到非静音电平，才显示「正在播放」。
-    private func monitor(_ player: AVAudioPlayer, previous: TimeInterval, stalled: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + (signalSeen ? 0.5 : 0.08)) { [weak self, weak player] in
+    private func monitor(_ player: AVAudioPlayer, previous: TimeInterval, stalled: TimeInterval) {
+        let interval = AppVisibility.isForeground ? 1.0 / 20 : 0.25
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self, weak player] in
             guard let self, let player, self.apiPlayer === player else { return }
             let position = player.currentTime
-            let stuck = position <= previous ? stalled + 1 : 0
-            if stuck >= (self.signalSeen ? 4 : 20) {
+            let stuck = position <= previous ? stalled + interval : 0
+            if stuck >= 2 {
                 self.playerFailed("播放进度停滞，位置=\(position)")
                 return
             }
-            if !self.signalSeen, position > 0 {
+            if position > 0 {
                 player.updateMeters()
                 self.meterReads += 1
-                let peak = (0..<player.numberOfChannels).map { player.peakPower(forChannel: $0) }.max() ?? -160
-                if peak > -70 {
+                let channels = 0..<player.numberOfChannels
+                let peak = channels.map { player.peakPower(forChannel: $0) }.max() ?? -160
+                let average = channels.map { player.averagePower(forChannel: $0) }.max() ?? -160
+                if AppVisibility.isForeground {
+                    let level = max(0, min(1, (average + 50) / 38))
+                    Live2DBridge.speech(true, level: level)
+                }
+                if !self.signalSeen, peak > -70 {
                     self.signalSeen = true
                     let session = AVAudioSession.sharedInstance()
                     NearLog.log("tts", "\(self.source.rawValue) 有信号 t=\(position) peak=\(peak)dBFS volume=\(session.outputVolume)")
@@ -806,7 +825,6 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     }
                     if self.source == .model { self.modelStatus = output }
                     self.playbackNotice?(output)
-                    Live2DBridge.shared?.send("window.dshNear && dshNear.tts(true)")
                 }
             }
             self.monitor(player, previous: position, stalled: stuck)
@@ -820,20 +838,59 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         apiPlayer = nil
         NearLog.log("tts", "\(source.rawValue) \(reason)")
         // 已经播过部分内容时不从头再念一遍。
-        if signalSeen || source == .test || source == .fragment {
-            if source == .model { modelStatus = "模型音频播放中断 · \(reason)" }
-            if source == .fragment { modelStatus = "伶鹊试听片段播放失败 · \(reason)" }
+        if source == .model {
+            modelFailed(signalSeen ? "模型音频播放中断 · \(reason)" : reason)
+        } else if signalSeen || source == .test {
             playbackNotice?("\(source.rawValue)：\(reason)")
             endPlayback()
-        } else if source == .model {
-            fallback(text, reason)
         } else {
             directSpeech(text, reason: reason)
         }
     }
 
-    // 伶鹊实时合成。按首帧和数据停顿计时，持续出音的长任务不能被固定总时限切断。
-    private func speakViaLingque(_ text: String, config: NearVoiceConfig, request: URLRequest, audition: Bool) {
+    // 默认服务先拿完整文件，再独立下载校验。任一阶段被新朗读取代，都不能启动旧播放器。
+    private func synthesizeLingque(_ text: String, config: NearVoiceConfig, request: URLRequest) {
+        let generation = sayGen
+        lingqueTask = Task { @MainActor [weak self] in
+            guard let self, generation == self.sayGen, !Task.isCancelled else { return }
+            let session = URLSession(configuration: .ephemeral)
+            let grant = UIApplication.shared.beginBackgroundTask(withName: "NearVoice") { [weak self] in
+                guard let self, generation == self.sayGen else { return }
+                self.lingqueTask?.cancel()
+            }
+            defer {
+                session.invalidateAndCancel()
+                if grant != .invalid { UIApplication.shared.endBackgroundTask(grant) }
+            }
+            var stage = "合成"
+            do {
+                let (body, response) = try await session.data(for: request)
+                try Task.checkCancellation()
+                guard generation == self.sayGen else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let download = try config.lingqueDownload(body, status: status, text: text)
+                stage = "下载"
+                let (audio, result) = try await session.data(for: download)
+                try Task.checkCancellation()
+                guard generation == self.sayGen else { return }
+                let code = (result as? HTTPURLResponse)?.statusCode ?? 0
+                guard NearVoiceConfig.completeWAV(audio, status: code) else {
+                    throw VoiceFailure("未收到完整 WAV（HTTP \(code)，\(audio.count) 字节）")
+                }
+                self.lingqueTask = nil
+                self.playAudio(audio, text: text, source: .model)
+            } catch {
+                guard generation == self.sayGen else { return }
+                self.lingqueTask = nil
+                let e = error as NSError
+                let reason = (error as? VoiceFailure)?.reason ?? "\(stage)失败（\(e.domain) \(e.code)）"
+                self.modelFailed(Task.isCancelled ? "后台合成已结束" : reason)
+            }
+        }
+    }
+
+    // 用户指定的实时合成服务。按首帧和数据停顿计时，持续出音的长任务不能被固定总时限切断。
+    private func speakViaLingque(_ text: String, config: NearVoiceConfig, request: URLRequest) {
         let ws = URLSession.shared.webSocketTask(with: request)
         lingqueWS = ws
         let tid = UUID().uuidString
@@ -849,7 +906,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         func fail(_ reason: String) {
             guard self.lingqueWS === ws else { return }
             close(.goingAway)
-            self.fallback(text, "伶鹊 \(reason)")
+            self.modelFailed("伶鹊 \(reason)")
         }
         func interrupted(_ reason: String) {
             guard self.lingqueWS === ws else { return }
@@ -859,11 +916,6 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 close(.goingAway)
                 NearLog.log("tts", "伶鹊分句回执已覆盖全文，尝试解码")
                 self.playAudio(stream.audio, text: text, source: .model)
-            } else if audition {
-                // 只有「试听」允许听未收全的样本。聊天朗读不能把半句算作全文。
-                close(.goingAway)
-                self.modelStatus = "伶鹊传输中断，试听片段可能不完整（\(stream.audio.count) 字节）"
-                self.playAudio(stream.audio, text: text, source: .fragment)
             } else {
                 fail("\(reason)，音频不完整（\(stream.audio.count) 字节）")
             }
@@ -954,6 +1006,6 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     var isSpeaking: Bool {
-        utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil
+        utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil || lingqueTask != nil
     }
 }

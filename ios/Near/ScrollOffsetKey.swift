@@ -26,8 +26,7 @@ struct MessageBottomYKey: PreferenceKey {
 //   · iOS 16/17 → 没有滚动几何 API，退回 `MessageBottomYKey` 那根探针
 // 两条路都把「离底还剩多少 pt」传进来（0 = 贴底）
 //
-// 第二个参数 `legacyFallback`：低版本没有「滚动阶段」API，没法问「这次距离变大
-// 是不是主人自己在拖」——只能沿用旧口径，把距离变大当作他翻上去了
+// 第二个参数标记低版本探针。距离本身不代表拖动意图。
 struct BottomDistanceObserver: ViewModifier {
     let handle: (CGFloat, Bool) -> Void
 
@@ -54,14 +53,33 @@ struct BottomDistanceObserver: ViewModifier {
     }
 }
 
-/// **这次滚动是不是主人的手在拖**（iOS 18 的 `ScrollPhase`；低版本没有这层，不挂）。
+// 给系统一次布局一个锚点。翻历史时保持顶部坐标，贴底时由滚动容器自己跟随底边。
+struct ChatResizeAnchor: ViewModifier {
+    let following: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+        } else if #available(iOS 17.0, *) {
+            content.defaultScrollAnchor(following ? .bottom : .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// 手指只接触屏幕（如点击收键盘）不算拖动。
 ///
 /// 为什么要它：离底距离变大有两种来路 ——
 ///   ① 主人往上翻（该停掉自动跟随）
 ///   ② 内容变长（流式涨字、代码块展开、图片加载）把底边推远（**不该**停）
 /// 只按距离阈值判就把 ② 也当成 ① 了（GPT 复审点出来的）。
 /// 这里把系统的滚动阶段翻成三个给 ChatView 用的档：
-///   · `.user`  — tracking / interacting / decelerating：手在拖或在滑
+///   · `.user`  — interacting / decelerating：手在拖或在滑
 ///   · `.animating` — 程序 `scrollTo` 的动画（「一键到底」正在飞）
 ///   · `.idle` — 停下来了
 enum ScrollDriverPhase {
@@ -70,13 +88,18 @@ enum ScrollDriverPhase {
 
 struct ScrollDriverWatcher: ViewModifier {
     let onChange: (ScrollDriverPhase) -> Void
+    @GestureState private var dragging = false
+
+    init(onChange: @escaping (ScrollDriverPhase) -> Void) {
+        self.onChange = onChange
+    }
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollPhaseChange { _, phase in
                 switch phase {
-                case .tracking, .interacting, .decelerating: onChange(.user)
+                case .interacting, .decelerating: onChange(.user)
                 case .animating: onChange(.animating)
                 case .idle: onChange(.idle)
                 default: onChange(.other)
@@ -84,12 +107,12 @@ struct ScrollDriverWatcher: ViewModifier {
             }
         } else {
             content
+                .simultaneousGesture(DragGesture().updating($dragging) { value, state, _ in
+                    state = abs(value.translation.height) > abs(value.translation.width)
+                })
+                .onChange(of: dragging) { onChange($0 ? .user : .idle) }
         }
     }
 }
 
-// 这里原来还有一个 `ComposerBottomKey`（输入条底边在屏幕坐标里的 y，
-// 用来对付第三方键盘那条候选词工具栏）。**已经删了**：
-// 现在的做法改成直接读 `keyboardWillChangeFrame` 的屏幕高 - 键盘顶
-// （见 `ChatView` 那条 onReceive），两者是同一件事的两条路，
-// 留着一个零引用的 PreferenceKey 只会让下一个人以为还有一条活的路径
+// 键盘通知只控制输入条的装饰间距，不作为滚动事件。

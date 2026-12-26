@@ -41,8 +41,7 @@ struct VoicePage: View {
             apiCard
             listCard
 
-            Text("音色是系统给的，装上新的语音（设置 → 辅助功能 → 朗读内容 → 声音）"
-                 + "这里就会多一条。选了立刻生效，下一句就用它念。")
+            Text("下面的系统音色仅在使用系统朗读时生效。可在 iPhone 辅助功能设置里安装更多语音。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,6 +61,9 @@ struct VoicePage: View {
         do {
             if loaded { drafts[apiKind] = api }
             api = try drafts[kind] ?? NearVoiceConfig.load(kind)
+            if kind == "lingque", api.address == NearVoiceConfig.lingqueURL {
+                api.address = NearVoiceConfig.lingqueHTTP
+            }
             loaded = true
             configError = ""
         } catch { configError = error.localizedDescription }
@@ -92,7 +94,7 @@ struct VoicePage: View {
             }
             .pickerStyle(.segmented)
             field("接口地址",
-                  apiKind == "lingque" ? "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
+                  apiKind == "lingque" ? "留空使用官方整段合成，或填自定义 wss 地址"
                   : (apiKind == "minimax" ? "https://api.minimax.cn/v1/t2a_v2" : "https://…/v1/audio/speech"),
                   $api.address)
             field(api.key.isEmpty ? "API Key" : "API Key · 已填写（隐藏）", "sk-…", $api.key, secure: true)
@@ -100,7 +102,7 @@ struct VoicePage: View {
                 field("模型", apiKind == "minimax" ? "speech-2.8-hd" : "默认 tts-1，可填兼容模型名", $api.model)
             }
             field("音色",
-                  apiKind == "lingque" ? "平台音色 ID（UUID）"
+                  apiKind == "lingque" ? "平台音色 ID"
                   : (apiKind == "minimax" ? "voice_id，例如 male-qn-qingse" : "音色 ID，例如 alloy"),
                   $api.voice)
             if !configError.isEmpty {
@@ -122,7 +124,7 @@ struct VoicePage: View {
                 .buttonStyle(.bordered)
                 Button("试听") {
                     guard saveAPI() else { return }
-                    speaker.say("你好主人，我是这个音色。", manual: true, audition: true, notice: toast)
+                    speaker.say("你好主人，我是这个音色。", manual: true, notice: toast)
                 }
                 .disabled(!loaded)
                 .buttonStyle(.bordered)
@@ -139,7 +141,7 @@ struct VoicePage: View {
                 .font(.caption)
                 .foregroundStyle(Palette.dim)
             Text("OpenAI 兼容可填域名、/v1 或完整合成地址，留空使用系统音色。MiniMax 和伶鹊留空使用各自默认地址，需提供 Key 和音色 ID。各服务的 Key 分开存入钥匙串。"
-                 + "试听和手动朗读会显示模型错误，自动朗读失败时可改用系统音色。选择伶鹊并保存 Key 后，如果 iPhone 端上识别失败，当前录音会发给伶鹊云端识别。")
+                 + "自动朗读和试听使用相同的服务，失败时不会切换为系统音色。选择伶鹊并保存 Key 后，如果 iPhone 端上识别失败，当前录音会发给伶鹊云端识别。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -171,14 +173,14 @@ struct VoicePage: View {
 
     private var explain: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("现在用哪个")
+            Text("当前朗读服务")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                 .tracking(0.6)
                 .foregroundStyle(Palette.dim)
-            Text(NearSpeaker.currentVoiceName)
+            Text(NearVoiceConfig.savedVoiceName)
                 .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
                 .foregroundStyle(Palette.ink)
-            Text("念的时候按 identifier 取 —— 不按下标存，换系统版本不会串到别的音色")
+            Text("手动朗读、前台和后台自动朗读都使用这里已保存的服务。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -274,7 +276,7 @@ struct VoicePage: View {
     private func select(_ v: AVSpeechSynthesisVoice) {
         selected = v.identifier
         NearSpeaker.setVoice(v.identifier)
-        toast("音色换成「\(v.name)」了，下一句就生效")
+        toast("系统朗读音色已设为「\(v.name)」")
     }
 
     private func preview(_ v: AVSpeechSynthesisVoice) {

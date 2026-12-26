@@ -688,14 +688,14 @@ struct SettingsView: View {
         case "Key 环境变量": return engineSettings.string("llm-deepseek", "apiKeyEnv")
         // **音色那行读系统的真值。** 没选过就说「系统默认」，
         // 不假装挑过一条（`NearSpeaker.currentVoiceName` 里判的）
-        case "当前音色": return NearSpeaker.currentVoiceName
+        case "当前音色": return NearVoiceConfig.savedVoiceName
         // **构建 commit** 是打包时注入 Info.plist 的短 hash。
         // 主人说「还是不行」时，先看这一行就能知道装上的是不是刚改的那版
         case "构建 commit":
             let c = Bundle.main.infoDictionary?["NearBuildCommit"] as? String ?? ""
             return c.isEmpty ? "没注入（本地编的？）" : c
         // TTS 页那一行「音色」显示现在用哪个
-        case "音色": return NearSpeaker.currentVoiceName
+        case "音色": return NearVoiceConfig.savedVoiceName
         // **沙盒扫描的进度要在「别的地方」也看得见。**
         //
         // 主人原话：「你加个在别的地方也能看见进度」——

@@ -1359,7 +1359,8 @@ final class AppStore: ObservableObject {
         //
         // 80ms 是折中：视觉上还是流式的，一帧内最多刷一次
         pendingEvents.append(event)
-        if event.type == "turn/end", event.source != .snapshot {
+        // 开始帧不能和同批到达的结束帧一起吞掉。正文仍然合批刷新。
+        if (event.type == "turn/start" || event.type == "turn/end"), event.source != .snapshot {
             flushEvents()
             return
         }
@@ -2391,7 +2392,12 @@ final class AppStore: ObservableObject {
                 let msg = (error as? EngineChatService.EngineChatError)?.errorDescription
                     ?? (error as? ChatService.ChatError)?.errorDescription
                     ?? error.localizedDescription
-                appendNotice("断了：\(msg)")
+                let lower = msg.lowercased()
+                if lower.contains("insufficient balance") || lower.contains("insufficient_quota") {
+                    appendNotice("聊天模型余额或额度不足，请检查引擎当前模型的账户。原始错误：\(msg)")
+                } else {
+                    appendNotice("断了：\(msg)")
+                }
                 finishVoice(reqId, status: "发送未确认")
                 if let round = siriRound, round.id == reqId {
                     AskBridge.shared.deliver(msg, for: round.ticket)
@@ -2707,7 +2713,7 @@ final class AppStore: ObservableObject {
             // **凡是非隔离代码要读的开关，都照 `near.<key>` 直写一份**
             get: { [weak self] in
                 if key.hasPrefix("notify.") || key == "animOn" || key == "glassOn"
-                    || key == "tts.enabled" || key == "tts.auto" || key == "tts.background"
+                    || key == "tts.enabled" || key == "tts.auto" || key == "tts.background" || key == "tts.lipSync"
                     || key == "statusBar" || key == "bg.always" {
                     let d = UserDefaults.standard
                     if d.object(forKey: "near." + key) == nil { return fallback }
@@ -2720,9 +2726,10 @@ final class AppStore: ObservableObject {
                     NearNotifyPrefs.set(key, v)
                 }
                 if key == "animOn" || key == "glassOn" || key == "tts.enabled"
-                    || key == "tts.auto" || key == "tts.background"
+                    || key == "tts.auto" || key == "tts.background" || key == "tts.lipSync"
                     || key == "statusBar" || key == "bg.always" {
                     UserDefaults.standard.set(v, forKey: "near." + key)
+                    if key == "tts.lipSync" { Live2DBridge.speech(false) }
                 }
                 self?.toggles[key] = v
             }

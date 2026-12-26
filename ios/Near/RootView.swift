@@ -219,9 +219,24 @@ final class ShortcutEntry {
     private var askTask: Task<Void, Never>?
     private var pendingTicket: Int?
     private var startingVoice = false
-    private var voiceStartError: String?
+    struct ForegroundRequired: LocalizedError {
+        let message: String
+        let request: UUID
+        let generation: Int
+        var errorDescription: String? { message }
+    }
+    private var voiceStartError: Error?
+    private var requestID = UUID()
+
+    func resume(_ pending: ForegroundRequired) async throws {
+        try Task.checkCancellation()
+        guard pending.request == requestID, pending.generation == AppStore.shared?.sessionGeneration,
+              !NearEar.shared.isListening else { throw CancellationError() }
+        try await start()
+    }
 
     func stop() {
+        requestID = UUID()
         if startingVoice {
             askTask?.cancel()
             askTask = nil
@@ -249,7 +264,7 @@ final class ShortcutEntry {
                 throw CancellationError()
             }
         }
-        if let error = voiceStartError { throw failure(error) }
+        if let error = voiceStartError { throw error }
     }
 
     private func failure(_ message: String) -> NSError {
@@ -273,6 +288,7 @@ final class ShortcutEntry {
     }
 
     func submit(_ ask: String, ticket: Int?) {
+        requestID = UUID()
         let store = AppStore.shared ?? AppStore()
         let startVoice = ask.isEmpty
         askTask?.cancel()
@@ -294,7 +310,7 @@ final class ShortcutEntry {
             }
             @MainActor func reject(_ reason: String) {
                 if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
-                else if startVoice { voiceStartError = reason }
+                else if startVoice { voiceStartError = failure(reason) }
                 else { store.debugNotice = reason }
             }
             let changed = startVoice ? "会话已切换，请重新开启连续语音。" : "会话已切换，问题没有发送。"
@@ -370,15 +386,22 @@ final class ShortcutEntry {
                     try Task.checkCancellation()
                     guard store.sessionGeneration == openedGeneration, !store.hasExternalEntryDraft,
                           !NearEar.shared.isListening else { reject(changed); return }
-                    try VoiceActivity.begin()
+                    try VoiceActivity.begin(foreground: AppVisibility.isForeground)
+                    let ear = NearEar.shared
+                    ear.shortcutStarting = true
+                    defer { ear.shortcutStarting = false }
                     store.startContinuousVoice()
-                    guard NearEar.shared.capturing else {
+                    guard ear.capturing else {
                         store.stopContinuousVoice()
                         VoiceActivity.end()
-                        reject(NearEar.shared.notice ?? "无法启动录音")
+                        let message = ear.notice ?? "无法启动录音"
+                        if ear.needsForeground {
+                            voiceStartError = ForegroundRequired(message: message, request: requestID, generation: openedGeneration)
+                        } else {
+                            reject(message)
+                        }
                         return
                     }
-                    let ear = NearEar.shared
                     // 后台不等场景激活。音频引擎启动成功也可能没有输入，等到首个非空缓冲才确认。
                     let recording = ear.recordingID
                     for _ in 0..<40 {

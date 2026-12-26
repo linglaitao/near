@@ -54,6 +54,9 @@ final class NearEar: ObservableObject {
     @Published private(set) var isListening = false
     /// 出错时给一句提示；界面拿它弹 toast
     @Published var notice: String?
+    private(set) var needsForeground = false
+    // 快捷指令在首个音频缓冲到达前负责显示启动错误，避免同时发一条本地通知。
+    var shortcutStarting = false
     /// 连发模式开着没（连着听的，一句接一句发给 AI 执行）
     @Published private(set) var continuous = false
     @Published private(set) var continuousHint = "正在听，说完一句自动发送"
@@ -108,6 +111,7 @@ final class NearEar: ObservableObject {
         stop()
         NearSpeaker.shared.stop()
         notice = nil
+        needsForeground = false
         continuous = repeatMode
         isListening = true
         if repeatMode { continuousHint = "正在准备麦克风…" }
@@ -243,7 +247,9 @@ final class NearEar: ObservableObject {
             let e = error as NSError
             NearLog.log("asr", "录音启动失败 \(e.domain) \(e.code)")
             if e.code == Int(AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue) {
-                fail("系统不允许打断其他音频，请回到 near 前台重新开启录音（\(e.code)）")
+                needsForeground = !AppVisibility.isForeground
+                fail(needsForeground ? "系统拒绝后台启用麦克风，请解锁后在 near 开启录音（\(e.code)）"
+                     : "麦克风被其他音频会话占用，请结束通话或其他录音后重试（\(e.code)）")
             } else {
                 fail("开不了麦克风：\(error.localizedDescription)")
             }
@@ -390,7 +396,7 @@ final class NearEar: ObservableObject {
     }
 
     private func fail(_ message: String) {
-        if continuous { Notifier.shared.voice("连续语音已停止", text: message) }
+        if continuous && !shortcutStarting { Notifier.shared.voice("连续语音已停止", text: message) }
         stop()
         notice = message
     }

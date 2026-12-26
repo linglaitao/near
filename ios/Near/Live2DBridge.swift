@@ -28,7 +28,25 @@ final class Live2DBridge: ObservableObject {
     weak var web: WKWebView? {
         didSet { if oldValue !== web { ready = false } }
     }
-    var ready = false
+    // 音色预览和聊天可能各有一份角色。只向已就绪的页面发电平，重载时重放最新状态。
+    private static var speechScript = "window.dshNear && dshNear.tts(false,null,\(lipSyncEnabled))"
+    private static var lipSyncEnabled: Bool {
+        UserDefaults.standard.object(forKey: "near.tts.lipSync") as? Bool ?? true
+    }
+    var ready = false {
+        didSet { if ready && !oldValue { send(Self.speechScript) } }
+    }
+
+    static func speech(_ playing: Bool, level: Float? = nil) {
+        let enabled = lipSyncEnabled
+        let amount = level.map { String($0) } ?? "null"
+        let script = "window.dshNear && dshNear.tts(\(playing && enabled),\(amount),\(enabled))"
+        if speechScript == script { return }
+        speechScript = script
+        for bridge in slots.compactMap(\.bridge) where bridge.ready && bridge.web != nil {
+            bridge.send(script)
+        }
+    }
 
     func apply(_ script: String, done: @escaping (Any?) -> Void) {
         Task { @MainActor [weak self] in

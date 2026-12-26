@@ -54,6 +54,8 @@ struct LingqueSynthesis {
 /// 一次合成只读一次配置。换服务、重试或切到下一段都不会混用两家的 Key。
 struct NearVoiceConfig {
     static let lingqueURL = "wss://convai-platform.aliyuncs.com/api-ws/v1/inference"
+    static let lingqueHTTP = "https://convai-platform.aliyuncs.com/v1/tts/synthesize"
+    static let lingqueLimit = 2000
     static let minimaxURL = "https://api.minimax.cn/v1/t2a_v2"
     private static let kindKey = "near.tts.api.kind"
     private static let originalKindKey = "near.tts.api.originalKind"
@@ -119,15 +121,32 @@ struct NearVoiceConfig {
 
     var usesSystem: Bool { provider == "openai" && address.isEmpty }
 
+    static var savedVoiceName: String {
+        switch kind {
+        case "lingque": return "伶鹊"
+        case "minimax": return "MiniMax"
+        default:
+            let config = NearVoiceConfig(provider: "openai")
+            let url = UserDefaults.standard.string(forKey: config.slot("url")) ?? ""
+            return url.isEmpty ? NearSpeaker.currentVoiceName : "OpenAI 兼容"
+        }
+    }
+
     func endpoint() throws -> URL? {
         if usesSystem { return nil }
         let ws = provider == "lingque"
-        let fallback = ws ? Self.lingqueURL : Self.minimaxURL
+        // 朗读和试听拿到的是整段文本。只有官方默认地址（含旧配置）走同步合成，
+        // 不把用户自建代理的 Key 或文本发往另一个服务。
+        if ws && (address.isEmpty || address == Self.lingqueURL || address == Self.lingqueHTTP) {
+            guard !key.contains(where: { $0.isWhitespace }) else { throw VoiceFailure("请检查伶鹊 Key") }
+            return URL(string: Self.lingqueHTTP)
+        }
+        let fallback = Self.minimaxURL
         guard var parts = URLComponents(string: address.isEmpty ? fallback : address),
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               let scheme = parts.scheme?.lowercased(),
               (ws ? scheme == "wss" : ["https", "http"].contains(scheme)) else {
-            throw VoiceFailure(ws ? "伶鹊需要 wss 地址" : "请填写有效的 HTTP 或 HTTPS 语音接口地址")
+            throw VoiceFailure(ws ? "伶鹊可留空使用官方整段合成，或填写自定义 wss 地址" : "请填写有效的 HTTP 或 HTTPS 语音接口地址")
         }
         guard !key.contains(where: { $0.isWhitespace }) else {
             throw VoiceFailure("API Key 中间不能包含空格或换行")
@@ -145,13 +164,13 @@ struct NearVoiceConfig {
     }
 
     // 合成接口有单次长度上限，按句切开，不能只读长消息的前半段。
-    static func segments(_ text: String) -> [String] {
+    static func segments(_ text: String, limit: Int = 3600) -> [String] {
         var result: [String] = []
         var part = ""
         var length = 0
         for character in text {
             let size = String(character).utf16.count
-            if !part.isEmpty, length + size > 3600 || (length >= 2400 && "。！？.!?\n".contains(part.last ?? " ")) {
+            if !part.isEmpty, length + size > limit || (length >= limit * 2 / 3 && "。！？.!?\n".contains(part.last ?? " ")) {
                 result.append(part)
                 part = ""
                 length = 0
@@ -163,7 +182,7 @@ struct NearVoiceConfig {
         return result
     }
 
-    func request(_ text: String, url: URL) throws -> URLRequest {
+    func request(_ text: String, url: URL, pace: Double = 1) throws -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: 60)
         if !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -172,8 +191,13 @@ struct NearVoiceConfig {
         }
         if provider == "lingque" {
             guard !voice.isEmpty else { throw VoiceFailure("伶鹊需要平台音色 ID") }
-            if url.host == "convai-platform.aliyuncs.com", UUID(uuidString: voice) == nil {
-                throw VoiceFailure("伶鹊需要平台音色的 UUID，不能使用音色名称")
+            if url.absoluteString == Self.lingqueHTTP {
+                guard text.utf16.count <= Self.lingqueLimit else { throw VoiceFailure("伶鹊单段超过 2000 字符") }
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let input: [String: Any] = ["text": text, "voice": voice, "format": "wav",
+                                            "sample_rate": 24000, "rate": pace]
+                request.httpBody = try JSONSerialization.data(withJSONObject: ["input": input])
             }
             return request
         }
@@ -193,6 +217,37 @@ struct NearVoiceConfig {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
+    }
+
+    // 官方同步接口返回 output.audio.url。签名地址本身已授权，下载请求绝不带合成 Key。
+    func lingqueDownload(_ data: Data, status: Int, text: String) throws -> URLRequest {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200, let output = body?["output"] as? [String: Any],
+              let audio = output["audio"] as? [String: Any], let raw = audio["url"] as? String,
+              let url = URL(string: raw), url.scheme == "https", url.user == nil, url.password == nil,
+              url.host?.lowercased().hasSuffix(".aliyuncs.com") == true else {
+            let code = body?["code"] as? String ?? "未返回有效的音频链接"
+            throw VoiceFailure(detail("HTTP \(status) · \(code)", text: text))
+        }
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+    }
+
+    // 不用“收了多少字节”猜是否完整。RIFF 和 data 块都有明确长度，还要拒绝 HTTP 206。
+    static func completeWAV(_ data: Data, status: Int) -> Bool {
+        guard status == 200, data.count >= 44, data.starts(with: "RIFF".utf8),
+              data[8..<12].elementsEqual("WAVE".utf8) else { return false }
+        func size(_ offset: Int) -> Int {
+            (0..<4).reduce(0) { $0 | (Int(data[offset + $1]) << ($1 * 8)) }
+        }
+        guard size(4) + 8 == data.count else { return false }
+        var offset = 12
+        while offset + 8 <= data.count {
+            let length = size(offset + 4)
+            guard offset + 8 + length <= data.count else { return false }
+            if data[offset..<(offset + 4)].elementsEqual("data".utf8) { return length > 0 }
+            offset += 8 + length + (length % 2)
+        }
+        return false
     }
 
     // 仅向界面展示脱敏的错误字段。日志不写回包、请求正文、地址或密钥。
@@ -269,6 +324,30 @@ struct NearVoiceConfig {
             let long = String(repeating: "甲乙。", count: 1250)
             let parts = segments(long)
             guard parts.count > 1, parts.joined() == long else { return ["长文本合成分段缺字"] }
+            let lingque = NearVoiceConfig(provider: "lingque", address: lingqueURL, key: "sample", voice: "test")
+            let custom = NearVoiceConfig(provider: "lingque", address: "wss://example.invalid/speech")
+            let sentences = segments(long, limit: lingqueLimit)
+            guard let api = try lingque.endpoint(), api.absoluteString == lingqueHTTP,
+                  try custom.endpoint()?.absoluteString == custom.address,
+                  sentences.joined() == long, sentences.allSatisfy({ $0.utf16.count <= lingqueLimit }) else {
+                return ["伶鹊官方地址、自定义地址或分段有误"]
+            }
+            let request = try lingque.request("测试", url: api)
+            let reply = try JSONSerialization.data(withJSONObject: [
+                "output": ["audio": ["url": "https://oss-cn-hangzhou.aliyuncs.com/test.wav"]]
+            ])
+            let file = try lingque.lingqueDownload(reply, status: 200, text: "测试")
+            guard request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") == "Bearer sample",
+                  file.value(forHTTPHeaderField: "Authorization") == nil,
+                  let payload = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any],
+                  let input = payload["input"] as? [String: Any], input["format"] as? String == "wav",
+                  input["text"] as? String == "测试", input["voice"] as? String == "test" else {
+                return ["伶鹊整段合成请求或下载鉴权有误"]
+            }
+            // 一个采样点的 PCM，分别校验整包、截断和范围响应。
+            guard let wav = hexData("524946462600000057415645666d74201000000001000100c05d000080bb00000200100064617461020000000000"),
+                  completeWAV(wav, status: 200), !completeWAV(Data(wav.dropLast()), status: 200),
+                  !completeWAV(wav, status: 206) else { return ["伶鹊 WAV 完整性判断有误"] }
             var stream = LingqueSynthesis()
             for (index, text) in ["甲。", "乙。"].enumerated() {
                 func event(_ type: String) -> [String: Any] {

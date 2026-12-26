@@ -66,6 +66,9 @@
   // TTS 朗读时也张嘴：原生那边在 NearSpeaker 开始/结束朗读时推 dshNear.tts(true/false)。
   // **必须声明在模块顶层** —— `api.tts` 在顶层对象里，之前写在 startLoop 里面 → ReferenceError
   var ttsTalking = false;
+  var ttsLevel = null;
+  var lastWordAt = -Infinity;
+  var lipSyncEnabled = true;
 
   // 标准参数：头、身体、眼、眉、嘴、呼吸、头发。这些由程序层每帧自己写，
   // 动作结束时不能动它们，不然会把待机姿态一起打回原形
@@ -386,7 +389,7 @@
     try { if (mm.groups) mm.groups.idle = idleGroup; } catch (e) {}
 
     // 嘴型参数不是固定的：官方示例叫 ParamMouthOpenY，别的模型可能叫 ParamA。
-    // 从 LipSync 组里读，读到什么用什么；一个都没有就不做口型
+    // 两套内置模型的 LipSync 组都是空数组，实际开合参数见各自的 cdi3.json。
     lipIds = [];
     try {
       var ls = mm.lipSyncIds;
@@ -413,6 +416,8 @@
 
     // 参数名换句柄：每帧二十多次字符串查找太亏
     cacheHandles();
+    lipIds = lipIds.filter(function (id) { return HANDLES[id] != null; });
+    if (!lipIds.length && HANDLES.ParamMouthOpenY != null) lipIds = ["ParamMouthOpenY"];
     collectParams();
 
     fit();
@@ -587,7 +592,7 @@
       "ParamEyeLOpen", "ParamEyeROpen",
       // 情绪第二层要写的标准参数。不缓存的话 setP 找不到句柄会直接跳过，
       // 表现就是「表情叠了但脸上什么都没变」
-      "ParamCheek", "ParamMouthForm",
+      "ParamCheek", "ParamMouthForm", "ParamMouthOpenY",
       "ParamBrowLY", "ParamBrowRY", "ParamBrowLForm", "ParamBrowRForm",
       "ParamBrowLAngle", "ParamBrowRAngle",
       "ribbonX1", "ribbonX2", "ribbonX3", "ribbonY1", "ribbonY2",
@@ -1073,7 +1078,8 @@
     var blinkStart = 0, blinkDur = 0, blinkDouble = false;
     var nz = 0, nzTarget = 0, nzNext = 0;
     var glanceTX = 0, glanceTY = 0, glanceUntil = 0, nextGlance = performance.now() + 3000;
-    var lastWordAt = 0, nextIdleMotion = performance.now() + rnd(12000, 24000);
+    lastWordAt = -Infinity;
+    var nextIdleMotion = performance.now() + rnd(12000, 24000);
     var lastZ = 0;
     /// 物理跑完之后要补写的那批参数（物理把它们当输出覆盖了）
     var physEcho = null;
@@ -1128,10 +1134,10 @@
       // 以前只在第一个字来的时候喊一声 word()，之后嘴一动不动 ——
       // 一张脸动、嘴不动，是最容易看出来「是假的」的地方
       var sinceWord = now - lastWordAt;
-      var talking = sinceWord < 1600 || ttsTalking;
-      var mouthTo = talking ? (0.28 + Math.abs(Math.sin(t * 8.5)) * 0.55) : 0;
+      var talking = lipSyncEnabled && (sinceWord < 1600 || ttsTalking);
+      var mouthTo = ttsTalking && ttsLevel !== null ? ttsLevel :
+        (talking ? (0.28 + Math.abs(Math.sin(t * 8.5)) * 0.55) : 0);
       mouthOpen += (mouthTo - mouthOpen) * (talking ? 0.4 : 0.18);
-      for (var li = 0; li < lipIds.length; li++) setP(lipIds[li], mouthOpen);
 
       // 说话时轻轻点头
       var nod = sinceWord < 340 ? Math.sin((sinceWord / 340) * Math.PI) * 3.2 : 0;
@@ -1262,6 +1268,10 @@
       tickedFrame = frameSeq;
       HOOK.tickCalls++;
       if (!model || !core) return;
+      // 在动作、表情和物理计算之后写，避免本帧被覆盖。闲置时把嘴交还给模型。
+      if (ttsTalking || mouthOpen > 0.001) {
+        for (var li = 0; li < lipIds.length; li++) setP(lipIds[li], mouthOpen);
+      }
       var now = performance.now();
 
       // 物理刚才把 ParamAngle* / HipAngle* 覆盖掉了（这两个模型把它们声明成输出），
@@ -1458,7 +1468,13 @@
   /* ---------- 对外接口 ---------- */
   var api = {
     // TTS 口型联动：朗读时张嘴（原生在 NearSpeaker 开始/结束念时调）
-    tts: function (on) { ttsTalking = !!on; return true; },
+    tts: function (on, level, enabled) {
+      lipSyncEnabled = enabled !== false;
+      ttsTalking = lipSyncEnabled && !!on;
+      ttsLevel = on && typeof level === "number" && isFinite(level) ? Math.max(0, Math.min(1, level)) : null;
+      if (!ttsTalking) { mouthOpen = 0; lastWordAt = -Infinity; }
+      return true;
+    },
     emotion: function (tag) { return setEmotion(tag); },
     expression: function (name) { return setExpr(name); },
     state: function (name) { setState(name || "idle"); return true; },

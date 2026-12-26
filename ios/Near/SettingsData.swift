@@ -586,13 +586,13 @@ enum SettingsData {
             // 音色是真能选的：列表装不进静态行，走子页
             SettingRow(label: "音色", kind: .sub(go: "voice"), value: ""),
             SettingRow(label: "语音模型", kind: .sub(go: "voice"),
-                       desc: "支持伶鹊、MiniMax 和 OpenAI 兼容接口。手动朗读显示模型错误，自动朗读失败可回退系统音色。",
+                       desc: "前台、后台和手动朗读共用已保存的模型。合成失败会显示原因，保留所选音色。",
                        value: "")
         ]),
         SettingGroup(rows: [
-            SettingRow(label: "口型联动", kind: .readonly(value: "已接"),
-                       desc: "朗读时 Live2D 张嘴（NearSpeaker 的 delegate 推 dshNear.tts），后台朗读一样会动",
-                       value: "已接")
+            SettingRow(label: "口型联动", kind: .toggle(key: "tts.lipSync", on: true),
+                       desc: "角色可见时，嘴型跟随模型朗读的音量，系统直读时按朗读状态开合。",
+                       value: "开")
         ])
     ])
 
