@@ -57,6 +57,7 @@
   // load() 里要写、每帧的 tickPose() 也要写 —— 塞进 startLoop 就成了另一个作用域
   var lipIds = [];
   var mouthOpen = 0;
+  var mouthNeedsReset = false;
 
   /// 被摸的反应：歪头 + 眯眼，慢慢回正。
   /// 放在这一层是因为 react() 在 tap 的时候设、tickPose() 每帧衰减 ——
@@ -1135,9 +1136,10 @@
       // 一张脸动、嘴不动，是最容易看出来「是假的」的地方
       var sinceWord = now - lastWordAt;
       var talking = lipSyncEnabled && (sinceWord < 1600 || ttsTalking);
+      // 系统直读没有电平，给每个开合周期留出闭口时间。播放器的静音值优先，不能回落到模拟节奏。
       var mouthTo = ttsTalking && ttsLevel !== null ? ttsLevel :
-        (talking ? (0.28 + Math.abs(Math.sin(t * 8.5)) * 0.55) : 0);
-      mouthOpen += (mouthTo - mouthOpen) * (talking ? 0.4 : 0.18);
+        (talking ? Math.max(0, (Math.abs(Math.sin(t * 10.2)) - 0.28) / 0.72) : 0);
+      mouthOpen = mouthTo === 0 ? 0 : mouthOpen + (mouthTo - mouthOpen) * (mouthTo > mouthOpen ? 0.65 : 0.8);
 
       // 说话时轻轻点头
       var nod = sinceWord < 340 ? Math.sin((sinceWord / 340) * Math.PI) * 3.2 : 0;
@@ -1268,9 +1270,10 @@
       tickedFrame = frameSeq;
       HOOK.tickCalls++;
       if (!model || !core) return;
-      // 在动作、表情和物理计算之后写，避免本帧被覆盖。闲置时把嘴交还给模型。
-      if (ttsTalking || mouthOpen > 0.001) {
+      // 停播、关闭联动或文字节奏结束时，先把零写回模型一次，再把嘴交还给待机动作。
+      if (ttsTalking || mouthOpen > 0 || mouthNeedsReset) {
         for (var li = 0; li < lipIds.length; li++) setP(lipIds[li], mouthOpen);
+        mouthNeedsReset = mouthOpen > 0;
       }
       var now = performance.now();
 

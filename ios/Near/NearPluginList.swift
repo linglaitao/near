@@ -32,6 +32,15 @@ struct NearPlugin: Identifiable, Equatable {
     var diagnostic: String?
     /// 能不能在 App 里启停（引擎给了 `patchId` 才谈得上改）
     var patchId: String
+    var readOnlyReason: String?
+
+    static func readOnlyMessage(_ reason: String?) -> String {
+        switch reason {
+        case "management-required": return "引擎管理所需，不能停用"
+        case "unaddressable": return "引擎无法单独修改此项，请检查所属安装包或分组"
+        default: return reason.map { "引擎只读 · " + $0 } ?? "引擎未提供可修改的配置项"
+        }
+    }
 
     /// 名字：引擎给的 title → 模块短名 → entryId。
     /// **不编中文**：认不出的模块就摆技术名，那比编一个对不上的名字强
@@ -146,7 +155,8 @@ final class NearPluginList: ObservableObject {
             enabled: (row["enabled"] as? Bool) ?? false,
             fiberPhase: row["fiberPhase"] as? String,
             diagnostic: (row["diagnostic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            patchId: (row["patchId"] as? String) ?? ""
+            patchId: (row["patchId"] as? String) ?? "",
+            readOnlyReason: row["readOnlyReason"] as? String
         )
     }
 

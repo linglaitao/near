@@ -191,7 +191,8 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) + 38 : stageH + 58)
     }
-    private var topInset: CGFloat { studioTheme ? 5 : 24 }
+    // 只让第一条避开系统状态栏。这点间距随内容滚走，角色不参与列表布局。
+    private var topInset: CGFloat { studioTheme ? 5 : Screen.top + 4 }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -620,6 +621,16 @@ struct ChatView: View {
 
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
+            // 圆脸、卡片和放大模式共用同一块从屏幕顶边开始的滚动视口。
+            messageLayer
+                .zIndex(2)
+
+            if store.isEmptySession && kbHeight == 0 && !isLandscape {
+                emptyHero
+                    .padding(.top, stageBottom + 26)
+                    .zIndex(2)
+            }
+
             if store.showCharacter {
                 // 全屏沿用同一份 Live2D，取景铺满聊天区，不占用列表高度。
                 characterLayer
@@ -629,20 +640,11 @@ struct ChatView: View {
                     .zIndex(3)
             }
 
-            VStack(spacing: 0) {
-                roleStatus
-                    .frame(minHeight: compactStage ? 48 : 54)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                    .padding(.top, compactStage ? Screen.top : stageBottom - 54)
-                ZStack(alignment: .top) {
-                    messageLayer
-                    if store.isEmptySession && kbHeight == 0 && !isLandscape {
-                        emptyHero.padding(.top, 26)
-                    }
-                }
-            }
-            .zIndex(store.faceMode && !compactStage ? 4 : 2)
+            roleStatus
+                .frame(minHeight: compactStage ? 48 : 54)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, compactStage ? Screen.top : stageBottom - 54)
+                .zIndex(4)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
             // 用户只会以为「就是这样设计的」。characterError 这个字段一直没人读
@@ -675,7 +677,7 @@ struct ChatView: View {
                 .padding(.horizontal, 44)
                 .padding(.top, Screen.top + 52)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .zIndex(3)
+                .zIndex(5)
             }
 
             topBar
@@ -862,7 +864,7 @@ struct ChatView: View {
                     .font(.caption).foregroundStyle(Palette.dim).lineLimit(1)
             }
             .foregroundStyle(Palette.ink)
-            .frame(maxWidth: .infinity)
+            .glassCapsule()
             .padding(.horizontal, 16)
         }
     }
@@ -1356,6 +1358,8 @@ struct ChatView: View {
                     }
                     .frame(height: 0)
                 }
+                // 短会话也从上方起排。内容超过一屏后仍按原来的跟随策略贴底。
+                .frame(minHeight: studioTheme ? nil : viewport.size.height, alignment: .top)
             }
             .coordinateSpace(name: "msgScroll")
             .modifier(ChatResizeAnchor(following: following))
@@ -2779,21 +2783,21 @@ struct ChatView: View {
     private var topBar: some View {
         HStack(spacing: 6) {
             Button { store.showSessions = true } label: {
-                Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "sidebar.left").glassCircle(36)
             }.accessibilityLabel("会话列表")
             Button {
                 store.chromeHidden = false
                 chatZoom.toggle()
             } label: {
                 Image(systemName: chatZoom ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                    .glassCircle(36)
             }.accessibilityLabel(chatZoom ? "还原会话" : "全屏消息")
             Spacer()
             Button {
                 NearBrowser.shared.showPreview()
                 showBrowser = true
             } label: {
-                Image(systemName: "globe").frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "globe").glassCircle(36)
             }.accessibilityLabel("浏览器")
             Menu {
                 Text(store.sessionName)
@@ -2809,7 +2813,7 @@ struct ChatView: View {
                     Button { showEngineUI = true } label: { Label("引擎界面", systemImage: "bolt") }
                 }
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "ellipsis").glassCircle(36)
             }.accessibilityLabel("会话选项")
         }
         .font(.system(size: 18, weight: .medium))

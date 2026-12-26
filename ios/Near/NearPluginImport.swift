@@ -92,7 +92,9 @@ final class NearPluginImport: ObservableObject {
         let name: String
         let version: String
         let enabled: Bool
-        let readOnly: Bool
+        let readOnlyReason: String?
+        let declaresPlugins: Bool
+        let entryIDs: [String]
         let problem: String?
 
         init?(_ row: [String: Any]) {
@@ -101,15 +103,18 @@ final class NearPluginImport: ObservableObject {
             self.name = name
             self.enabled = enabled
             version = row["version"] as? String ?? "版本未知"
-            readOnly = row["readOnlyReason"] is String
-            let error = row["error"] as? [String: Any]
-            problem = (error?["diagnostic"] as? String) ?? (error?["code"] as? String)
+            readOnlyReason = row["readOnlyReason"] as? String
+            let entries = row["rows"] as? [[String: Any]] ?? []
+            declaresPlugins = !entries.isEmpty
+            entryIDs = entries.compactMap { $0["entryId"] as? String }
+            problem = NearPluginImport.problem(row["error"])
         }
     }
 
     static let shared = NearPluginImport()
     @Published private(set) var bundles: [Package] = []
     @Published private(set) var progress: String?
+    @Published private(set) var bundleTarget: String?
     @Published private(set) var report: String?
     @Published private(set) var warning: String?
     @Published private(set) var failed = false
@@ -139,6 +144,8 @@ final class NearPluginImport: ObservableObject {
     func refresh() async {
         // 快速退出再进入时，旧页面的 .task 可能尚未退出。新页面可以接管读取，不能打断安装。
         guard progress == nil else { return }
+        bundleTarget = nil
+        report = nil
         await reload()
     }
 
@@ -200,6 +207,8 @@ final class NearPluginImport: ObservableObject {
             await PluginStaging.remove(path)
             return
         }
+        bundleTarget = nil
+        report = nil
         progress = "正在安装插件和依赖"
         refreshID = nil
         defer { progress = nil }
@@ -228,27 +237,28 @@ final class NearPluginImport: ObservableObject {
                     throw EngineStateFailure("请求已结束，未收到结果，请检查下方安装包清单")
                 }
             }
-            _ = try Self.result(answer, success: "")
+            var restart = try Self.needsRestart(answer)
             guard let receipt = answer as? [String: Any], let name = receipt["bundle"] as? String,
                   !name.isEmpty else { throw EngineStateFailure("引擎未返回安装包名，请刷新清单确认") }
+            bundleTarget = name
             stage = "核对安装包「\(name)」"
             progress = "正在" + stage
             let installed = try await readBack(name, version: receipt["version"] as? String)
-            var restart = receipt["application"] as? String == "restart-required"
-            var enabled = installed.enabled
+            var current = installed
             if let problem = installed.problem { throw EngineStateFailure(problem) }
-            if enable && !enabled {
+            if enable && !installed.enabled {
                 stage = "已安装「\(name)」，启用"
                 progress = "正在启用「\(name)」"
                 guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
                     throw EngineStateFailure("引擎已重启，请刷新后再启用")
                 }
-                let needsRestart = try await changeEnabled(installed, to: true)
-                restart = restart || needsRestart
-                enabled = true
+                let change = try await changeEnabled(installed, to: true)
+                restart = restart || change.restart
+                current = change.bundle
             }
-            report = "已安装「\(name)」" + (enabled ? " · 已启用" : " · 未启用")
-                + (restart ? " · 重启引擎后生效" : "")
+            stage = "已安装「\(name)」，核对插件状态"
+            let status = try await pluginStatus(current, restart: restart)
+            report = "已安装「\(name)」 · " + status
             failed = false
         } catch {
             if !Task.isCancelled {
@@ -259,48 +269,98 @@ final class NearPluginImport: ObservableObject {
         await PluginStaging.remove(path)
         guard !Task.isCancelled else { return }
         if failed { await reload() }
-        else { await NearPluginList.shared.refresh() }
     }
 
-    private func changeEnabled(_ bundle: Package, to enabled: Bool) async throws -> Bool {
-        guard !bundle.readOnly else { throw EngineStateFailure("引擎将此安装包标为只读") }
+    private func changeEnabled(_ bundle: Package, to enabled: Bool) async throws -> (bundle: Package, restart: Bool) {
+        if let reason = bundle.readOnlyReason { throw EngineStateFailure(NearPlugin.readOnlyMessage(reason)) }
         let answer = try await request("setBundleEnabled", ["name": bundle.name, "enabled": enabled])
-        _ = try Self.result(answer, success: "")
+        let restart = try Self.needsRestart(answer, target: bundle.name, enabled: enabled)
         let current = try await readBack(bundle.name, version: bundle.version)
-        guard current.enabled == enabled else { throw EngineStateFailure("回读的启用状态与请求不一致") }
         if enabled, let problem = current.problem { throw EngineStateFailure(problem) }
-        return (answer as? [String: Any])?["application"] as? String == "restart-required"
+        guard current.enabled == enabled else { throw EngineStateFailure("安装包回读仍为" + (current.enabled ? "启用" : "停用")) }
+        return (current, restart)
+    }
+
+    // listBundles.enabled 是配置选择。实际启动失败只出现在 listPlugins 的对应 entryId 上。
+    private func pluginStatus(_ bundle: Package, restart: Bool) async throws -> String {
+        let base = NearEngine.shared.baseUrl
+        let token = NearEngine.shared.token
+        let list = NearPluginList.shared
+        progress = "正在核对「\(bundle.name)」的插件状态"
+        await list.refresh()
+        try Task.checkCancellation()
+        guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+            throw EngineStateFailure("引擎已重启，请刷新确认")
+        }
+        let selection = bundle.enabled ? "已启用" : "未启用"
+        let status = restart ? "配置\(selection) · 重启引擎后生效" : selection
+        if let error = list.lastError { throw EngineStateFailure("安装包\(status) · " + error) }
+        if bundle.enabled && bundle.declaresPlugins && !restart {
+            let ids = Set(bundle.entryIDs)
+            let entries = list.plugins.filter { ids.contains($0.entryId) }
+            if let broken = entries.first(where: { $0.isBroken }) {
+                throw EngineStateFailure("「\(broken.displayName)」" + broken.stateLine(expanded: true))
+            }
+            if entries.isEmpty { return "安装包已启用，暂未在引擎清单中找到对应的插件" }
+            if !entries.contains(where: { $0.enabled }) {
+                return "安装包已启用，清单中未见已启用的子插件"
+            }
+        }
+        return status
     }
 
     func setEnabled(_ bundle: Package) async {
         guard !busy else { return }
-        progress = (bundle.enabled ? "正在停用 " : "正在启用 ") + bundle.name
+        let action = bundle.enabled ? "停用" : "启用"
+        bundleTarget = bundle.name
+        report = nil
+        progress = "正在\(action)「\(bundle.name)」"
         defer { progress = nil }
         do {
-            let restart = try await changeEnabled(bundle, to: !bundle.enabled)
-            report = bundle.name + (bundle.enabled ? " 已停用" : " 已启用") + (restart ? " · 重启引擎后生效" : "")
+            let change = try await changeEnabled(bundle, to: !bundle.enabled)
+            let status = try await pluginStatus(change.bundle, restart: change.restart)
+            report = "「\(bundle.name)」 · " + status
             failed = false
         } catch {
             guard !Task.isCancelled else { return }
-            report = error.localizedDescription
+            report = "「\(bundle.name)」\(action)未确认 · " + error.localizedDescription
             failed = true
         }
         if failed { await reload() }
-        else { await NearPluginList.shared.refresh() }
     }
 
-    // RPC 成功不代表引擎接受了操作。安装、启用、插件行开关共用这份结果契约。
-    nonisolated static func result(_ value: Any, success: String) throws -> String {
-        let row = value as? [String: Any]
-        switch row?["application"] as? String {
-        case "applied": return success
-        case "restart-required": return success + " · 重启引擎后生效"
+    nonisolated static func problem(_ value: Any?) -> String? {
+        guard let error = value as? [String: Any] else { return nil }
+        let detail = (error["diagnostic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let detail, !detail.isEmpty { return detail }
+        if let packages = error["incompatible"] as? [[String: Any]], let first = packages.first,
+           let name = first["name"] as? String, let runtime = first["runtimeVersion"] as? String {
+            return "\(name) 与当前引擎 \(runtime) 不兼容"
+        }
+        switch error["code"] as? String {
+        case "unsupported-platform": return "此安装包不支持当前平台"
+        case "not-bundle": return "未找到有效的插件包配置"
+        case "unknown-plugin": return "引擎中找不到此插件，请刷新清单"
+        case "management-required", "unaddressable": return NearPlugin.readOnlyMessage(error["code"] as? String)
+        default: return error["code"] as? String ?? "引擎未说明原因"
+        }
+    }
+
+    // HTTP 成功并不代表配置已应用。启停还要核对回执中的目标和方向。
+    nonisolated static func needsRestart(_ value: Any, target: String? = nil, enabled: Bool? = nil) throws -> Bool {
+        guard let row = value as? [String: Any] else { throw EngineStateFailure("引擎未返回操作结果") }
+        switch row["application"] as? String {
+        case "applied", "restart-required":
+            if let target, let enabled {
+                guard row["target"] as? String == target, row["enabled"] as? Bool == enabled else {
+                    throw EngineStateFailure("启停回执与请求不一致，请刷新确认")
+                }
+            }
+            return row["application"] as? String == "restart-required"
         case "cancelled": throw EngineStateFailure("操作已取消")
         case "overridden": throw EngineStateFailure("被其他配置覆盖，请查看实际启用状态")
         case "failed":
-            let error = row?["error"] as? [String: Any]
-            let reason = error?["diagnostic"] as? String ?? error?["code"] as? String ?? "引擎未说明原因"
-            throw EngineStateFailure("操作失败 · " + reason)
+            throw EngineStateFailure("操作失败 · " + (problem(row["error"]) ?? "引擎未说明原因"))
         default: throw EngineStateFailure("未能确认结果，请刷新插件清单")
         }
     }

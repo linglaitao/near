@@ -791,7 +791,8 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     // play() 只说明启动请求成功。时间推进且检测到非静音电平，才显示「正在播放」。
-    private func monitor(_ player: AVAudioPlayer, previous: TimeInterval, stalled: TimeInterval) {
+    private func monitor(_ player: AVAudioPlayer, previous: TimeInterval, stalled: TimeInterval,
+                         referenceDB: Float = -20) {
         let interval = AppVisibility.isForeground ? 1.0 / 20 : 0.25
         DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self, weak player] in
             guard let self, let player, self.apiPlayer === player else { return }
@@ -801,6 +802,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 self.playerFailed("播放进度停滞，位置=\(position)")
                 return
             }
+            var reference = referenceDB
             if position > 0 {
                 player.updateMeters()
                 self.meterReads += 1
@@ -808,7 +810,11 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 let peak = channels.map { player.peakPower(forChannel: $0) }.max() ?? -160
                 let average = channels.map { player.averagePower(forChannel: $0) }.max() ?? -160
                 if AppVisibility.isForeground {
-                    let level = max(0, min(1, (average + 50) / 38))
+                    // 以近期响亮音节为满幅，慢慢降低参考值以适应轻声。低 14 dB 的音节间隙就闭嘴。
+                    reference = max(-30, average, referenceDB - Float(interval) * 6)
+                    let floorDB = max(-42, reference - 14)
+                    let x = max(0, min(1, (average - floorDB) / (reference - floorDB)))
+                    let level = player.isPlaying && position > previous ? x * x * (3 - 2 * x) : 0
                     Live2DBridge.speech(true, level: level)
                 }
                 if !self.signalSeen, peak > -70 {
@@ -827,7 +833,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     self.playbackNotice?(output)
                 }
             }
-            self.monitor(player, previous: position, stalled: stuck)
+            self.monitor(player, previous: position, stalled: stuck, referenceDB: reference)
         }
     }
 

@@ -20,6 +20,7 @@ struct PluginPage: View {
     @State private var importError: String?
     /// 正在启停的那一条（避免连点、也让按钮能转圈）
     @State private var savingId: String?
+    @State private var pluginNotice: (id: String, name: String, text: String, failed: Bool)?
 
     var body: some View {
         // SettingsView 已提供 ScrollView。两类行都直接交给懒栈，避免整张长卡片先布局、再做材质合成。
@@ -27,8 +28,15 @@ struct PluginPage: View {
             importCard
 
             ForEach(installer.bundles) { bundle in
-                PluginBundleRow(bundle: bundle, locked: controlsLocked) {
-                    Task { @MainActor in await installer.setEnabled(bundle) }
+                let targeted = installer.bundleTarget == bundle.name
+                PluginBundleRow(bundle: bundle, onLocked: lockFeedback,
+                                progress: targeted ? installer.progress : nil,
+                                report: targeted ? installer.report : nil, failed: installer.failed) {
+                    Task { @MainActor in
+                        guard canChange() else { return }
+                        await installer.setEnabled(bundle)
+                        if !Task.isCancelled, let report = installer.report { toast(String(report.prefix(160))) }
+                    }
                 }
             }
 
@@ -36,11 +44,22 @@ struct PluginPage: View {
                 errorCard
             }
 
+            // 刷新失败或引擎移除条目时，原来的行已经不在，仍保留本次操作结果。
+            if let notice = pluginNotice, !list.plugins.contains(where: { $0.entryId == notice.id }) {
+                Text("「\(notice.name)」" + notice.text)
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
+                    .foregroundStyle(notice.failed ? Palette.failDeep : Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 22)
+            }
+
             if !list.plugins.isEmpty {
                 pluginHeader
             }
             ForEach(list.plugins) { plugin in
-                PluginRow(p: plugin, busy: savingId == plugin.entryId, locked: controlsLocked) { on in
+                let notice = pluginNotice?.id == plugin.entryId ? pluginNotice : nil
+                PluginRow(p: plugin, busy: savingId == plugin.entryId, onLocked: lockFeedback,
+                          report: notice?.text, failed: notice?.failed == true) { on in
                     Task { @MainActor in await toggle(plugin, to: on) }
                 }
             }
@@ -67,7 +86,23 @@ struct PluginPage: View {
         .onDisappear { discardSelection() }
     }
 
-    private var controlsLocked: Bool { installer.busy || list.loading || savingId != nil || selected != nil }
+    private var lockFeedback: (() -> Void)? {
+        if selected != nil { return { toast("请先完成或取消上方的安装") } }
+        if savingId != nil { return { toast("正在修改插件，请稍候") } }
+        if let progress = installer.progress { return { toast(progress) } }
+        if installer.refreshing || list.loading { return { toast("正在刷新插件清单，请稍候") } }
+        return nil
+    }
+
+    private func canChange() -> Bool {
+        if let lockFeedback {
+            lockFeedback()
+            return false
+        }
+        importError = nil
+        pluginNotice = nil
+        return true
+    }
 
     // MARK: 本地安装
 
@@ -98,6 +133,7 @@ struct PluginPage: View {
         // 暂存文件转交安装任务；离开页面也不能删掉引擎正在读取的文件。
         staged = nil
         selected = nil
+        pluginNotice = nil
         Task { @MainActor in await installer.install(copy, enable: enable) }
     }
 
@@ -135,12 +171,13 @@ struct PluginPage: View {
                     ProgressView().frame(width: 44, height: 44).accessibilityLabel("正在刷新插件")
                 } else {
                     Button {
+                        pluginNotice = nil
                         Task { @MainActor in await installer.refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("刷新插件")
-                    .disabled(controlsLocked)
+                    .disabled(lockFeedback != nil)
                 }
             }
             sourcePicker
@@ -215,28 +252,58 @@ struct PluginPage: View {
     ///
     /// 写入 profile patch，按引擎的 application 回报是否需要重启。
     private func toggle(_ p: NearPlugin, to on: Bool) async {
-        guard !controlsLocked else { return }
+        guard canChange() else { return }
         savingId = p.entryId
         defer { savingId = nil }
-        guard let base = NearEngine.shared.baseUrl,
-              let token = NearEngine.shared.token else {
-            toast("引擎没跑，改不了")
-            return
-        }
+        let action = on ? "启用" : "停用"
         do {
-            let reply = try await EngineState.shared.httpClient.call(
-                base: base,
-                token: token,
-                endpoint: "pluginManager/setPluginEnabled",
-                args: ["id": p.entryId, "enabled": on]
-            )
-            guard !Task.isCancelled, NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else { return }
+            guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
+                throw EngineStateFailure("请先启动引擎")
+            }
+            // 写入超时或失败后配置仍可能已变。保留原始错误，回读一次，绝不重放写请求。
+            let receipt: Result<Bool, Error>
+            do {
+                let reply = try await EngineState.shared.httpClient.call(
+                    base: base, token: token,
+                    endpoint: "pluginManager/setPluginEnabled",
+                    args: ["id": p.entryId, "enabled": on]
+                )
+                let restart = try NearPluginImport.needsRestart(reply.value, target: p.entryId, enabled: on)
+                receipt = .success(restart)
+            } catch {
+                receipt = .failure(error)
+            }
+            try Task.checkCancellation()
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新确认")
+            }
             await list.refresh()
-            guard !Task.isCancelled, NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else { return }
-            toast(try NearPluginImport.result(reply.value, success: "「\(p.displayName)」" + (on ? "已启用" : "已停用")))
+            try Task.checkCancellation()
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新确认")
+            }
+            let restart = try receipt.get()
+            let message: String
+            if restart {
+                message = "\(action)配置已保存 · 重启引擎后生效"
+            } else {
+                if let error = list.lastError { throw EngineStateFailure(error) }
+                guard let current = list.plugins.first(where: { $0.entryId == p.entryId }) else {
+                    throw EngineStateFailure("刷新后找不到此插件")
+                }
+                if on && current.isBroken { throw EngineStateFailure(current.stateLine(expanded: true)) }
+                guard current.enabled == on else {
+                    throw EngineStateFailure(on ? "仍为停用，请检查所属安装包和上级分组" : "回读仍为启用")
+                }
+                message = "已\(action)"
+            }
+            pluginNotice = (p.entryId, p.displayName, message, false)
+            toast("「\(p.displayName)」" + message)
         } catch {
-            guard !Task.isCancelled, NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else { return }
-            toast("改不动：\(Self.describe(error))")
+            guard !Task.isCancelled else { return }
+            let reason = "\(action)未确认 · " + Self.describe(error)
+            pluginNotice = (p.entryId, p.displayName, reason, true)
+            toast("「\(p.displayName)」" + String(reason.prefix(160)))
         }
     }
 
@@ -259,6 +326,7 @@ struct PluginPage: View {
                 .foregroundStyle(Palette.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
+                pluginNotice = nil
                 Task { @MainActor in await installer.refresh() }
             } label: {
                 Text("再拉一次")
@@ -266,7 +334,7 @@ struct PluginPage: View {
                     .foregroundStyle(Palette.ink)
             }
             .buttonStyle(.plain)
-            .disabled(controlsLocked)
+            .disabled(lockFeedback != nil)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -291,6 +359,16 @@ struct PluginPage: View {
 }
 
 private extension View {
+    // 忙碌时只解释原因，不让系统开关先翻到未经引擎确认的状态。
+    func pluginActionLock(_ feedback: (() -> Void)?) -> some View {
+        disabled(feedback != nil)
+            .overlay {
+                if let feedback {
+                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: feedback)
+                }
+            }
+    }
+
     func pluginRowBackground() -> some View {
         background {
             if VisualTheme.isStudio {
@@ -305,7 +383,10 @@ private extension View {
 
 private struct PluginBundleRow: View {
     let bundle: NearPluginImport.Package
-    let locked: Bool
+    let onLocked: (() -> Void)?
+    let progress: String?
+    let report: String?
+    let failed: Bool
     let toggle: () -> Void
     @State private var open = false
 
@@ -314,6 +395,15 @@ private struct PluginBundleRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(bundle.name).foregroundStyle(Palette.ink)
                 Text(bundle.version + (bundle.enabled ? " · 已启用" : " · 未启用"))
+                if let reason = bundle.readOnlyReason {
+                    Text(NearPlugin.readOnlyMessage(reason))
+                }
+                if let progress {
+                    Text(progress).foregroundStyle(Palette.ink)
+                } else if let report {
+                    Text(report).foregroundStyle(failed ? Palette.failDeep : Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let problem = bundle.problem {
                     Button { open.toggle() } label: {
                         Text(open ? problem : String(problem.prefix(180)))
@@ -326,9 +416,17 @@ private struct PluginBundleRow: View {
                 }
             }
             Spacer(minLength: 4)
-            Button(bundle.enabled ? "停用" : "启用", action: toggle)
+            if progress != nil {
+                ProgressView().frame(width: 60, height: 44)
+            } else if bundle.readOnlyReason == nil {
+                Button(action: toggle) {
+                    Text(bundle.enabled ? "停用" : "启用").frame(minWidth: 44, minHeight: 44)
+                }
                 .buttonStyle(.bordered)
-                .disabled(bundle.readOnly || locked)
+                .foregroundStyle(Palette.ink)
+                .pluginActionLock(onLocked)
+                .accessibilityLabel((bundle.enabled ? "停用" : "启用") + bundle.name)
+            }
         }
         .font(VisualTheme.isStudio ? .studio() : .system(.caption))
         .foregroundStyle(Palette.dim)
@@ -341,7 +439,9 @@ private struct PluginBundleRow: View {
 private struct PluginRow: View {
     let p: NearPlugin
     let busy: Bool
-    let locked: Bool
+    let onLocked: (() -> Void)?
+    let report: String?
+    let failed: Bool
     let toggle: (Bool) -> Void
     @State private var open = false
 
@@ -354,29 +454,50 @@ private struct PluginRow: View {
                           : (p.enabled ? Palette.okText : Palette.dimFaint))
                     .frame(width: 6, height: 6)
 
-                Text(p.displayName)
-                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
-                    .foregroundStyle(p.enabled ? Palette.ink : Palette.dim)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
+                // 展开详情只响应名称区，避免整行手势和 Toggle 竞争。
+                Button { open.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text(p.displayName)
+                            .font(VisualTheme.isStudio ? .studio() : .system(.footnote, weight: .medium))
+                            .foregroundStyle(p.enabled ? Palette.ink : Palette.dim)
+                            .lineLimit(1)
+                        Image(systemName: open ? "chevron.up" : "chevron.down")
+                            .font(.caption2).foregroundStyle(Palette.dim)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "收起详情" : "展开详情")
 
                 if busy {
-                    ProgressView().scaleEffect(0.5).frame(width: 14, height: 14)
-                } else if !p.patchId.isEmpty {
+                    ProgressView().frame(width: 52, height: 44).accessibilityLabel("正在修改插件")
+                } else if !p.patchId.isEmpty && p.readOnlyReason == nil {
                     Toggle("", isOn: Binding(
                         get: { p.enabled },
                         set: toggle
                     ))
                     .labelsHidden()
                     .tint(Palette.ink)
-                    .disabled(locked)
+                    .pluginActionLock(onLocked)
                     .accessibilityLabel(p.displayName)
                 } else {
-                    Text("改不动")
+                    Text("只读")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                         .foregroundStyle(Palette.dimFaint)
                 }
+            }
+
+            if p.patchId.isEmpty || p.readOnlyReason != nil {
+                Text(NearPlugin.readOnlyMessage(p.readOnlyReason))
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
+                    .foregroundStyle(Palette.dim)
+            }
+            if let report {
+                Text(report)
+                    .font(VisualTheme.isStudio ? .studio() : .system(.caption))
+                    .foregroundStyle(failed ? Palette.failDeep : Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // 长报错只在展开时排全文。
@@ -407,8 +528,5 @@ private struct PluginRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .pluginRowBackground()
-        .contentShape(Rectangle())
-        .onTapGesture { open.toggle() }
-        .accessibilityAction(named: open ? "收起详情" : "展开详情") { open.toggle() }
     }
 }
