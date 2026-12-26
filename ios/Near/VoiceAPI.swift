@@ -232,22 +232,56 @@ struct NearVoiceConfig {
         return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
     }
 
-    // 不用“收了多少字节”猜是否完整。RIFF 和 data 块都有明确长度，还要拒绝 HTTP 206。
     static func completeWAV(_ data: Data, status: Int) -> Bool {
-        guard status == 200, data.count >= 44, data.starts(with: "RIFF".utf8),
-              data[8..<12].elementsEqual("WAVE".utf8) else { return false }
-        func size(_ offset: Int) -> Int {
-            (0..<4).reduce(0) { $0 | (Int(data[offset + $1]) << ($1 * 8)) }
+        playableWAV(data, status: status) != nil
+    }
+
+    // 伶鹊整段合成也会返回流式 WAV 头。只有下载长度能独立核对时才补写占位值。
+    static func playableWAV(_ data: Data, status: Int, expectedBytes: Int64 = -1) -> Data? {
+        let count = data.count
+        guard status == 200, count >= 44, count <= Int(UInt32.max),
+              expectedBytes < 0 || expectedBytes == Int64(count) else { return nil }
+        func tag(_ offset: Int, _ name: String) -> Bool {
+            let i = data.startIndex + offset
+            return data[i..<(i + 4)].elementsEqual(name.utf8)
         }
-        guard size(4) + 8 == data.count else { return false }
+        func number(_ offset: Int, _ bytes: Int = 4) -> Int {
+            (0..<bytes).reduce(0) { $0 | (Int(data[data.startIndex + offset + $1]) << ($1 * 8)) }
+        }
+        guard tag(0, "RIFF"), tag(8, "WAVE") else { return nil }
+        let riff = number(4)
+        var frameBytes = 0
         var offset = 12
-        while offset + 8 <= data.count {
-            let length = size(offset + 4)
-            guard offset + 8 + length <= data.count else { return false }
-            if data[offset..<(offset + 4)].elementsEqual("data".utf8) { return length > 0 }
-            offset += 8 + length + (length % 2)
+        while offset + 8 <= count {
+            let length = number(offset + 4)
+            let start = offset + 8
+            if tag(offset, "data") {
+                // 试听实测 RIFF=0x7fffffbf，data=0x7fffff9b，两者都不是实际字节数。
+                let placeholder = riff == 0x7fffffbf && length == 0x7fffff9b
+                if placeholder && expectedBytes < 0 { return nil }
+                let bytes = placeholder ? count - start : length
+                guard frameBytes > 0, bytes > 0, bytes <= count - start,
+                      bytes % frameBytes == 0 else { return nil }
+                if !placeholder && riff + 8 == count { return data }
+                // 正常 data 块按自己的边界截取，不把附加块或尾字节当成音频。
+                var wav = Data(data.prefix(start + bytes))
+                func writeSize(_ value: Int, at index: Int) {
+                    for i in 0..<4 { wav[index + i] = UInt8(truncatingIfNeeded: value >> (8 * i)) }
+                }
+                writeSize(wav.count - 8, at: 4)
+                writeSize(bytes, at: offset + 4)
+                return wav
+            }
+            guard length <= count - start else { return nil }
+            if tag(offset, "fmt ") {
+                guard length >= 16, number(start, 2) == 1, number(start + 4) > 0,
+                      number(start + 14, 2) == 16 else { return nil }
+                frameBytes = number(start + 12, 2)
+                guard frameBytes == number(start + 2, 2) * 2 else { return nil }
+            }
+            offset = start + length + (length % 2)
         }
-        return false
+        return nil
     }
 
     // 仅向界面展示脱敏的错误字段。日志不写回包、请求正文、地址或密钥。
@@ -348,6 +382,19 @@ struct NearVoiceConfig {
             guard let wav = hexData("524946462600000057415645666d74201000000001000100c05d000080bb00000200100064617461020000000000"),
                   completeWAV(wav, status: 200), !completeWAV(Data(wav.dropLast()), status: 200),
                   !completeWAV(wav, status: 206) else { return ["伶鹊 WAV 完整性判断有误"] }
+            guard var streamed = hexData("52494646bfffff7f57415645666d74201000000001000100c05d000080bb000002001000646174619bffff7f") else {
+                return ["伶鹊试听样本头无效"]
+            }
+            streamed.append(Data(count: 153600))
+            guard let fixed = playableWAV(streamed, status: 200, expectedBytes: 153644),
+                  fixed.count == 153644, fixed[4..<8].elementsEqual([36, 88, 2, 0]),
+                  fixed[40..<44].elementsEqual([0, 88, 2, 0]), completeWAV(fixed, status: 200),
+                  playableWAV(streamed, status: 206, expectedBytes: 153644) == nil,
+                  playableWAV(streamed, status: 200, expectedBytes: 153646) == nil,
+                  playableWAV(Data(streamed.dropLast()), status: 200, expectedBytes: 153643) == nil,
+                  playableWAV(wav + Data([0, 0]), status: 200) == wav else {
+                return ["伶鹊流式 WAV 头修复或截断检查有误"]
+            }
             var stream = LingqueSynthesis()
             for (index, text) in ["甲。", "乙。"].enumerated() {
                 func event(_ type: String) -> [String: Any] {

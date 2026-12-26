@@ -103,8 +103,17 @@ export async function localSource(profile, args, fetchImpl, signal) {
   requireValid(json.length <= 1024 * 1024, 'package.json 过大');
   const manifest = JSON.parse(decode.decode(json));
   const { name, version } = manifest;
-  requireValid(typeof name === 'string' && typeof version === 'string' && manifest.dsh?.bundle != null,
-    'package.json 需要 name、version 和 dsh.bundle');
+  requireValid(typeof name === 'string' && typeof version === 'string',
+    'package.json 需要 name 和 version');
+  // 与 PluginManager.bundleManifest / bundlePatchFiles 的实际入口保持一致。
+  const patch = manifest.dsh?.bundle?.patch;
+  const paths = typeof patch === 'string' ? [patch] : patch;
+  requireValid(Array.isArray(paths) && paths.every(p => typeof p === 'string'),
+    '不是 DSH 插件，package.json 需要 dsh.bundle.patch 指向插件配置文件');
+  for (const path of paths) {
+    const file = path.replace(/^\.\//, '');
+    requireValid(files.has(file), '找不到 dsh.bundle.patch 指定的文件：' + path);
+  }
   const spec = name + '@' + version;
   requireValid(parseRegistrySpec(spec).name === name && /^\d+\.\d+\.\d+([-+][\w.+-]+)?$/.test(version),
     '插件名称或版本号无效');

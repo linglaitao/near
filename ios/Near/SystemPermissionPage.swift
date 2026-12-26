@@ -238,7 +238,7 @@ struct SystemPermissionPage: View {
             // 不需要 `if #available(iOS 16.0, *)` 了：`NearWorseQuery` 自己不再标
             // @available（它用的都是老 API）。这层壳以前是因为两边标注不一致才要的
             VStack(alignment: .leading, spacing: 6) {
-                TextField("别的 App 的容器路径（不要填 near 自己的）", text: $probePath)
+                TextField("当前 Near 或已获授权的别的 App 的容器路径", text: $probePath)
                     .font(.system(.caption2, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -254,9 +254,11 @@ struct SystemPermissionPage: View {
                         // 会一路假绿），所以「没填」是常见状态
                         let p = probePath.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !p.isEmpty else {
-                            probeResult = "先填一条别的 App 的容器路径 —— "
-                                + "填 near 自己的、或者 /var/mobile/Containers/Data/Application "
-                                + "这种本来就能开的，测出来一律是假绿"
+                            probeResult = "请输入一个已获授权的目录路径。"
+                            return
+                        }
+                        if NearWorseQuery.belongsToCurrentHome(p) {
+                            probeResult = "当前 Near 容器使用系统文件权限，无需额外 token。可在容器页点「检查目录」查看文稿读取结果。"
                             return
                         }
                         probeResult = NearWorseQuery.grantAccess(path: p).text

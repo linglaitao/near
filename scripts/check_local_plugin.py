@@ -35,8 +35,10 @@ with tempfile.TemporaryDirectory() as temp:
     incoming.mkdir()
     directory = incoming / "8759e813-4e46-4b35-8d2e-9e277728ace1"
     directory.mkdir()
-    package = {"name": "@near/local-test", "version": "1.2.3", "dsh": {"bundle": []}}
+    package = {"name": "@near/local-test", "version": "1.2.3",
+               "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}}
     (directory / "package.json").write_text(json.dumps(package))
+    (directory / "cordis.patch.yml").write_text("- insert:\n    - id: local-check\n      name: near-local-test\n")
     (directory / "index.js").write_text("module.exports = 1")
     with zipfile.ZipFile(directory.with_suffix(".zip"), "w", zipfile.ZIP_DEFLATED) as z:
         for path in directory.iterdir():
@@ -82,6 +84,10 @@ await writeFile(profile, '{}');
 await assert.rejects(resolve(join(dir, 'unsafe.zip')), /插件路径无效/);
 const json = join(path, 'package.json');
 const pkg = JSON.parse(await readFile(json, 'utf8'));
+await writeFile(json, JSON.stringify({ ...pkg, dsh: { bundle: [] } }));
+await assert.rejects(resolve(path), /dsh\.bundle\.patch/);
+await writeFile(json, JSON.stringify({ ...pkg, dsh: { bundle: { patch: '../outside.yml' } } }));
+await assert.rejects(resolve(path), /dsh\.bundle\.patch/);
 await writeFile(json, JSON.stringify({ ...pkg, scripts: { postinstall: 'false' } }));
 await assert.rejects(resolve(path), /installation script is unsupported/);
 console.log('PASS: incremental runtime, folder, ZIP, scoped name, no network, path guard, existing package and install policy');

@@ -239,7 +239,15 @@ private final class NearTunnelCheck: ObservableObject {
                     return
                 }
                 #endif
-                note = "VPN 已连接，正在检查本机配对端口…"
+                note = "VPN 已连接，正在确认 NearTunnel 扩展就绪…"
+                // 仅重试明确的“正在启动”。指令 2 会取走结果，不能重发。
+                var ready = try await Self.message(1, session)
+                if !ready {
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                    ready = try await Self.message(1, session)
+                }
+                guard ready else { throw NearPhoneFailure("NearTunnel 尚未就绪，请断开 Near VPN 后再测。") }
+                note = "扩展已就绪，正在检查本机 TCP 49152…"
                 try Task.checkCancellation()
                 let connected = await Self.connect()
                 try Task.checkCancellation()
@@ -250,14 +258,16 @@ private final class NearTunnelCheck: ObservableObject {
                 } catch {
                     try Task.checkCancellation()
                     let tcp = connected ? "本机 TCP 已连接" : "本机 TCP 未连接"
-                    note = "\(tcp)，扩展未确认握手。\(error.localizedDescription)"
+                    note = "扩展就绪检查通过，\(tcp)。\(error.localizedDescription)"
                     return
                 }
                 try Task.checkCancellation()
                 if connected && returned {
                     note = "本机 TCP 49152 握手成功，服务身份尚未验证"
                 } else {
-                    note = "未确认 49152 握手。请检查开发者模式，配对端口也可能已变化"
+                    let tcp = connected ? "已连接" : "未连接"
+                    let seen = returned ? "已观察到握手" : "未观察到握手"
+                    note = "TCP 49152 \(tcp)，扩展已回执，\(seen)。请核对配对服务与端口。此测试与 iCTRL 8200 无关。"
                 }
             } catch is CancellationError {
                 note = "已停止测试"
@@ -268,23 +278,21 @@ private final class NearTunnelCheck: ObservableObject {
     }
 
     private static func message(_ code: UInt8, _ session: NETunnelProviderSession, port: UInt16? = nil) async throws -> Bool {
+        try Task.checkCancellation()
+        guard session.status == .connected else { throw NearPhoneFailure("指令 \(code) 发送前 VPN 已断开") }
         var bytes = Data([code])
         if let port { bytes.append(contentsOf: [UInt8(port >> 8), UInt8(port & 255)]) }
         return try await withCheckedThrowingContinuation { continuation in
             let reply = NearTunnelReply(continuation)
             do {
                 try session.sendProviderMessage(bytes) { data in
-                    guard let data, data == Data([0]) || data == Data([1]) else {
-                        reply.finish(.failure(NearPhoneFailure("VPN 扩展通信异常（指令 \(code)），没有有效回执")))
-                        return
-                    }
-                    reply.finish(.success(data == Data([1])))
+                    reply.finish(NearProbeReceipt.decode(data, command: code))
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    reply.finish(.failure(NearPhoneFailure("等待 VPN 扩展响应超时")))
+                    reply.finish(.failure(NearPhoneFailure("指令 \(code) 等待扩展回执超过 2 秒，请断开 Near VPN 后重试。")))
                 }
             } catch {
-                reply.finish(.failure(error))
+                reply.finish(.failure(NearPhoneFailure("指令 \(code) 发送失败：\(error.localizedDescription)")))
             }
         }
     }
@@ -304,6 +312,30 @@ private final class NearTunnelCheck: ObservableObject {
             }
         }
         return false
+    }
+}
+
+enum NearProbeReceipt {
+    static func decode(_ data: Data?, command: UInt8) -> Result<Bool, Error> {
+        func failure(_ reason: String) -> Result<Bool, Error> {
+            .failure(NearPhoneFailure("VPN 指令 \(command) · \(reason)"))
+        }
+        guard let data else {
+            return failure("系统返回 nil。断开 Near VPN 后重试。若仍失败，请核对主程序和 NearTunnel 的版本、签名及网络扩展权限。")
+        }
+        guard data.count == 1, let byte = data.first else {
+            return failure("扩展回执长度异常（\(data.count) 字节），请检查主程序与扩展版本。")
+        }
+        switch byte {
+        case 0: return .success(false)
+        case 1: return .success(true)
+        case 2 where command == 1: return .success(false)
+        case 2: return failure("扩展仍在启动，请稍后重试。")
+        case 3: return failure("扩展会话已结束，请重新测试。")
+        case 4: return failure("当前会话未开启端口测试，请断开 Near VPN 后重试。")
+        case 5: return failure("端口测试窗口已过期，请重新测试。")
+        default: return failure("未知回执 \(byte)，请检查主程序与扩展版本。")
+        }
     }
 }
 

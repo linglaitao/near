@@ -714,7 +714,7 @@ struct SettingsView: View {
             case .ready: return "没配对"
             case .pairing: return "正在配对…"
             case .failed: return "配对失败"
-            case .unreachable: return "服务没起"
+            case .unreachable: return "连接失败"
             }
         // **内置浏览器也照实说**：开着哪个页面就写哪个
         case "内置浏览器":

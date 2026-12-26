@@ -873,12 +873,15 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 let (audio, result) = try await session.data(for: download)
                 try Task.checkCancellation()
                 guard generation == self.sayGen else { return }
-                let code = (result as? HTTPURLResponse)?.statusCode ?? 0
-                guard NearVoiceConfig.completeWAV(audio, status: code) else {
+                let http = result as? HTTPURLResponse
+                let code = http?.statusCode ?? 0
+                guard http?.value(forHTTPHeaderField: "Content-Range") == nil,
+                      let wav = NearVoiceConfig.playableWAV(audio, status: code,
+                                                            expectedBytes: result.expectedContentLength) else {
                     throw VoiceFailure("未收到完整 WAV（HTTP \(code)，\(audio.count) 字节）")
                 }
                 self.lingqueTask = nil
-                self.playAudio(audio, text: text, source: .model)
+                self.playAudio(wav, text: text, source: .model)
             } catch {
                 guard generation == self.sayGen else { return }
                 self.lingqueTask = nil

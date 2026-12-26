@@ -191,12 +191,7 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) + 38 : stageH + 58)
     }
-    private var floatingRoleHeight: CGFloat { min(96, max(64, H * 0.11)) }
-    private var topInset: CGFloat {
-        // 首条消息能完整露出来。留白随内容滚走，不从列表视口扣掉角色高度。
-        if chatZoom && store.showCharacter { return floatingRoleHeight + 12 }
-        return studioTheme ? 5 : 24
-    }
+    private var topInset: CGFloat { studioTheme ? 5 : 24 }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -591,11 +586,11 @@ struct ChatView: View {
             }
         }
         .clipped().modifier(StudioWindow(animateOpening: false))
-        .overlay(alignment: .topTrailing) {
+        .overlay {
             if chatZoom && store.showCharacter {
                 StudioStage(store: store, characterOnly: true)
-                    .frame(width: floatingRoleHeight, height: floatingRoleHeight)
-                    .padding(.top, 30).padding(.trailing, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 26)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -626,7 +621,7 @@ struct ChatView: View {
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
             if store.showCharacter {
-                // 全屏只收起舞台占位。同一份 Live2D 悬在消息层上，滑动、点链接都交给下方列表。
+                // 全屏沿用同一份 Live2D，取景铺满聊天区，不占用列表高度。
                 characterLayer
                     .opacity(isLandscape && !chatZoom ? 0 : 1)
                     .allowsHitTesting(!compactStage)
@@ -750,26 +745,27 @@ struct ChatView: View {
     // MARK: - 角色
 
     private var characterLayer: some View {
-        let isFace = store.faceMode
+        // 全屏临时用全身取景，还原时保留原来的圆脸或卡片偏好。
+        let isFace = store.faceMode && !chatZoom
         let faceSide = CGFloat(store.role.faceSize)
         // **大形态 = 上半屏一张圆角方块卡片**（主人 12-21：照 Muse 那种，跟苹果半屏 sheet 一样）
         let cardW: CGFloat = min(Screen.width - 24, stageH * 1.75)
         let cardH: CGFloat = stageH
         let cardRadius: CGFloat = 22
-        let boxH = chatZoom ? floatingRoleHeight : (isFace ? faceSide : cardH)
-        let side = isFace ? boxH : (chatZoom ? boxH * cardW / cardH : cardW)
+        let side = isFace ? faceSide : cardW
+        let boxH = isFace ? faceSide : cardH
 
         // 圆脸就老老实实用 Circle，别拿 RoundedRectangle 凑——半径算歪一点就露方角
         let shape: AnyShape = isFace
             ? AnyShape(Circle())
-            : AnyShape(RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : cardRadius, style: .continuous))
+            : AnyShape(RoundedRectangle(cornerRadius: chatZoom ? 0 : cardRadius, style: .continuous))
 
         // 一个 WebView 从头用到尾，切形态只改 frame：不重建、不重新加载模型，所以能顺着动画变过去
         return ZStack(alignment: .top) {
             // 圆脸底下先垫一层渐变圆，跟设置页那个预览一模一样。
             // Live2D 的 canvas 是透明底，之前聊天页光秃秃一个圆浮在白背景上，
             // 脸边上什么都没有；设置页那圈浅蓝底 + 投影才是看着"精致"的原因
-            if isFace && !chatZoom {
+            if isFace {
                 Circle()
                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -805,7 +801,8 @@ struct ChatView: View {
                     store.expressions = e
                 }
             )
-            .frame(width: side, height: boxH)
+            .frame(width: chatZoom ? nil : side, height: chatZoom ? nil : boxH)
+            .frame(maxWidth: chatZoom ? .infinity : nil, maxHeight: chatZoom ? .infinity : nil)
             .overlay(
                 shape.stroke(isFace ? Palette.borderCool : Palette.hairline.opacity(0.45),
                              lineWidth: chatZoom ? 0 : (isFace ? 2.5 : 1))
@@ -816,31 +813,16 @@ struct ChatView: View {
             )
             .shadow(color: Palette.shadow.opacity(isFace ? 0.12 : 0),
                     radius: isFace ? 12 : 0, x: 0, y: isFace ? 6 : 0)
-            // 只留一层 mask。以前套了两层 —— 先 shape 再渐变 —— 而圆脸那层渐变
-            // 填的是纯黑（等于不裁），全身那层 shape 是圆角 0 的矩形（也等于不裁），
-            // 两层里各有一层是白叠的，却让 WebKit 每个合成帧多走一趟离屏。
-            // 这层还是个 UIView，离屏里刷不刷新靠不住，滚起来最容易掉帧
-            .mask(
-                Group {
-                    if isFace {
-                        Circle()
-                    } else {
-                        // 大形态：跟底下那张卡片同一个圆角方块 —— 角色收在卡片里，
-                        // 不再往下渐变淡出（以前是铺满全屏的立绘才要淡出）
-                        RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 0 : cardRadius, style: .continuous)
-                    }
-                }
-            )
+            .mask(shape)
             // 圆脸形态得让她自己收触摸：live2d.js 里本来就绑着 pointermove /
             // pointerdown，触摸能进到那个 WebView，跟手和摸头就都由网页自己处理，
             // 原生一条都不用发。外面再挡一层的话手指永远到不了她身上
             // （之前「完全不跟手指」就卡在这里）。她只占中间一个小圆，挡不住多少滚动
-            .allowsHitTesting(isFace && !chatZoom)
+            .allowsHitTesting(isFace)
 
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom ? .topTrailing : .top)
-        .padding(.trailing, chatZoom ? 12 : 0)
-        .padding(.top, chatZoom ? Screen.top + 52 : stageTop)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom ? .center : .top)
+        .padding(.top, chatZoom ? 0 : stageTop)
     }
 
     @ViewBuilder

@@ -40,8 +40,8 @@ enum NearSandboxAbilities {
 
     static let containerList = NearAbility(
         name: "container_list",
-        summary: "列出这台手机上已安装 App 的容器目录（路径 + bundle id + App 名，不读内容）。"
-            + "要读某个 App 的文件之前先用这条找路径。contains 可以按路径 / bundle id / App 名搜"
+        summary: "列出容器索引（可能含历史路径，数量不代表可读数或已安装 App 数）。当前 Near 只认 current=true。"
+            + "contains 可以按路径 / bundle id / App 名搜"
             + "（例如 contains=\"Safari\" 或 contains=\"com.apple.mobilesafari\"）。"
             + "结果是分页的（offset/limit），返回 total / nextOffset；"
             + "refresh=true 强制重扫；full=true 走真正的全量重扫（从 1 扫到卷尾，"
@@ -77,6 +77,8 @@ enum NearSandboxAbilities {
                 case .no(let why):
                     done("列不出清单：\(why)", true)
                 case .ok(let snap):
+                    guard isEnabled else { disabled(done); return }
+                    NearSandboxScan.shared.accept(snap)
                     var list = snap.list
                     if !needle.isEmpty {
                         list = list.filter {
@@ -95,11 +97,15 @@ enum NearSandboxAbilities {
                         // **当前这个 App 自己的容器标出来**（排在第一条）——
                         // 重装过的机器上会有几十个 com.near.app 旧容器，
                         // AI 取第一条时得认得出哪个是现在活的
+                        if !c.bundleID.isEmpty, c.bundleID == NearWorseQuery.currentBundleID { r["current"] = false }
                         if NearWorseQuery.isCurrentContainer(c.path) { r["current"] = true }
                         return r
                     }
                     let next = start + rows.count
-                    let payload: [String: Any] = [
+                    var payload: [String: Any] = [
+                        "indexed_total": snap.list.count,
+                        "count_note": "indexed_total 为索引条数，last_batch 为最近一批返回数，total 为筛选命中数，shown 为当页条数。可能含历史路径，未验证读权限。",
+                        "current_path": NearWorseQuery.currentContainerPath,
                         "total": total,
                         "offset": start,
                         "limit": limit,
@@ -117,6 +123,7 @@ enum NearSandboxAbilities {
                         "inode_cursor": NearWorseQuery.inodeCursor,
                         "items": rows
                     ]
+                    if let batch = snap.batchCount { payload["last_batch"] = batch }
                     done(NearSupport.jsonText(payload), false)
                 }
             }

@@ -78,7 +78,7 @@ final class NearICTRLPairing: ObservableObject {
                 break
             } catch let error as URLError {
                 switch error.code {
-                case .cannotConnectToHost: detail = "无法建立连接，请确认 iCTRL 服务已启动并监听此端口"
+                case .cannotConnectToHost: detail = "无法建立 TCP 连接，请检查 iCTRL 是否运行以及端口是否正确"
                 case .timedOut: detail = "等待 /whoami 响应超时，请检查控制服务是否仍在运行"
                 case .appTransportSecurityRequiresSecureConnection: detail = "系统阻止了该地址的 HTTP 请求"
                 default: detail = error.localizedDescription
@@ -412,8 +412,7 @@ struct PhoneControlPage: View {
                 hostText = ICTRLClient.defaultHost
                 applyHost()
             }.disabled(busy)
-            Text("服务跟 App 跑在同一台手机上，所以默认是回环 127.0.0.1:8200。"
-                 + "改完点「用这个」会重新探一次。")
+            Text("127.0.0.1:8200 指向这台 iPhone。端口由独立安装的 iCTRL 运行器监听，Near 和 VPN 测试都不会启动它。改完点「用这个」重新测试。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .padding(.horizontal, 6)

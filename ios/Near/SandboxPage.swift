@@ -9,8 +9,8 @@ import UIKit
 // 这一页的职责就四件事，顺序不能换：
 //   ① **先把风险摆出来** —— 打开之前必须让人知道自己签的是什么
 //   ② 一个开关（本地 UserDefaults，是个「许可」不是引擎值）
-//   ③ 打开后**自动扫一遍**已装的 App 容器
-//   ④ 把结果列出来，并告诉人「AI 现在能看到/能读什么」
+//   ③ 展示索引与扫描进度，区分目录记录与实际访问结果
+//   ④ 文稿备份与 AI 许可独立，用户可以仅使用系统文件选择器
 //
 // **为什么开关默认关、而且要说这么重的话**：
 //   · 它用的是私有 API（`container_query_*` / `sandbox_extension_consume`），
@@ -74,8 +74,8 @@ struct SandboxPage: View {
             toggleCard
             if enabled {
                 scanCard
-                listCard
             }
+            NearContainerLibraryView(containers: enabled ? containers : [])
             Color.clear.frame(height: 8)
         }
         .padding(.horizontal, 16)
@@ -84,11 +84,8 @@ struct SandboxPage: View {
         // 原来这里是 `.task { if enabled { await scan() } }` —— 两处都错：
         //   ① 视图一消失 `.task` 就取消，扫描被打断（主人报的「退出去就断了」）
         //   ② 每次进来都重扫一遍，明明上一趟还没跑完
-        // 现在只在「还没结果、也没在跑」时才起一次
+        // 进入页面不触发扫描，启动策略统一放在 NearApp。
         .task {
-            if enabled && !scanState.scanning && scanState.containers.isEmpty {
-                scanState.start()
-            }
             // 前提只量一次。**放后台**：dlopen + 八个 dlsym + dlclose
             // 会抢主线程几十毫秒，扫描期间这个页面每秒都会被重算
             if probe == nil {
@@ -109,11 +106,11 @@ struct SandboxPage: View {
         .confirmationDialog("确认打开？", isPresented: $confirmOn, titleVisibility: .visible) {
             Button("我明白，打开", role: .destructive) {
                 enabled = true
-                toast("打开了。AI 现在能读别的 App 的容器了。")
+                toast("已启用容器工具。实际访问受系统权限限制。")
             }
             Button("算了", role: .cancel) {}
         } message: {
-            Text("打开后，AI 能读到你手机上其它 App 的数据（聊天记录库、缓存、文档）。"
+            Text("打开后，AI 可能读到你手机上其它 App 的数据（聊天记录库、缓存、文档）。"
                  + "这些数据会进入对话上下文，跟问 AI 的话一起发出去。")
         }
     }
@@ -132,8 +129,8 @@ struct SandboxPage: View {
 	                    Spacer(minLength: 0)
             }
             // **每一条都是真代价，不是免责声明式的凑数**
-            bullet("AI 能读到别的 App 里的文件内容。",
-                   "微信/QQ 的聊天库、相册缓存、备忘录、各 App 的 Documents —— 只要路径对，都读得到。")
+            bullet("在系统允许访问时，AI 能读到别的 App 里的文件内容。",
+                   "索引中出现的目录可能已失效。能列目录也不保证其中每个文件都可读。备份文稿无需打开 AI 读写。")
             bullet("读到的内容会进对话上下文。",
                    "也就是跟你的问题一起发给模型服务商。你把什么路径给它，它就发什么。")
             bullet("这是私有 API，App Store 必被拒。",
@@ -289,7 +286,7 @@ struct SandboxPage: View {
                     Text("允许 AI 读写别的 App 容器")
                         .font(VisualTheme.isStudio ? .studio() : .system(.callout))
                         .foregroundStyle(Palette.ink)
-                    Text(enabled ? "已打开 · AI 能看到下面这些" : "关着 · AI 只能碰 near 自己的东西")
+                    Text(enabled ? "已打开 · 仅显示索引，未验证文件权限" : "已关闭 · 仍可手动备份文稿")
                         .font(VisualTheme.isStudio ? .studio() : .system(.caption))
                         .foregroundStyle(Palette.tagText)
                 }
@@ -358,7 +355,7 @@ struct SandboxPage: View {
         VStack(spacing: 0) {
             Button {
                 Haptics.select()
-                scanState.start()
+                scanState.start(allowInode: false)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: scanning ? "arrow.triangle.2.circlepath" : "magnifyingglass")
@@ -450,64 +447,14 @@ struct SandboxPage: View {
     }
 
     private var statusText: String {
-        if let scanError { return scanError }
-        if scanning { return "正在问系统容器表…" }
-        guard !containers.isEmpty else {
-            return "没扫到容器。看下面那段过程记录，红的就是卡住的地方。"
-        }
-        return NearWorseQuery.summarize(containers) + "。"
-            + "AI 现在能用 container_list / container_ls / container_read 三个工具读它们。"
-    }
-
-    // MARK: 清单
-
-    private var listCard: some View {
-        // 分堆显示：class 1 是用户 App（最有用），其余折叠
-        let grouped = Dictionary(grouping: containers, by: { $0.cls })
-        let keys = grouped.keys.sorted()
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(keys, id: \.self) { cls in
-                let items = grouped[cls] ?? []
-                HStack(spacing: 8) {
-                    Text(cls == 1 ? "用户 App" : "class \(cls)")
-                        .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))
-                        .foregroundStyle(Palette.ink)
-                    Text("\(items.count)")
-                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
-                        .foregroundStyle(Palette.dim)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-
-                ForEach(items.prefix(20)) { c in
-                    HStack(spacing: 8) {
-                        Image(systemName: "shippingbox")
-                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
-                            .foregroundStyle(Palette.iconGray)
-                        // **有 App 名就显示名字**（2026-12-18：以前只显示 uuid，认不出人）
-                        Text(c.appName.isEmpty ? c.name : c.appName)
-                            .font(.system(.caption2, design: c.appName.isEmpty ? .monospaced : .default))
-                            .foregroundStyle(Palette.inkSoft)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                }
-                if items.count > 20 {
-                    Text("还有 \(items.count - 20) 个没列出来（AI 照样能读到全部）")
-                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
-                        .foregroundStyle(Palette.dim)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                }
-            }
-        }
-        .padding(.bottom, 8)
-        .contentCard(radius: 18)
+        if scanning { return "正在扫描，显示的是中间结果。" }
+        let counts = Dictionary(grouping: containers, by: \.kind)
+        let parts = counts.keys.sorted().map { "\($0) \(counts[$0]?.count ?? 0)" }.joined(separator: " · ")
+        let summary = containers.isEmpty ? "当前没有索引记录。" : "索引 \(containers.count) 条 · \(parts)"
+        let state = NearWorseQuery.inodePending ? "扫描尚未完成。" : ""
+        let batch = scanState.lastBatch.map { "最近一批返回 \($0) 条，可能与已有记录重复。" }
+        return [summary, batch, state + "索引可能包含历史路径，条数不代表可读数量。", scanError]
+            .compactMap { $0 }.joined(separator: "\n")
     }
 
     // MARK: 动作
@@ -518,7 +465,7 @@ struct SandboxPage: View {
 
     private static func stamp(_ d: Date) -> String {
         let f = DateFormatter()
-        f.dateFormat = "HH:mm"
+        f.dateFormat = "MM-dd HH:mm:ss"
         return f.string(from: d)
     }
 }

@@ -13,9 +13,11 @@ struct PluginPage: View {
 
     @ObservedObject private var list = NearPluginList.shared
     @ObservedObject private var installer = NearPluginImport.shared
-    @State private var picking = false
+    @State private var pickingFolder = false
+    @State private var pickingZip = false
     @State private var selected: URL?
-    @State private var confirming = false
+    @State private var staged: URL?
+    @State private var importError: String?
     /// 正在启停的那一条（避免连点、也让按钮能转圈）
     @State private var savingId: String?
 
@@ -47,42 +49,80 @@ struct PluginPage: View {
         }
         .padding(.top, 16)
         .task { await installer.refresh() }
-        // 部分文件提供商只把 ZIP 标为通用数据。选取后按真实目录属性和扩展名把关，再由引擎验包。
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder, .data]) { result in
-            switch result {
-            case .success(let url):
-                selected = url
-            case .failure(let error):
-                toast(error.localizedDescription)
-            }
-        }
         .task(id: selected) {
-            guard let url = selected else { return }
+            guard let url = selected, staged == nil else { return }
             do {
-                try await NearPluginImport.validateSelection(url)
-                try Task.checkCancellation()
-                confirming = true
+                let copy = try await PluginStaging.copy(url, home: NearEngine.shared.dshHomePath)
+                guard !Task.isCancelled, selected == url else {
+                    await PluginStaging.remove(copy)
+                    return
+                }
+                staged = copy
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, selected == url else { return }
+                importError = "复制失败 · " + error.localizedDescription
                 selected = nil
-                toast(error.localizedDescription)
             }
         }
-        .alert("安装「\(selected?.lastPathComponent ?? "")」？", isPresented: $confirming) {
-            Button("取消", role: .cancel) { selected = nil }
-            Button("安装") {
-                guard let url = selected else { return }
-                selected = nil
-                Task { @MainActor in await installer.install(url) }
+        .onDisappear { discardSelection() }
+    }
+
+    private var controlsLocked: Bool { installer.busy || list.loading || savingId != nil || selected != nil }
+
+    // MARK: 本地安装
+
+    private func adopt(_ result: Result<URL, Error>, folder: Bool) {
+        importError = nil
+        switch result {
+        case .success(let url):
+            guard folder || url.pathExtension.lowercased() == "zip" else {
+                importError = "请选择 .zip 压缩包"
+                return
             }
-        } message: {
-            Text("仅安装可信来源的插件。云端文件需先下载，引擎可能联网获取依赖，安装后可在此启用。")
+            selected = url
+        case .failure(let error):
+            importError = "选择失败 · " + error.localizedDescription
         }
     }
 
-    private var controlsLocked: Bool { installer.busy || list.loading || savingId != nil }
+    private func discardSelection() {
+        selected = nil
+        if let copy = staged {
+            staged = nil
+            Task { await PluginStaging.remove(copy) }
+        }
+    }
 
-    // MARK: 本地安装
+    private func install(enable: Bool) {
+        guard let copy = staged, installer.progress == nil else { return }
+        // 暂存文件转交安装任务；离开页面也不能删掉引擎正在读取的文件。
+        staged = nil
+        selected = nil
+        Task { @MainActor in await installer.install(copy, enable: enable) }
+    }
+
+    private var sourcePicker: some View {
+        VStack(spacing: 8) {
+            Button { pickingFolder = true } label: {
+                Label("从本地文件夹安装", systemImage: "folder.badge.plus")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) {
+                adopt($0, folder: true)
+            }
+            Button { pickingZip = true } label: {
+                Label("选择 ZIP 文件", systemImage: "doc.zipper")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            // 有些提供商只报告通用数据类型。文件模式单独接收，再检查扩展名和 ZIP 内容。
+            .fileImporter(isPresented: $pickingZip, allowedContentTypes: [.zip, .data]) {
+                adopt($0, folder: false)
+            }
+        }
+        .buttonStyle(.bordered)
+        .tint(Palette.ink)
+        .disabled(installer.progress != nil || savingId != nil || selected != nil)
+    }
 
     private var importCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -103,22 +143,37 @@ struct PluginPage: View {
                     .disabled(controlsLocked)
                 }
             }
-            Button { picking = true } label: {
-                Label("选择 ZIP 文件或文件夹", systemImage: "folder.badge.plus")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .tint(Palette.ink)
-            .disabled(installer.progress != nil || savingId != nil || selected != nil)
-            Text("选择含 package.json 的纯 JS 插件，解压前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
-            if let progress = installer.progress {
+            sourcePicker
+            if let selected {
+                Text(selected.lastPathComponent).foregroundStyle(Palette.ink)
+                if staged != nil {
+                    Text("已复制到沙盒。仅安装可信插件，安装依赖可能访问网络。")
+                    HStack {
+                        Button("安装并启用") { install(enable: true) }
+                        Button("仅安装") { install(enable: false) }
+                        Button("取消", role: .cancel) { discardSelection() }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Palette.ink)
+                    .disabled(savingId != nil || installer.progress != nil)
+                } else {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("正在下载或复制到沙盒")
+                        Button("取消") { discardSelection() }
+                    }
+                }
+            } else if let progress = installer.progress {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text(progress)
                 }
+            } else if let importError {
+                Text(importError).foregroundStyle(Palette.failDeep)
             } else if let report = installer.report {
                 Text(report).foregroundStyle(installer.failed ? Palette.failDeep : Palette.ink)
             }
+            Text("纯 JS 插件的 package.json 需声明 dsh.bundle.patch。压缩前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
             if let warning = installer.warning {
                 Text(warning).foregroundStyle(Palette.failDeep)
             }

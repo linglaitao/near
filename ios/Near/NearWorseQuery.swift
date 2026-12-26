@@ -214,6 +214,8 @@ enum NearWorseQuery {
                 return "拿到 token（handle \(h)）但 open 回读 EPERM —— 这条路在这台机器上没通"
             case .unavailable(let why):
                 return "这套办法在这台机器上不可用：\(why)"
+            case .failed(0, let why):
+                return why
             case .failed(let code, let why):
                 return "失败（返回码 \(code)）：\(why)"
             }
@@ -385,9 +387,8 @@ enum NearWorseQuery {
             // **交换前就打得开 → 这次 open 什么也没证明。**
             // 不能报 granted —— 那是在骗人（很可能只是选了个自己本来就有的路径）
             _ = s.release(token)
-            return .failed(code: 0, why: "这条路径在申请前就打得开（\(path)），"
-                + "拿它验不出沙盒有没有破开。换一个别的 App 的容器路径再试"
-                + "（例如 /var/mobile/Containers/Data/Application/<别的 App 的 uuid>/Documents）")
+            return .failed(code: 0, why: "路径原本即可打开，不能据此判断额外授权。请直接检查文稿读取结果。"
+                + "如需对照已授权的共享目录，可在「文件」里换一个别的 App 的容器路径再试。")
         }
         if opened { return .granted(handle: token) }
         return .tokenButDenied(handle: token)
@@ -1685,11 +1686,30 @@ enum NearWorseQuery {
         var size: Int64
     }
 
+    // 当前安装以 home 为准。旧记录可能与本次安装的 bundle id 相同。
+    // 本机分支只依赖正常文件权限，不给探测器伪造句柄，也不通过链接离开 home。
+    static func belongsToCurrentHome(_ path: String) -> Bool {
+        let home = currentContainerPath
+        let target = norm(path)
+        return target == home || target.hasPrefix(home + "/")
+    }
+
+    private static func readPermission(_ path: String) -> Outcome? {
+        guard belongsToCurrentHome(path) else {
+            return grantAccess(path: path)
+        }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard belongsToCurrentHome(resolved) else {
+            return .failed(code: -1, why: "链接指向当前 Near 容器之外。")
+        }
+        return nil
+    }
+
     /// 列一个目录下的东西（名字 + 是否目录 + 大小）。**只读**
     ///
     /// - Returns: 成功给清单；失败给一句话
     static func listDirectory(_ path: String, limit: Int = 200) -> Fallible<[Entry]> {
-        let granted = grantAccess(path: path)
+        let granted = readPermission(path)
         // 用到的 handle 读完之后要 release —— 反复扫描/读文件不带 release 会
         // 累积内核句柄（WorkBuddy 审查 建议 4）
         var handle: Int64 = 0
@@ -1699,7 +1719,7 @@ enum NearWorseQuery {
         // 但我们的 `grantAccess` 会在里面换回 Caches，而扩展是进程级的，
         // 换回来不影响已经 consume 的 handle。读操作在它返回之后仍然有效
         switch granted {
-        case .granted:
+        case nil, .granted:
             break
         case .tokenButDenied:
             return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
@@ -1709,8 +1729,12 @@ enum NearWorseQuery {
             return .no(why)
         }
         let url = URL(fileURLWithPath: path)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
-            return .no("列不出这个目录（可能没有读权限）")
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: path)
+        } catch {
+            let e = error as NSError
+            return .no("目录枚举失败：\(e.localizedDescription)（\(e.domain) \(e.code)）")
         }
         var out: [Entry] = []
         for name in names.prefix(limit) {
@@ -1731,13 +1755,13 @@ enum NearWorseQuery {
     /// 上限是硬要求：不设的话模型读一个 2GB 的视频就把进程撑爆了。
     /// 256 KB 够读配置、日志、数据库导出这类文本
     static func readFile(_ path: String, maxBytes: Int = 256 * 1024) -> Fallible<String> {
-        let granted = grantAccess(path: path)
+        let granted = readPermission(path)
         // 读完（不管走哪个分支）都把 handle 放掉 —— 见 listDirectory 同样那一段
         var handle: Int64 = 0
         if case .granted(let h) = granted { handle = h }
         defer { if handle > 0 { _ = symbols?.release(handle) } }
         switch granted {
-        case .granted: break
+        case nil, .granted: break
         case .tokenButDenied:
             return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
         case .unavailable(let why):
@@ -1776,11 +1800,11 @@ enum NearWorseQuery {
     static func readBytes(_ path: String, offset: Int = 0,
                           maxBytes: Int = 1024 * 1024) -> Fallible<(data: Data, truncated: Bool)> {
         var handle: Int64 = 0
-        let granted = grantAccess(path: path)
+        let granted = readPermission(path)
         if case .granted(let h) = granted { handle = h }
         defer { if handle > 0 { _ = symbols?.release(handle) } }
         switch granted {
-        case .granted: break
+        case nil, .granted: break
         case .tokenButDenied:
             return .no("拿到 token 但打不开这个路径 —— 沙盒没放行")
         case .unavailable(let why):
@@ -2267,26 +2291,33 @@ enum NearWorseQuery {
     /// 钥匙串不随 App 删除清掉，拿它兜底把 1735 那份捞回来
     private static let snapshotKeychainKey = "near.wq.snapshotBackup"
 
-    /// 把这次扫描的结果写下来
-    static func persistSnapshot(_ list: [Container]) {
-        guard let url = snapshotURL else { return }
-        let rows: [[String: Any]] = list.map { c -> [String: Any] in
+    // UI、工具与后台进度可能同时发布。文件和钥匙串按同一顺序更新，读者只见完整版本。
+    private static let snapshotLock = NSLock()
+
+    @discardableResult
+    static func persistSnapshot(_ list: [Container], batchCount: Int? = nil) -> Snapshot? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        guard list.isEmpty || NearSandboxAbilities.isEnabled, let url = snapshotURL else { return nil }
+        let snapshot = Snapshot(at: Date(), list: preferCurrent(list), batchCount: batchCount)
+        let rows: [[String: Any]] = snapshot.list.map { c -> [String: Any] in
             var row: [String: Any] = ["path": c.path, "cls": c.cls]
             if !c.bundleID.isEmpty { row["bid"] = c.bundleID }
             if !c.appName.isEmpty { row["name"] = c.appName }
             return row
         }
         // **只存视图需要的字段** —— 不存 name/parent（能算出来）
-        let payload: [String: Any] = [
-            "at": Date().timeIntervalSince1970,
-            "complete": snapshotComplete,
+        var payload: [String: Any] = [
+            "at": snapshot.at.timeIntervalSince1970,
+            "complete": !list.isEmpty && snapshotComplete,
             "items": rows
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            try? data.write(to: url)
-            // 钥匙串也留一份（base64 字符串，Keychain 只吃字符串）
-            Keychain.shared.set(data.base64EncodedString(), for: snapshotKeychainKey)
-        }
+        if let batchCount { payload["batchCount"] = batchCount }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        Keychain.shared.set(data.base64EncodedString(), for: snapshotKeychainKey)
+        Task { @MainActor in NearSandboxScan.shared.accept(snapshot) }
+        return snapshot
     }
 
     /// 落盘快照的显式类型（复审补的：tuple 不能显式 conform Sendable，
@@ -2295,6 +2326,7 @@ enum NearWorseQuery {
     struct Snapshot: Sendable {
         var at: Date
         var list: [Container]
+        var batchCount: Int? = nil
     }
 
     /// 把 JSON 数据解成快照；顺带把「complete」也告诉调用方
@@ -2309,11 +2341,14 @@ enum NearWorseQuery {
             let nm = (row["name"] as? String) ?? ""
             return Container(path: p, cls: cls, bundleID: bid, appName: nm)
         }
-        return (Snapshot(at: at, list: list), (obj["complete"] as? Bool) ?? false)
+        let snap = Snapshot(at: at, list: preferCurrent(list), batchCount: obj["batchCount"] as? Int)
+        return (snap, (obj["complete"] as? Bool) ?? false)
     }
 
     /// 读上次扫描的结果。没有就 nil（让工具自己决定「要不要现场扫一遍」）
     static func loadSnapshot() -> Snapshot? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
         if let url = snapshotURL, let data = try? Data(contentsOf: url),
            let (snap, complete) = parseSnapshotData(data) {
             if complete { setSnapshotComplete(true) }
@@ -2323,7 +2358,7 @@ enum NearWorseQuery {
         guard let b64 = Keychain.shared.get(snapshotKeychainKey),
               let data = Data(base64Encoded: b64),
               let (snap, complete) = parseSnapshotData(data) else { return nil }
-        if let url = snapshotURL { try? data.write(to: url) }
+        if let url = snapshotURL { try? data.write(to: url, options: .atomic) }
         if complete { setSnapshotComplete(true) }
         return snap
     }
@@ -2362,9 +2397,9 @@ enum NearWorseQuery {
         // **上次没扫完（时间预算到点）：吃缓存别自动续扫。**
         // 续扫一次要十几秒，MCP 调用扛不住；让它直接回「已扫到的 + pending」，
         // 主人/模型想接着扫就 refresh=true
-        if !forceRefresh, !inodePending, let snap = loadSnapshot(), !snap.list.isEmpty {
+        if !forceRefresh, let snap = loadSnapshot(), !snap.list.isEmpty {
             let age = Date().timeIntervalSince(snap.at)
-            if age >= 0, age < snapshotTTL { return .ok(snap) }
+            if inodePending || (age >= 0 && age < snapshotTTL) { return .ok(snap) }
         }
         // **落盘那份先记住。** 扫描失败时不能把手里这份用过的清单一起丢掉 ——
         // 主人 2026-12-17 实测：refresh 一次 0 个，结果直接变成「整条工具报错」，
@@ -2404,6 +2439,7 @@ enum NearWorseQuery {
         }
         switch report.list {
         case .ok(let list):
+            if list.isEmpty, let previous, !previous.list.isEmpty { return .ok(previous) }
             let enriched = enrichBundleIDs(list)
             // **窗口扫 / 没扫完 / 全量在跑：跟旧清单并起来**，别把老的那批冲掉。
             let stillPending = inodePending
@@ -2419,8 +2455,10 @@ enum NearWorseQuery {
                 }
                 if !merged.isEmpty {
                     let ordered = preferCurrent(merged)
-                    persistSnapshot(ordered)
-                    return .ok(Snapshot(at: Date(), list: ordered))
+                    guard let saved = persistSnapshot(ordered, batchCount: list.count) else {
+                        return .no("无法保存本次索引，请检查开关与可用空间。")
+                    }
+                    return .ok(saved)
                 }
             }
             let trail = report.trail.isEmpty ? "" : "\n" + report.trail.joined(separator: "\n")
@@ -2449,10 +2487,15 @@ enum NearWorseQuery {
         let cur = currentContainerPath
         let bid = currentBundleID
         let app = currentAppName
-        var out = list
+        var seen = Set<String>()
+        var out: [Container] = []
+        for var item in list {
+            if item.path.hasPrefix("/var/") { item.path = "/private" + item.path }
+            if seen.insert(item.path).inserted { out.append(item) }
+        }
         if let i = out.firstIndex(where: { $0.path == cur }) {
-            if out[i].bundleID.isEmpty { out[i].bundleID = bid }
-            if out[i].appName.isEmpty { out[i].appName = app }
+            if !bid.isEmpty { out[i].bundleID = bid }
+            if !app.isEmpty { out[i].appName = app }
             let c = out.remove(at: i)
             out.insert(c, at: 0)
         }
@@ -2461,7 +2504,7 @@ enum NearWorseQuery {
 
     /// 某个容器是不是「当前这个 App 自己的当前容器」（给工具输出标出来）
     static func isCurrentContainer(_ path: String) -> Bool {
-        path == currentContainerPath
+        norm(path) == currentContainerPath
     }
 
     /// **后台全量续扫**：一路扫到 inodePending == false。
@@ -2500,7 +2543,7 @@ enum NearWorseQuery {
                     for c in d.list where have.insert(c.path).inserted { merged.append(c) }
                     merged.sort { $0.path < $1.path }
                     let enriched = enrichBundleIDs(merged)
-                    persistSnapshot(enriched)
+                    persistSnapshot(enriched, batchCount: d.list.count)
                 }
                 if !inodePending { break }
                 try? await Task.sleep(nanoseconds: 400_000_000)

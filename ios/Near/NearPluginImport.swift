@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 /// 选中的文件只在复制期间需要 security scope。JS 后端提交到 profile 后不再链接临时目录。
-private enum PluginStaging {
+enum PluginStaging {
     // 文件提供商可能需要先下载资源，整段协调读取都离开主线程。
     static func copy(_ url: URL, home: String) async throws -> URL {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -16,6 +16,7 @@ private enum PluginStaging {
                 catch { throw EngineStateFailure("iCloud 下载失败，请在「文件」中下载后重试：\(error.localizedDescription)") }
             }
         }
+        // 与构建时注入的 isNearImport 一致，只传 realpath 下的 $HOME/.plugins/<uuid>[.zip]。
         let root = URL(fileURLWithPath: home, isDirectory: true)
             .deletingLastPathComponent().appendingPathComponent(".plugins", isDirectory: true)
         try files.createDirectory(at: root, withIntermediateDirectories: true)
@@ -31,6 +32,9 @@ private enum PluginStaging {
                 let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
                 guard directory || url.pathExtension.lowercased() == "zip" else {
                     throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
+                }
+                guard !root.path.hasPrefix(source.resolvingSymlinksInPath().path + "/") else {
+                    throw EngineStateFailure("请选择插件目录，不能选择包含暂存区的上级目录")
                 }
                 let name = UUID().uuidString.lowercased() + (directory ? "" : ".zip")
                 let target = root.appendingPathComponent(name, isDirectory: directory)
@@ -97,7 +101,7 @@ final class NearPluginImport: ObservableObject {
             self.name = name
             self.enabled = enabled
             version = row["version"] as? String ?? "版本未知"
-            readOnly = row["readOnlyReason"] != nil
+            readOnly = row["readOnlyReason"] is String
             let error = row["error"] as? [String: Any]
             problem = (error?["diagnostic"] as? String) ?? (error?["code"] as? String)
         }
@@ -112,12 +116,17 @@ final class NearPluginImport: ObservableObject {
     @Published private var refreshID: UUID?
     var refreshing: Bool { refreshID != nil }
     var busy: Bool { progress != nil || refreshing }
+    // 下载依赖期间安装 RPC 可能长时间没有响应体。普通清单与聊天仍用原来的短超时。
+    private let installClient = EngineHTTPClient(requestTimeout: 180, resourceTimeout: 240)
 
+    @MainActor
     private func request(_ method: String, _ args: [String: Any] = [:]) async throws -> Any {
         guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
             throw EngineStateFailure("请先启动引擎")
         }
-        let reply = try await EngineState.shared.httpClient.call(
+        let installing = method == "installBundle" || method == "waitForInstall"
+        let client = installing ? installClient : EngineState.shared.httpClient
+        let reply = try await client.call(
             base: base, token: token, endpoint: "pluginManager/" + method, args: args
         )
         try Task.checkCancellation()
@@ -144,20 +153,26 @@ final class NearPluginImport: ObservableObject {
         }
     }
 
+    private func readPackages() async throws -> [Package] {
+        let base = NearEngine.shared.baseUrl
+        let token = NearEngine.shared.token
+        let value = try await request("listBundles")
+        let rows = try await Self.packages(value)
+        try Task.checkCancellation()
+        guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+            throw EngineStateFailure("引擎已重启，请刷新插件")
+        }
+        return rows
+    }
+
     private func reload() async {
         guard !Task.isCancelled else { return }
         let id = UUID()
         refreshID = id
         defer { if refreshID == id { refreshID = nil } }
-        let base = NearEngine.shared.baseUrl
-        let token = NearEngine.shared.token
         do {
-            let value = try await request("listBundles")
-            let rows = try await Self.packages(value)
+            let rows = try await readPackages()
             guard !Task.isCancelled, refreshID == id else { return }
-            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
-                throw EngineStateFailure("引擎已重启，请刷新插件")
-            }
             if bundles != rows { bundles = rows }
             if warning != nil { warning = nil }
         } catch {
@@ -168,35 +183,32 @@ final class NearPluginImport: ObservableObject {
         await NearPluginList.shared.refresh()
     }
 
-    // 通用数据类型也能被选中。非 ZIP 必须确认是目录，不能先下载任意大文件再拒绝。
-    nonisolated static func validateSelection(_ url: URL) async throws {
-        if url.pathExtension.lowercased() == "zip" || url.hasDirectoryPath { return }
-        // 有的文件提供商交付的目录 URL 没有尾斜杠。
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
+    // 安装结果里的 bundle 是包名，不能用 ZIP 文件名或插件 entryId 代替。
+    private func readBack(_ name: String, version: String? = nil) async throws -> Package {
+        let rows = try await readPackages()
+        if bundles != rows { bundles = rows }
+        warning = nil
+        guard let bundle = rows.first(where: { $0.name == name }),
+              version == nil || version == bundle.version else {
+            throw EngineStateFailure("引擎清单中没有对应版本的「\(name)」，请刷新确认")
         }
+        return bundle
     }
 
-    func install(_ url: URL) async {
-        // 文件选择器关闭时可能触发页面重读。确认过的安装优先，结束后统一回读两份清单。
-        guard progress == nil else { return }
-        progress = "正在下载或读取 " + url.lastPathComponent
-        if refreshing { refreshID = nil }
+    func install(_ path: URL, enable: Bool) async {
+        guard progress == nil else {
+            await PluginStaging.remove(path)
+            return
+        }
+        progress = "正在安装插件和依赖"
+        refreshID = nil
         defer { progress = nil }
-        var staged: URL?
+        var stage = "安装"
         do {
             guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
                 throw EngineStateFailure("请先启动引擎")
             }
-            let path = try await PluginStaging.copy(url, home: NearEngine.shared.dshHomePath)
-            staged = path
             try Task.checkCancellation()
-            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
-                throw EngineStateFailure("引擎已重启，请重新导入")
-            }
-            progress = "正在安装 " + url.lastPathComponent
             let id = UUID().uuidString.lowercased()
             let answer: Any
             do {
@@ -209,20 +221,55 @@ final class NearPluginImport: ObservableObject {
                 guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
                     throw EngineStateFailure("引擎已重启，请刷新清单确认结果")
                 }
+                stage = "核对安装结果"
                 progress = "正在向引擎核对安装结果"
                 answer = try await request("waitForInstall", ["requestId": id])
+                guard !(answer is NSNull) else {
+                    throw EngineStateFailure("请求已结束，未收到结果，请检查下方安装包清单")
+                }
             }
-            let name = (answer as? [String: Any])?["bundle"] as? String ?? url.lastPathComponent
-            report = try Self.result(answer, success: "已安装「\(name)」")
+            _ = try Self.result(answer, success: "")
+            guard let receipt = answer as? [String: Any], let name = receipt["bundle"] as? String,
+                  !name.isEmpty else { throw EngineStateFailure("引擎未返回安装包名，请刷新清单确认") }
+            stage = "核对安装包「\(name)」"
+            progress = "正在" + stage
+            let installed = try await readBack(name, version: receipt["version"] as? String)
+            var restart = receipt["application"] as? String == "restart-required"
+            var enabled = installed.enabled
+            if let problem = installed.problem { throw EngineStateFailure(problem) }
+            if enable && !enabled {
+                stage = "已安装「\(name)」，启用"
+                progress = "正在启用「\(name)」"
+                guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                    throw EngineStateFailure("引擎已重启，请刷新后再启用")
+                }
+                let needsRestart = try await changeEnabled(installed, to: true)
+                restart = restart || needsRestart
+                enabled = true
+            }
+            report = "已安装「\(name)」" + (enabled ? " · 已启用" : " · 未启用")
+                + (restart ? " · 重启引擎后生效" : "")
             failed = false
         } catch {
             if !Task.isCancelled {
-                report = error.localizedDescription
+                report = stage + "失败 · " + error.localizedDescription
                 failed = true
             }
         }
-        if let staged { await PluginStaging.remove(staged) }
-        if !Task.isCancelled { await reload() }
+        await PluginStaging.remove(path)
+        guard !Task.isCancelled else { return }
+        if failed { await reload() }
+        else { await NearPluginList.shared.refresh() }
+    }
+
+    private func changeEnabled(_ bundle: Package, to enabled: Bool) async throws -> Bool {
+        guard !bundle.readOnly else { throw EngineStateFailure("引擎将此安装包标为只读") }
+        let answer = try await request("setBundleEnabled", ["name": bundle.name, "enabled": enabled])
+        _ = try Self.result(answer, success: "")
+        let current = try await readBack(bundle.name, version: bundle.version)
+        guard current.enabled == enabled else { throw EngineStateFailure("回读的启用状态与请求不一致") }
+        if enabled, let problem = current.problem { throw EngineStateFailure(problem) }
+        return (answer as? [String: Any])?["application"] as? String == "restart-required"
     }
 
     func setEnabled(_ bundle: Package) async {
@@ -230,15 +277,16 @@ final class NearPluginImport: ObservableObject {
         progress = (bundle.enabled ? "正在停用 " : "正在启用 ") + bundle.name
         defer { progress = nil }
         do {
-            let answer = try await request("setBundleEnabled", ["name": bundle.name, "enabled": !bundle.enabled])
-            report = try Self.result(answer, success: bundle.name + (bundle.enabled ? " 已停用" : " 已启用"))
+            let restart = try await changeEnabled(bundle, to: !bundle.enabled)
+            report = bundle.name + (bundle.enabled ? " 已停用" : " 已启用") + (restart ? " · 重启引擎后生效" : "")
             failed = false
         } catch {
             guard !Task.isCancelled else { return }
             report = error.localizedDescription
             failed = true
         }
-        await reload()
+        if failed { await reload() }
+        else { await NearPluginList.shared.refresh() }
     }
 
     // RPC 成功不代表引擎接受了操作。安装、启用、插件行开关共用这份结果契约。

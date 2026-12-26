@@ -585,10 +585,10 @@ final class EngineHTTPClient {
     /// 直接从响应头里取这一对，只带它
     private var cachedCookie = ""
 
-    init() {
+    init(requestTimeout: TimeInterval = 15, resourceTimeout: TimeInterval = 30) {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 30
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
         cfg.waitsForConnectivity = false
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false

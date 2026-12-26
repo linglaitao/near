@@ -27,6 +27,7 @@ final class NearSandboxScan: ObservableObject {
     /// 全盘扫的进度（0…1）。nil = 没在跑那一路
     @Published private(set) var inodeProgress: Double?
     @Published private(set) var scannedAt: Date?
+    @Published private(set) var lastBatch: Int?
 
     /// 正在跑的那一趟。**存下来是为了「不许重入」和「取消」两件事**
     private var job: Task<Void, Never>?
@@ -49,6 +50,7 @@ final class NearSandboxScan: ObservableObject {
         if let snap = NearWorseQuery.loadSnapshot(), !snap.list.isEmpty {
             containers = snap.list
             scannedAt = snap.at
+            lastBatch = snap.batchCount
         }
     }
 
@@ -62,9 +64,35 @@ final class NearSandboxScan: ObservableObject {
             }
             return "正在扫容器…"
         }
-        if let scanError, !containers.isEmpty { return scanError }
+        guard NearSandboxAbilities.isEnabled else { return "" }
         if containers.isEmpty { return "" }
-        return "\(containers.count) 个容器"
+        return "索引 \(containers.count) 条" + (NearWorseQuery.inodePending ? " · 未完成" : "")
+    }
+
+    // 工具、后台进度和页面显示同一条已保存快照。忽略晚到的旧轮次。
+    private var deferredSnapshot: NearWorseQuery.Snapshot?
+    func accept(_ snapshot: NearWorseQuery.Snapshot) {
+        guard NearSandboxAbilities.isEnabled, !snapshot.list.isEmpty,
+              snapshot.at > (scannedAt ?? .distantPast) else { return }
+        if scanning {
+            if snapshot.at > (deferredSnapshot?.at ?? .distantPast) { deferredSnapshot = snapshot }
+            return
+        }
+        containers = snapshot.list
+        scannedAt = snapshot.at
+        lastBatch = snapshot.batchCount
+        trail = []
+        scanError = nil
+    }
+
+    // 启动检查只扫描本机文稿与用户在「文件」中授权的目录，并重载索引。
+    // 不改变原索引时间，不把快速检查当作一次全盘扫描。
+    func start() {
+        NearBackupLibrary.shared.scan()
+        Task.detached(priority: .utility) {
+            guard let snapshot = NearWorseQuery.loadSnapshot() else { return }
+            await NearSandboxScan.shared.accept(snapshot)
+        }
     }
 
     /// 扫一次（`allowInode` = 走那条慢的全盘扫）
@@ -79,7 +107,7 @@ final class NearSandboxScan: ObservableObject {
     /// 收尾不写状态、不落盘、不覆盖新一趟的结果
     private var runId = 0
 
-    func start(allowInode: Bool = false) {
+    func start(allowInode: Bool) {
         // **上次没扫完就续扫，否则重整份** —— 按「全盘扫」不该每次都从锚点重来
         start(allowInode: allowInode, fullReset: allowInode && !NearWorseQuery.inodePending)
     }
@@ -90,6 +118,7 @@ final class NearSandboxScan: ObservableObject {
         guard job == nil else { return }
         runId &+= 1
         let myRun = runId
+        let baseline = containers
         scanning = true
         scanError = nil
         inodeProgress = allowInode ? 0 : nil
@@ -190,7 +219,7 @@ final class NearSandboxScan: ObservableObject {
                     self.scanError = self.containers.isEmpty
                         ? "系统没回任何容器。下面是每一路分别回了什么：" : nil
                 }
-                self.scannedAt = Date()
+                if list.isEmpty { self.containers = baseline }
             case .no(let why):
                 // **失败也别把上一次的结果抹掉。**
                 //
@@ -201,12 +230,12 @@ final class NearSandboxScan: ObservableObject {
                 // **但失败要说出来** —— 内存里还有旧结果时也不能装没事：
                 // trail 已经在上面写进去了（`self.trail = result.trail`），
                 // 界面上能看到每一路分别回了什么
+                self.containers = baseline
                 if self.containers.isEmpty {
                     self.scanError = why
                 } else {
                     // 有旧结果：列表留着，但状态说清「这次没扫到新的」
                     self.scanError = "这次没扫到（\(why)）—— 上面还是上一次的结果"
-                    self.scannedAt = Date()
                 }
             }
             self.scanning = false
@@ -216,8 +245,20 @@ final class NearSandboxScan: ObservableObject {
             self.job = nil
             NearWorseQuery.scanProgress = nil
             NearWorseQuery.scanPartial = []
-            // **落盘**：AI 通过 MCP 那三个工具要读它
-            NearWorseQuery.persistSnapshot(self.containers)
+            // 失败和空结果都不能给旧数据盖上新的时间。期间工具发布了更新时以磁盘为准。
+            if let latest = self.deferredSnapshot {
+                self.deferredSnapshot = nil
+                self.accept(latest)
+            } else if case .ok(let found) = result.list, !found.isEmpty {
+                if let saved = NearWorseQuery.persistSnapshot(self.containers, batchCount: found.count) {
+                    self.containers = saved.list
+                    self.scannedAt = saved.at
+                    self.lastBatch = saved.batchCount
+                } else {
+                    self.containers = baseline
+                    self.scanError = "没有保存本次索引，请检查可用空间和权限。"
+                }
+            }
             // 工具表变了：把 patch 对齐到当前端口，并如实说「要重启引擎才生效」
             // （见 `reannounceTools` —— 它不再假装能推动引擎热重拉）
             _ = await NearMCPRegister.reannounceTools()
@@ -247,6 +288,7 @@ final class NearSandboxScan: ObservableObject {
         job = nil
         pump = nil
         scanning = false
+        deferredSnapshot = nil
         inodeProgress = nil
         NearWorseQuery.scanProgress = nil
         NearWorseQuery.scanPartial = []
@@ -259,6 +301,7 @@ final class NearSandboxScan: ObservableObject {
         trail = []
         scanError = nil
         scannedAt = nil
+        lastBatch = nil
         NearWorseQuery.persistSnapshot([])
         // **顺手把 inode 增量扫的上界也清掉。**
         //

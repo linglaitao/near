@@ -47,7 +47,7 @@ enum ICTRLClient {
     static var selectedHost: String {
         UserDefaults.standard.string(forKey: "near.phone.host") ?? defaultHost
     }
-    static let pairingHelp = "先启动手机上的控制服务，在 near「设置 → 能力 → 操控手机」检查服务地址，未配对时点「配对」并在设备上允许。"
+    static let pairingHelp = "在目标 iPhone 上打开 iCTRL，点 Start Server，或启动 iCTRLUITests-Runner。回到 Near 点「测试控制服务」，提示未配对时再点「配对」。"
 
     // MARK: 存钥匙
 

@@ -7,15 +7,31 @@
 - `project.yml` 让 Near 依赖并嵌入 NearTunnel.appex。扩展仅编译 NearTunnel 目录，使用 NetworkExtension，不链接 Node 或 Widget。
 - `Near/Near.entitlements` 和 `NearTunnel/NearTunnel.entitlements` 都声明 `com.apple.developer.networking.networkextension = [packet-tunnel-provider]`。Near 原有 App Group 保留。此配置使用 NETunnelProviderManager，不需要为了它另开 Personal VPN 的 allow-vpn。
 - `NearTunnel/Info.plist` 指定扩展点 com.apple.networkextension.packet-tunnel 和主类 $(PRODUCT_MODULE_NAME).PacketTunnelProvider。
-- `Near/PhoneControlPage.swift` 挂载 `Near/NearTunnelPanel.swift`。每次手动测试只加载或创建自身 Bundle ID 加 .NearTunnel 的配置。禁用按需连接，不删除其他配置。
-- `NearTunnel/PacketTunnelProvider.swift` 设置 10.7.0.2 和唯一目标 10.7.0.1/32。不设默认路由或 DNS。诊断模式消息 1 开放 6 秒单条空载 TCP 握手，消息 2 读取 SYN-ACK 观测并关闭。仅测 49152。直连模式单独启动，消息 3 和 4 各允许一个指定的动态端口，均绑定首次 SYN 的客户端端口，拒绝分片、62078 和其他目标。扩展 90 秒兜底退出。
+- `Near/PhoneControlPage.swift` 挂载 `Near/NearTunnelPanel.swift`。手动测试使用包内 NearTunnel.appex 的实际标识查找配置。禁用按需连接，不删除其他配置。
+- `NearTunnel/PacketTunnelProvider.swift` 设置 10.7.0.2 和唯一目标 10.7.0.1/32。不设默认路由或 DNS。启动选项 nearProbe 打开 6 秒诊断窗口，仅测 49152。消息 1 只读就绪状态，不延长窗口。消息 2 读取一次握手观测并关闭窗口。直连模式单独启动。扩展 90 秒兜底退出。
+
+## build-497 截图排查
+
+**控制服务**　Near 通过 iCTRL 客户端连到 127.0.0.1:8200。内置引擎和本地 MCP 都不会监听这个控制端口。出现 -1004 时，先确认目标 iPhone 已单独安装并启动 iCTRLUITests-Runner，或在 iCTRL 点 Start Server。只安装 Near 不会安装运行器。确认服务运行后回 Near 点「测试控制服务」。地址为回环时，运行器必须在同一部手机上。连接尚未建立时保留原配对，暂不重新配对。
+
+**配对端口**　截图出现指令 2 说明当时已通过扩展存在性检查，系统曾报告连接成功。旧版将空回调和非 0/1 数据合并提示。旧扩展在会话尚未准备好或已结束时可能返回 nil，[系统发送或回传失败](https://developer.apple.com/documentation/networkextension/netunnelprovidersession/sendprovidermessage(_:responsehandler:))也会返回 nil。截图不足以判定哪一端失败。已核对 build-497 未签名产物中扩展及入口类存在，实际安装签名还需单独验证。
+
+更新主程序和扩展后，请先断开 Near 的临时 VPN 再点「测试 VPN 端口」。记录界面的指令号、错误类型及 TCP 结果。若其他 VPN 正在使用，测试可能打断连接。测试结束后按需恢复。
+
+| 分支 | 如何判断 |
+| --- | --- |
+| 会话一直未连接 | 核对扩展安装和两端签名权限，见下方第 3 步 |
+| 指令 1 | 先确认扩展已启动、启用了诊断模式且窗口有效。仅明确报告启动中的情况会重试一次 |
+| 指令 2 回 0 | 通信成功，扩展未看到握手。需要核对端口及服务状态 |
+| 指令 2 回 1 | 还要同时满足 App 侧 TCP 已连接，才显示握手成功 |
+| nil、超时或异常数据 | 分别检查扩展是否退出、消息是否卡住、主程序与扩展是否同一版本。指令 2 不重放 |
 
 ## 默认工程手工验收
 
 1. 使用已开开发者模式、解锁且连接可信 Wi-Fi 的 iOS 27 真机。先断开正在使用的 VPN，测试可能取代它。若局域网本身使用 10.7.0.1，先换网络。
 2. 构建端在 ios 下执行 `xcodegen generate`，选择 Near scheme。现有 CI 使用 Xcode 26 和无签名构建。检查包内 `Payload/Near.app/PlugIns/NearTunnel.appex` 与 NearWidget.appex 同时存在。现有 CI 只检查主 Info.plist，未验证扩展或运行权限。
 3. 主 App 和扩展分别注册显式 App ID，默认 com.near.app 与 com.near.app.NearTunnel。为两者开启 Network Extensions 的 Packet Tunnel，重新生成匹配同一团队的描述文件。若重签修改主 ID，扩展 ID 也必须使用新主 ID 加 .NearTunnel。逐个签扩展，最后签主 App。检查实际签名与 embedded.mobileprovision 的权限均含 packet-tunnel-provider。证书面板开关无法证明重签保留权限。
-4. 在手机打开「设置 → 操控手机 → 测试本机连接」，允许 VPN 配置及系统请求的本地网络权限。无需输入 iCTRL 地址。观察 VPN、TCP 分阶段提示。只有 NWConnection 就绪且扩展看到反向 SYN-ACK 才显示成功。其他服务也可能占用该端口，成功不代表配对或 RSD 可用。拒绝授权、开发者模式关闭和端口变动都要检查，不能误报成功。
+4. 在手机打开「设置 → 能力 → 操控手机 → 测试 VPN 端口」，允许 VPN 配置及系统请求的本地网络权限。无需输入 iCTRL 地址。观察 VPN、扩展就绪、TCP 分阶段提示。其他服务也可能占用该端口，成功不代表配对或 RSD 可用。拒绝授权、开发者模式关闭和端口变动都要检查，不能误报成功。
 5. 测试完成、停止或离开页面后检查 VPN 已断开，原有 VPN 可能需要手动恢复。再次测试应复用配置。卸载配置可在系统「通用 → VPN 与设备管理 → VPN」删除 Near 本机操控。整个运行过程不需要电脑中继。
 
 Apple [TN3120](https://developer.apple.com/documentation/technotes/tn3120-expected-use-cases-for-network-extension-packet-tunnel-providers) 明确指出将包回注本机不属于预期用途。即使真机成功，也存在系统升级失效及上架审核风险。参考工程 README 同样未确认从未配对过的设备首次初始化可行。

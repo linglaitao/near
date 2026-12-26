@@ -9,6 +9,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pending: ((Error?) -> Void)?
     private var gate = NearLocalFlow()
     private var direct = false
+    private var probing = false
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
@@ -37,6 +38,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         self.generation = nil
                     } else {
                         self.gate = NearLocalFlow()
+                        self.probing = probe
                         if probe { self.gate.deadline = .now() + 6 }
                         self.pump(id)
                     }
@@ -54,6 +56,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func clear() {
         generation = nil
         direct = false
+        probing = false
         gate = NearLocalFlow()
         pending?(CancellationError())
         pending = nil
@@ -69,15 +72,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         queue.async {
+            // 诊断协议。1 只询问就绪状态，2 取走本轮结果。空回执留给系统通信失败。
+            if messageData == Data([1]) || messageData == Data([2]) {
+                guard self.generation != nil else { completionHandler?(Data([3])); return }
+                guard self.pending == nil else { completionHandler?(Data([2])); return }
+                guard self.probing else { completionHandler?(Data([4])); return }
+                if messageData == Data([1]) {
+                    let live = DispatchTime.now() < self.gate.deadline
+                    completionHandler?(Data([live ? 1 : 5]))
+                } else {
+                    let answered = self.gate.answered
+                    self.probing = false
+                    self.gate = NearLocalFlow()
+                    completionHandler?(Data([answered ? 1 : 0]))
+                }
+                return
+            }
             guard self.generation != nil, self.pending == nil else {
                 completionHandler?(nil)
                 return
             }
             if self.direct {
                 completionHandler?(Data([self.gate.authorize(messageData) ? 1 : 0]))
-            } else if messageData == Data([2]) {
-                completionHandler?(Data([self.gate.answered ? 1 : 0]))
-                self.gate = NearLocalFlow()
             } else {
                 completionHandler?(nil)
             }
