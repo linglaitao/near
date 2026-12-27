@@ -21,6 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 验证迁移版虚拟 shell 和工作区边界
+        run: python3 scripts/check_guest_migration.py
+
       - name: 把网页资源拷进工程
         run: |
           mkdir -p ios/Resources/web

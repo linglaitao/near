@@ -115,6 +115,24 @@ final class NearEngine: ObservableObject {
     /// 用 realpath 后的路径（`/private/var/…`）：引擎那边比较前也会 realpath，
     /// 不归一化就会误判
     var workspacePath: String { real(workspace).path }
+
+    // 仅迁移版的宿主授权窗口，随首次启动计时。更新或重启不续期，
+    // 不改会话目录、引擎 profile、DSH 文件策略或 Linux 挂载点。
+    private func addMigrationWindow(to env: inout [String: String]) {
+        let key = "near.guestMigration30.expires"
+        let defaults = UserDefaults.standard
+        let deadline: Date
+        if let existing = defaults.object(forKey: key) as? Date {
+            deadline = existing
+        } else {
+            deadline = Date().addingTimeInterval(7 * 24 * 3600)
+            defaults.set(deadline, forKey: key)
+        }
+        guard deadline > Date() else { return }
+        env["NEAR_GUEST_MIGRATION_ROOT"] = real(guestRoot).path
+        env["NEAR_GUEST_MIGRATION_UNTIL"] = String(Int64(deadline.timeIntervalSince1970 * 1000))
+    }
+
     /// 宿主除了 .dsh 和 workspace，还硬性要求 $HOME/.agents 存在（host_core.cpp 的
     /// `expected_agents = user_home + "/.agents"`，四条 layout 路径都得真实存在且不是符号链接）。
     /// 以前放在 support/agents，等于这一条也没满足
@@ -365,6 +383,7 @@ final class NearEngine: ObservableObject {
                 // 这四样宿主会用 guest_root 和 cache_dir 自己算好再塞给 Node，
                 // 我们只要把目录建对，别在这插一手
                 env["TZ"] = TimeZone.current.identifier
+                self.addMigrationWindow(to: &env)
                 // 引擎自己也要一把 key —— 不然一轮对话直接 MISSING_CREDENTIAL。
                 // 跟云端共用钥匙串里那把。名字带 KEY，宿主会把它记进 secrets_，
                 // 日志里出现时自动打码

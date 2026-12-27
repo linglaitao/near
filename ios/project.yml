@@ -63,11 +63,12 @@ targets:
           - "$(SRCROOT)/Resources/engine-runtime.zip"
           - "$(SRCROOT)/PluginSource/compose.py"
           - "$(SRCROOT)/PluginSource/local.mjs"
+          - "$(SRCROOT)/PluginSource/shell-migration.mjs"
         outputFiles:
           - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/engine-runtime.zip"
         script: |
           set -eu
-          python3 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          python3 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0" --guest-migration
     dependencies:
       - package: swift-markdown
         product: Markdown

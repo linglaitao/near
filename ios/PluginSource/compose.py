@@ -1,11 +1,38 @@
 """Add the local source to the packaged iOS plugin backend, retaining RuntimeArchive's ZIP32 layout."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
-import sys
 import zipfile
 
 PLUGINS = "runtime/ohos/plugins/"
+PROCESS = "runtime/ohos/process/"
+
+
+def adapt_shell(source):
+    # Keep the original host/session roots for DSH, Linux, owned Git and directory grants.
+    # Only the per-command virtual shell and its Node worker see the migration mount.
+    edits = {
+        "          const cwd = grant ? resolve(spec.cwd) : realpathSync(resolve(spec.cwd));": """
+          const cwd = grant ? resolve(spec.cwd) : realpathSync(resolve(spec.cwd));
+          const migration = migrationRoot(this.workspaceRoots, name, policy, grant);
+          const allowed = migration ? [...this.roots, migration] : this.roots;""",
+        "!this.roots.some(root => isInside(root, cwd))": "!allowed.some(root => isInside(root, cwd))",
+        "          if (!grant && !roots.some(root => isInside(root, cwd))) {": """
+          const shellRoots = migration ? distinctRoots([migration, ...roots]) : roots;
+          const shellPolicy = migration ? { ...policy, workspaceRoot: migration } : policy;
+          if (!grant && !shellRoots.some(root => isInside(root, cwd))) {""",
+        "args: argv.slice(1), cwd, roots,": "args: argv.slice(1), cwd, roots: shellRoots,",
+        "workspaceRoots: [policy?.workspaceRoot ?? cwd]": "workspaceRoots: [shellPolicy?.workspaceRoot ?? cwd]",
+        "argv: [name, ...argv.slice(1)], cwd, policy,\n                roots, linuxCommands:":
+            "argv: [name, ...argv.slice(1)], cwd, policy: shellPolicy,\n                roots: shellRoots, linuxCommands:",
+    }
+    for old, new in edits.items():
+        if source.count(old) != 1:
+            raise ValueError("Review shell migration against the new OHOS runtime: " + old)
+        source = source.replace(old, new)
+    # The iOS loader preserves the URL of the original OHOS module.
+    return ("import { migrationRoot } from './near-shell.mjs';\n" + source).encode()
 
 
 def adapt(backend):
@@ -36,7 +63,7 @@ function isNearImport(spec) {
 """).encode()
 
 
-def compose(src, dst):
+def compose(src, dst, *, guest_migration=False):
     if src.resolve() == dst.resolve():
         raise ValueError("Runtime output must be a separate file")
     with zipfile.ZipFile(src) as original:
@@ -47,6 +74,14 @@ def compose(src, dst):
             PLUGINS + "local.mjs": Path(__file__).with_name("local.mjs").read_bytes(),
         }
         files = {f["path"]: f for f in manifest["files"]}
+        if guest_migration:
+            additions[PROCESS + "near-shell.mjs"] = Path(__file__).with_name("shell-migration.mjs").read_bytes()
+            for prefix in ("", "runtime/ios/guest/overrides/"):
+                path = prefix + PROCESS + "runtime.mjs"
+                data = original.read("files/" + path)
+                if hashlib.sha256(data).hexdigest() != files[path]["sha256"]:
+                    raise ValueError("Unexpected OHOS runtime digest")
+                additions[path] = adapt_shell(data.decode())
         if hashlib.sha256(original.read("files/" + backend)).hexdigest() != files[backend]["sha256"]:
             raise ValueError("Unexpected plugin backend digest")
         for path, data in additions.items():
@@ -63,4 +98,9 @@ def compose(src, dst):
 
 
 if __name__ == "__main__":
-    compose(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("src", type=Path)
+    parser.add_argument("dst", type=Path)
+    parser.add_argument("--guest-migration", action="store_true")
+    args = parser.parse_args()
+    compose(args.src, args.dst, guest_migration=args.guest_migration)
