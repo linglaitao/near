@@ -11,6 +11,12 @@ enum NearPairStore {
          kSecAttrSynchronizable as String: false]
     }
 
+    static var hasRecord: Bool {
+        var request = query
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        return SecItemCopyMatching(request as CFDictionary, nil) == errSecSuccess
+    }
+
     static func load() throws -> Data {
         var request = query
         request[kSecReturnData as String] = true

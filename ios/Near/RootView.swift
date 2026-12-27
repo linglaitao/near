@@ -20,6 +20,7 @@ struct RootView: View {
     @State private var newSessionBlocked = false
     /// 回前台那趟对齐（connect + restoreRunningState）的句柄。连续抖动只留最后一次
     @State private var foregroundTask: Task<Void, Never>?
+    @State private var activityRoute: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -62,6 +63,12 @@ struct RootView: View {
         // 前后台要记着：只有真在后台才发通知，人在看着屏幕就别吵
         .onChange(of: phase) { p in
             AppVisibility.isForeground = (p == .active)
+            if p != .active { NearTunnelCheck.shared.leaveForeground() }
+            if store.busy || NearSpeaker.shared.isSpeaking {
+                store.refreshLiveActivity()
+            } else {
+                NearLiveActivity.shared.reconcile()
+            }
             NearLog.log("scene", "phase -> \(Self.phaseName(p)) wasBackground=\(wasBackground)")
             switch p {
             case .background:
@@ -132,7 +139,14 @@ struct RootView: View {
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            NearTunnelCheck.shared.cancel()
+        }
+        .onReceive(NearSpeaker.shared.$playbackPhase.removeDuplicates()) { value in
+            NearLiveActivity.shared.reading(value, sessionId: store.sessionId, name: store.sessionName)
+        }
         .onOpenURL { url in
+            activityRoute?.cancel()
             handle(url)
         }
         // 意图在后台递话进来：不用等回前台，立刻就接
@@ -157,13 +171,48 @@ struct RootView: View {
         }
     }
 
+    @MainActor
+    private func openActivity(_ url: URL) {
+        tab = .chat
+        projectionExpanded = false
+        store.showJobsSheet = false
+        store.showSessions = false
+        guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "session" })?.value,
+              !id.isEmpty, id != store.sessionId else { return }
+        let generation = store.sessionGeneration
+        activityRoute = Task { @MainActor in
+            defer { if !Task.isCancelled { activityRoute = nil } }
+            guard !Task.isCancelled else { return }
+            if !EngineState.shared.sessions.contains(where: { $0.id == id }) {
+                let ready = await ShortcutEntry.shared.waitForEngine()
+                guard !Task.isCancelled, generation == store.sessionGeneration else { return }
+                guard ready else { store.debugNotice = "引擎尚未连接，暂时无法恢复会话。"; return }
+                await EngineState.shared.refreshSessions(force: true)
+            }
+            guard !Task.isCancelled, generation == store.sessionGeneration, tab == .chat,
+                  id != store.sessionId else { return }
+            guard !store.hasExternalEntryDraft, !store.busy, store.openingSession == nil else {
+                store.debugNotice = "已保留当前任务和草稿，请稍后再切换会话。"
+                return
+            }
+            guard let row = EngineState.shared.sessions.first(where: { $0.id == id }) else {
+                store.debugNotice = "当前引擎未找到这条会话。"
+                return
+            }
+            store.openEngineSession(row)
+        }
+    }
+
     /// near://new              开新会话
     /// near://engine           进引擎界面
     /// near://settings/model   落到设置里某一页
+    @MainActor
     private func handle(_ url: URL) {
         guard url.scheme == "near" else { return }
         let host = (url.host ?? "").lowercased()
         switch host {
+        case "chat": openActivity(url)
         case "new":
             AppBus.shared.pendingNewSession = true
             drainBus()
@@ -274,7 +323,7 @@ final class ShortcutEntry {
     // 冷启动时 NearApp 在首帧之后才安装、启动引擎。此时直接刷新会话会因
     // baseUrl 尚未生成而失败，直接开麦则可能丢掉第一句。
     @MainActor
-    private func waitForVoiceEngine() async -> Bool {
+    fileprivate func waitForEngine() async -> Bool {
         let engine = NearEngine.shared
         let chat = EngineChatService.shared
         if engine.phase == .running, chat.connection == .offline { chat.connect() }
@@ -317,7 +366,7 @@ final class ShortcutEntry {
             let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
             if startVoice {
                 guard !store.hasExternalEntryDraft else { reject(draftWarning); return }
-                let ready = await waitForVoiceEngine()
+                let ready = await waitForEngine()
                 guard !Task.isCancelled else { return }
                 guard ready else {
                     reject("本机引擎尚未连接，请到设置检查引擎状态。")

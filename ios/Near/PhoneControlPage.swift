@@ -2,23 +2,43 @@ import SwiftUI
 import UIKit
 import Combine
 
-// MARK: - 手机控制（iCTRL）配对页
-//
-// 路线图第③段的硬骨头：**没有它，四个 `phone_*` 都是摆设**。
-// 协议层（`NearICTRL.swift`，X25519 + HMAC 信封）早就写好了，
-// 缺的一直是「怎么把钥匙换回来」这一步 —— 主人没有入口。
-//
-// 为什么不是扫码：iCTRL 的 `:8200` 服务开在设备自己的回环上，
-// 扛 `XCUITest` runner，跑在同一台手机里就是 `127.0.0.1:8200`，
-// 没有二维码这一层。配对是**单向换密钥**：
-//
-//   我们生成 X25519 公私钥 → POST /pair {client_name, pub}
-//   → 设备那边弹「允许」→ 回 {pub, token_ct}
-//   → 两边各算一遍共享密钥，用 HMAC 推出的 pad 把 token_ct 解开，得到 32 字节 key
-//
-// **整个过程没有明文 key 上过网络**，`token_ct` 是异或过的。
-// 界面上的状态必须照实说：配对可能卡住等用户点「允许」90 秒。
+struct PhoneControlPage: View {
+    let toast: (String) -> Void
+    @ObservedObject private var timings = NearPhoneTimings.shared
 
+    var body: some View {
+        VStack(spacing: 16) {
+            NearTunnelPanel()
+            VStack(alignment: .leading, spacing: 10) {
+                Label("本机耗时", systemImage: "stopwatch").font(.headline)
+                if timings.rows.isEmpty {
+                    Text("连接或操作后显示各环节实际用时。").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ForEach(timings.rows) { row in
+                        HStack {
+                            Text(row.label)
+                            Spacer()
+                            Text(row.value).monospacedDigit()
+                        }
+                        .font(.subheadline)
+                    }
+                    Button("复制耗时报告") {
+                        UIPasteboard.general.string = timings.report
+                        toast("已复制本机耗时，不含输入内容和配对信息")
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentCard(radius: 16, material: .thinMaterial)
+            .padding(.horizontal, 18)
+        }
+        .padding(.top, 8)
+    }
+}
+
+// 旧配对诊断源码只供独立维护。所有 Near 工程均未启用它，也没有路由。
+#if NEAR_LEGACY_PAIRING
 @MainActor
 final class NearICTRLPairing: ObservableObject {
 
@@ -184,8 +204,7 @@ final class NearICTRLPairing: ObservableObject {
     @MainActor
     func forget() -> Bool {
         probeID = UUID()
-        guard NearPhoneControl.shared.canChangeHost, ICTRLClient.forget(host) else { return false }
-        NearPhoneControl.shared.resetFrame()
+        guard ICTRLClient.forget(host) else { return false }
         phase = .ready(device: nil, id: nil)
         Task { @MainActor in await probe() }
         return true
@@ -197,7 +216,6 @@ final class NearICTRLPairing: ObservableObject {
         guard !trimmed.isEmpty, trimmed != host else { return }
         probeID = UUID()
         UserDefaults.standard.set(trimmed, forKey: "near.phone.host")
-        NearPhoneControl.shared.reloadHost()
         host = trimmed
         phase = .unreachable("还没测")
     }
@@ -218,7 +236,7 @@ final class NearICTRLPairing: ObservableObject {
 
 // MARK: - 页面
 
-struct PhoneControlPage: View {
+struct LegacyPairingPage: View {
 
     var toast: (String) -> Void
 
@@ -232,7 +250,6 @@ struct PhoneControlPage: View {
 
             statusCard
             hostCard
-            NearTunnelPanel()
             whatItDoes
 
             Text("配对是单向换密钥：我们给公钥、设备回一段用共享密钥异或过的 token。"
@@ -242,12 +259,6 @@ struct PhoneControlPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
                 .padding(.top, 2)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            Task { @MainActor in await run { await pairing.probe() } }
-        }
-        .task {
-            await run { await pairing.probe() }
         }
     }
 
@@ -422,7 +433,7 @@ struct PhoneControlPage: View {
 
     @MainActor
     private func applyHost() {
-        guard !busy, NearPhoneControl.shared.canChangeHost else {
+        guard !busy else {
             toast("请先完成当前操作或重新截图确认状态")
             return
         }
@@ -476,3 +487,5 @@ struct PhoneControlPage: View {
         }
     }
 }
+
+#endif

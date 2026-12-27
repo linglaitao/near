@@ -3,7 +3,7 @@ import Foundation
 
 /// 每次配对或连接独占一个句柄。只有停止和读取临时验证码可与请求并发。
 final class NearDeviceLink: @unchecked Sendable {
-    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap }
+    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm }
     private let queue = DispatchQueue(label: "near.direct.native", qos: .userInitiated)
     private let handle: OpaquePointer
     private let lock = NSLock()
@@ -37,14 +37,24 @@ final class NearDeviceLink: @unchecked Sendable {
                     near_device_request(handle, op.rawValue, port, buffer.bindMemory(to: UInt8.self).baseAddress,
                                         buffer.count, x, y)
                 }
-                defer { near_reply_free(reply) }
                 guard reply.status == 0, let pointer = reply.bytes else {
+                    near_reply_free(reply)
                     let error = Self.error(reply.status)
                     lock.withLock { if firstFailure == nil { firstFailure = error } }
                     continuation.resume(throwing: error)
                     return
                 }
-                continuation.resume(returning: Data(bytes: pointer, count: reply.count))
+                if op == .capture, reply.count > 0 {
+                    // 原始 PNG 直接交给 Data。Rust 的 Box 只能由配套析构函数释放。
+                    let png = Data(bytesNoCopy: pointer, count: reply.count, deallocator: .custom { base, count in
+                        near_reply_free(NearDeviceReply(status: 0, bytes: base.assumingMemoryBound(to: UInt8.self), count: count))
+                    })
+                    continuation.resume(returning: png)
+                } else {
+                    let result = Data(bytes: pointer, count: reply.count)
+                    near_reply_free(reply)
+                    continuation.resume(returning: result)
+                }
             }
         }
         try Task.checkCancellation()
@@ -59,7 +69,7 @@ final class NearDeviceLink: @unchecked Sendable {
         return UInt16(next[0]) << 8 | UInt16(next[1])
     }
 
-    private static func error(_ code: Int32) -> Error {
+    static func error(_ code: Int32) -> Error {
         switch code {
         case 2: return NearPhoneFailure("系统配对未完成，请核对开发者模式和批准请求。")
         case 3: return NearPhoneFailure("本机配对记录无效。")
@@ -74,6 +84,7 @@ final class NearDeviceLink: @unchecked Sendable {
         case 12: return NearPhoneFailure("本机连接超时，已停止。")
         case 13: return CancellationError()
         case 14: return NearPhoneFailure("本机连接正忙。")
+        case 15: return NearPhoneFailure("系统屏幕会话未建立或已中断，触控不可用。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }

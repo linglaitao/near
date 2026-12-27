@@ -11,7 +11,7 @@ import ActivityKit
 /// 用到它的地方都先 `#available(iOS 16.2, *)`（`ActivityContent` 那套 API 是 16.2）
 @available(iOS 16.1, *)
 struct NearActivityAttributes: ActivityAttributes {
-    /// 这一条实时活动跟的是哪个会话（显示用，不参与逻辑）
+    /// 首次请求时的会话。新会话拿到引擎 ID 之前可以为空。
     var sessionId: String
 
     /// 随时间变的那部分 —— `key` 跟 `AppStore.stateKey` 同一口径：
@@ -26,5 +26,8 @@ struct NearActivityAttributes: ActivityAttributes {
         var session: String
         /// 交给系统计时，避免每秒从 App 推送一次状态。
         var startedAt: Date? = nil
+        var endedAt: Date? = nil
+        // attributes 不可变。首轮可能在送出后才拿到真实 ID。
+        var targetSession: String? = nil
     }
 }

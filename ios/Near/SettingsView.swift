@@ -9,6 +9,7 @@ struct SettingsView: View {
     /// 界面上凡是跟引擎有关的行，值都从这儿取
     @ObservedObject private var engineSettings = EngineSettings.shared
     @ObservedObject private var engine = NearEngine.shared
+    @ObservedObject private var phone = NearTunnelCheck.shared
     var entry: String
     var close: () -> Void
 
@@ -60,6 +61,7 @@ struct SettingsView: View {
                         if stack.count > 1 { stack.removeLast() } else { close() }
                     }).padding(.top, Screen.top + 4)
                 } else { navBar }
+                StopReadingButton()
                 content
             }
         }
@@ -254,9 +256,6 @@ struct SettingsView: View {
                         .padding(.bottom, 190 + Screen.bottom)
                 }
             } else if current == "phone" {
-                // **操控手机（iCTRL 配对）。**
-                // 协议层早写好了，缺的一直是「怎么把钥匙换回来」这一步 ——
-                // 没有它四个 phone_* 全是摆设
                 ScrollView(.vertical, showsIndicators: false) {
                     PhoneControlPage(toast: showToast)
                         .padding(.bottom, 190 + Screen.bottom)
@@ -312,10 +311,7 @@ struct SettingsView: View {
             // （`account/getBalance`），所以不能靠上面那次 refresh 带出来。
             // 读不到会写 `lastError`，界面照实说「读不到」，不摆 ¥0.00
             await balanceReader.refresh()
-            // **iCTRL 也探一次。** 首页「操控手机」那一行读的是配对状态，
-            // 不探就永远是「服务没起」—— 而实际可能早配好了。
-            // `probe` 只打一次 `/whoami`，不换钥匙，很轻
-            await NearICTRLPairing.shared.probe()
+            phone.refreshPairing()
         }
     }
 
@@ -705,17 +701,7 @@ struct SettingsView: View {
         case "读写别的 App 容器":
             let s = NearSandboxScan.shared.summary
             return s.isEmpty ? nil : s
-        // **操控手机那一行也该说实话。** 以前写「App 未实现」，
-        // 现在配对功能真的有了 —— 显示「已配对 · 设备名」/「没配对」/「服务没起」
-        case "操控手机":
-            switch NearICTRLPairing.shared.phase {
-            case .paired(let device, _):
-                return device.map { "已配对 · " + $0 } ?? "已配对"
-            case .ready: return "没配对"
-            case .pairing: return "正在配对…"
-            case .failed: return "配对失败"
-            case .unreachable: return "连接失败"
-            }
+        case "操控手机": return phone.summary
         // **内置浏览器也照实说**：开着哪个页面就写哪个
         case "内置浏览器":
             let b = NearBrowser.shared

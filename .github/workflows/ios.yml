@@ -71,6 +71,15 @@ jobs:
                 "(0 表示仓库没配 DS_KEY，界面能看但聊不了天)")
           PY
 
+      - name: 准备自研操控库并运行原生测试
+        run: |
+          node scripts/check_task29.mjs
+          rustup target add aarch64-apple-ios
+          cargo test --locked --lib --manifest-path ios/Native/Cargo.toml
+          swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" \
+            ios/Near/{NearPhoneBackend,NearPhoneControl,NearPhoneTimings,NearLog}.swift \
+            scripts/TestNearPhone.swift -o "$RUNNER_TEMP/test-near-phone"
+          "$RUNNER_TEMP/test-near-phone"
       - name: 生成工程
         run: |
           cd ios

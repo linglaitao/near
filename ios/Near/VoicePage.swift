@@ -1,4 +1,34 @@
 import SwiftUI
+
+/// 仅这个小视图订阅播放变化，避免带动聊天列表一起刷新。
+struct StopReadingButton: View {
+    @ObservedObject private var speaker = NearSpeaker.shared
+
+    var body: some View {
+        if speaker.isSpeaking {
+            Button {
+                speaker.stop()
+            } label: {
+                Label("停止朗读", systemImage: "stop.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .background {
+                        if VisualTheme.isStudio {
+                            StudioPanel(fill: Color(red: 0.68, green: 0.05, blue: 0.26))
+                        } else {
+                            Capsule().fill(Color(red: 0.72, green: 0.09, blue: 0.17))
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("取消合成并停止当前语音，不中断对话任务")
+            .padding(.vertical, 3)
+        }
+    }
+}
 // **`AVSpeechSynthesizer` / `AVSpeechSynthesisVoice` 在 AVFoundation 里。**
 // SwiftUI 不转发它 —— 少这一行就是 `cannot find type ... in scope`
 import AVFoundation

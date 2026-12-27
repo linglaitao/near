@@ -504,6 +504,7 @@ struct ChatView: View {
     private var pageContent: some View {
         VStack(spacing: 0) {
             if studioTheme { studioPageContent } else { standardPageContent }
+            StopReadingButton()
             if !isLandscape || !studioTheme { composer }
         }
         .background { AppBackground() }

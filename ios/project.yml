@@ -28,6 +28,8 @@ targets:
     platform: iOS
     sources:
       - path: Near
+      - path: Native/idevice-license.txt
+        buildPhase: resources
       # 灵动岛 / 小组件共用的数据契约（NearActivityAttributes）——
       # 主 target 和 NearWidget 都编这一份，不然 ActivityKit 认不出同一条活动
       - path: Shared
@@ -45,6 +47,15 @@ targets:
       - path: Resources/fixtures
         type: folder
         buildPhase: resources
+    preBuildScripts:
+      - name: Build NearDevice
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          [ "$PLATFORM_NAME" = iphoneos ] || exit 0
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd "$SRCROOT/Native"
+          cargo build --target-dir target --locked --release --target aarch64-apple-ios
     # 在产物里合成本地插件源，原始运行时和用户 profile 保持不变。
     postBuildScripts:
       - name: Compose local plugin source
@@ -82,6 +93,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": "$(inherited) NEAR_DIRECT"
+        "SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]": Native/NearDevice.h
+        "OTHER_LDFLAGS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/Native/target/aarch64-apple-ios/release/libnear_device.a"'
         INFOPLIST_FILE: Near/Info.plist
         # App Group：自签时如果描述文件里没勾，重签会把它剥掉（不报错）。
         # 装上后「设置 → 能力 → 系统权限」底部那行会如实说有没有

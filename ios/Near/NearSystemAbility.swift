@@ -333,6 +333,8 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var didStartSpeech = false
     private var playbackNotice: ((String) -> Void)?
     @Published private(set) var modelStatus: String?
+    // 合成、系统直读和音频播放共用一条生命周期。分段之间保持按钮可用。
+    @Published private(set) var playbackPhase: String?
     let automaticFailure = PassthroughSubject<String, Never>()
     private var lingqueTask: Task<Void, Never>?
     private var remainingSpeech: (config: NearVoiceConfig, url: URL, parts: ArraySlice<String>)?
@@ -362,6 +364,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         DispatchQueue.main.async {
             guard self.synth === s, self.utterance != nil else { return }
             self.didStartSpeech = true
+            self.playbackPhase = "speaking"
             NearLog.log("tts", "系统直读 didStart，应用会话=\(s.usesApplicationAudioSession)")
             let session = AVAudioSession.sharedInstance()
             let route = session.currentRoute.outputs.first?.portName ?? "无输出设备"
@@ -431,6 +434,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     private func endPlayback() {
+        playbackPhase = nil
         playbackNotice = nil
         remainingSpeech = nil
         sessionInUse = false
@@ -519,7 +523,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             }
             let limit = config.provider == "lingque" ? NearVoiceConfig.lingqueLimit : 3600
             var parts = NearVoiceConfig.segments(text, limit: limit)[...]
-            guard let first = parts.popFirst() else { return false }
+            guard let first = parts.popFirst() else { endPlayback(); return false }
             remainingSpeech = (config, url, parts)
             speakViaModel(first, config: config, url: url)
         } catch {
@@ -529,6 +533,10 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func stop() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.stop() }
+            return
+        }
         sayGen += 1
         remainingSpeech = nil
         lingqueTimeout?.cancel()
@@ -537,7 +545,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             modelStatus = "已停止模型朗读"
         }
         playbackNotice = nil
-        let wasPlaying = sessionInUse || utterance != nil || apiPlayer != nil
+        let wasPlaying = isSpeaking || sessionInUse || utterance != nil || apiPlayer != nil
         utterance = nil
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
@@ -664,6 +672,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     // 首选激活应用音频会话直读。PCM 也失败才交由系统独立管理会话。
     private func directSpeech(_ text: String, reason: String,
                               applicationVoice: AVSpeechSynthesisVoice? = nil, useAppSession: Bool = false) {
+        playbackPhase = "synthesizing"
         NearLog.log("tts", "\(reason)，准备直读")
         synth.delegate = nil
         synth.stopSpeaking(at: .immediate)
@@ -707,6 +716,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     private func speakViaModel(_ text: String, config: NearVoiceConfig, url: URL) {
+        playbackPhase = "synthesizing"
         let request: URLRequest
         do {
             let pace: Double = Self.rate < 0.4 ? 0.85 : (Self.rate > 0.55 ? 1.2 : 1.0)
@@ -783,6 +793,7 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 playerFailed("播放器启动失败")
                 return
             }
+            playbackPhase = "speaking"
             monitor(p, previous: 0, stalled: 0)
         } catch {
             let e = error as NSError
@@ -1015,6 +1026,6 @@ final class NearSpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     var isSpeaking: Bool {
-        utterance != nil || apiPlayer != nil || lingqueWS != nil || apiTask != nil || lingqueTask != nil
+        playbackPhase != nil
     }
 }

@@ -24,6 +24,9 @@ pub struct Link {
     pub handle: AdapterHandle,
     pub services: RsdHandshake,
     pub display: Option<Display>,
+    info: Option<Info>,
+    pub capture_service: Option<ScreenCaptureServiceClient<Box<dyn ReadWrite>>>,
+    pub video: Option<super::capture::ScreenSession>,
     pub hid: Option<UniversalHidServiceClient<Box<dyn ReadWrite>>>,
     pub surface: Option<u64>,
     _control: Channel,
@@ -108,7 +111,6 @@ impl Verified {
         }
         for name in [
             Info::rsd_service_name(),
-            UniversalHidServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
             ScreenCaptureServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
         ] {
             if !services.services.contains_key(name.as_ref()) {
@@ -121,6 +123,9 @@ impl Verified {
             hid: None,
             surface: None,
             display: None,
+            info: None,
+            capture_service: None,
+            video: None,
             _control: self.control,
         })
     }
@@ -195,9 +200,11 @@ impl Display {
 
 impl Link {
     pub async fn screen(&mut self) -> Result<Vec<u8>> {
-        let mut service = Info::connect_rsd(&mut self.handle, &mut self.services)
-            .await
-            .map_err(|_| Fault::Missing)?;
+        if self.info.is_none() {
+            self.info = Some(Info::connect_rsd(&mut self.handle, &mut self.services)
+                .await.map_err(|_| Fault::Missing)?);
+        }
+        let service = self.info.as_mut().ok_or(Fault::Missing)?;
         let info = service
             .0
             .invoke("com.apple.coredevice.feature.getdisplayinfo", None)

@@ -4,57 +4,79 @@ import NetworkExtension
 import UIKit
 
 struct NearTunnelPanel: View {
-    @StateObject private var tunnel = NearTunnelCheck()
+    @ObservedObject private var tunnel = NearTunnelCheck.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("高级诊断 · VPN 配对端口").font(.headline)
-            Text("\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion) · 本机系统读取")
+        VStack(alignment: .leading, spacing: 12) {
+            Label("本机直连", systemImage: "iphone.gen3").font(.headline)
+            Text("\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)")
                 .font(.caption).foregroundStyle(.secondary)
             Text(tunnel.note).font(.subheadline)
-            Text("临时 VPN 可能断开其他 VPN。这里只检查配对端口的 TCP 握手，结束后自动断开，不会启动上方的控制服务。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button(tunnel.testing ? "停止并断开" : "测试 VPN 端口") {
-                    tunnel.toggle()
-                }
-                .buttonStyle(.borderedProminent)
-                if tunnel.testing { ProgressView() }
-            }
             #if NEAR_DIRECT
-            Text("实验直连仅用于这台已解锁的 iPhone。请先开启开发者模式。直连期间仅允许在 Near 前台截图和点击，离开此页即断开。")
-                .font(.caption).foregroundStyle(.secondary)
             if let pin = tunnel.pin {
                 Text("系统配对码 \(pin)").font(.headline).privacySensitive()
             }
-            if !tunnel.testing {
-                Button("配对这台 iPhone") { tunnel.pair() }
-                Button("连接本机并切换到直连（限时）") { tunnel.toggle(direct: true) }
-                Button("删除本机直连记录", role: .destructive) { tunnel.confirmForget = true }
-                    .confirmationDialog("仅从本机钥匙串删除直连记录？", isPresented: $tunnel.confirmForget) {
-                        Button("删除记录", role: .destructive) { tunnel.forget() }
-                    }
+            if tunnel.testing {
+                Button(tunnel.connected ? "断开本机" : "取消并断开", role: .destructive) { tunnel.cancel() }
+                    .buttonStyle(.bordered)
+            } else {
+                Button(tunnel.paired ? "连接本机并开启屏幕会话" : "配对这台 iPhone") {
+                    if tunnel.paired { tunnel.toggle(direct: true) } else { tunnel.pair() }
+                }
+                .buttonStyle(.borderedProminent)
+                if tunnel.paired {
+                    Button("删除本机配对记录", role: .destructive) { tunnel.confirmForget = true }
+                        .confirmationDialog("仅从本机钥匙串删除直连记录？", isPresented: $tunnel.confirmForget) {
+                            Button("删除记录", role: .destructive) { tunnel.forget() }
+                        }
+                }
             }
+            Text("首次配对需开启开发者模式并连接 Wi-Fi。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("触控期间系统会在本机传输屏幕画面。视频包随收随弃，不录音。仅在主动截图时保存图片。")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("连接后可返回聊天，支持截图、点击、长按、滑动和普通文本框输入。仅限解锁且 Near 在前台，切后台或满 15 分钟自动断开。")
+                .font(.caption).foregroundStyle(.secondary)
+            #else
+            Text("当前构建不支持本机直连，请使用真机版本。")
             #endif
+            DisclosureGroup("高级诊断") {
+                Text("仅检查本机配对端口，结束后断开。临时 VPN 可能断开其他 VPN。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("测试 VPN 端口") { tunnel.toggle() }.disabled(tunnel.testing)
+                #if !NEAR_DIRECT
+                if tunnel.testing { Button("停止测试") { tunnel.cancel() } }
+                #endif
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .contentCard(radius: 16, material: .thinMaterial)
         .padding(.horizontal, 18)
-        .onDisappear { tunnel.cancel() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-            tunnel.cancel()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            tunnel.leaveForeground()
-        }
+        .onAppear { tunnel.refreshPairing() }
     }
 }
 
+// 生命周期归 App 持有，离开设置返回聊天不会切断连接。
 @MainActor
-private final class NearTunnelCheck: ObservableObject {
-    @Published private(set) var note = "未测试"
+final class NearTunnelCheck: ObservableObject {
+    static let shared = NearTunnelCheck()
+    @Published private(set) var note = "尚未连接"
     @Published private(set) var testing = false
+    @Published private(set) var connected = false
+    @Published private(set) var paired = false
+    var summary: String {
+        if connected { return "本机已连接" }
+        if testing { return "处理中…" }
+        return paired ? "已配对 · 未连接" : "本机直连"
+    }
+
+    func refreshPairing() {
+        #if NEAR_DIRECT
+        paired = NearPairStore.hasRecord
+        #endif
+    }
+
     private var work: Task<Void, Never>?
     private var manager: NETunnelProviderManager?
     // 重签后扩展标识未必是主包名拼后缀。只选择随当前应用嵌入的 packet tunnel。
@@ -78,6 +100,7 @@ private final class NearTunnelCheck: ObservableObject {
         guard !testing else { return }
         do {
             try NearPairStore.forget()
+            refreshPairing()
             note = "已删除本机直连记录，系统侧授权请在开发者模式中管理。"
         } catch { note = error.localizedDescription }
     }
@@ -93,24 +116,32 @@ private final class NearTunnelCheck: ObservableObject {
                 link = device
                 let service = NearSelfPair()
                 discovery = service
+                let elapsed = NearPhoneTimings.shared.start("首次配对（含等待批准）")
+                defer { elapsed() }
                 try await service.pair(on: device) { [weak self] code in
                     self?.pin = code
                     self?.note = code == nil
                         ? "请到设置 → 隐私与安全性 → 开发者模式批准 Near。如系统要求验证码，请返回此页查看。"
                         : "请在系统配对界面输入此码，不要分享。"
                 }
-                note = "已保存本机配对记录。可手动连接验证 RSD。"
+                refreshPairing()
+                note = "配对记录已保存，后续可直接连接。"
             } catch is CancellationError { note = "已停止配对" }
             catch { note = error.localizedDescription }
         }
     }
 
-    private func runDirect(_ session: NETunnelProviderSession, port: UInt16) async throws {
+    private func runDirect(_ session: NETunnelProviderSession, port: UInt16, ready: () -> Void) async throws {
         let device = try NearDeviceLink()
         link = device
         note = "正在验证本机配对…"
         guard try await Self.message(3, session, port: port) else { throw NearPhoneFailure("控制端口未获准。") }
-        let next = try await device.verify(port: port)
+        let next: UInt16
+        do {
+            let verify = NearPhoneTimings.shared.start("配对验证")
+            defer { verify() }
+            next = try await device.verify(port: port)
+        }
         try Task.checkCancellation()
         guard try await Self.message(4, session, port: next) else { throw NearPhoneFailure("协商端口未获准。") }
         let backend = NearDirectControl(device)
@@ -119,15 +150,18 @@ private final class NearTunnelCheck: ObservableObject {
         let display = try await backend.open()
         try Task.checkCancellation()
         try NearPhoneControl.shared.useDirect(backend)
+        connected = true
+        ready()
         note = "已直连本机 · \(Int(display.width)) × \(Int(display.height)) 点 · 仅限 Near 前台"
+        if let reason = backend.touchFailure { note += "\n触控不可用，仅支持截图和文本输入。\(reason)" }
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(45)
+        let deadline = clock.now + .seconds(900)
         while clock.now < deadline {
             if let fault = device.failure { throw fault }
             guard session.status == .connected else { throw NearPhoneFailure("VPN 已断开。") }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
-        note = "直连验收时间结束，已切回 iCTRL。"
+        note = "已达 15 分钟，连接已断开。配对记录仍然保留。"
     }
     #endif
 
@@ -139,6 +173,7 @@ private final class NearTunnelCheck: ObservableObject {
     }
 
     private func finish() {
+        connected = false
         #if NEAR_DIRECT
         active?.stop()
         active = nil
@@ -155,6 +190,7 @@ private final class NearTunnelCheck: ObservableObject {
     }
 
     func cancel() {
+        connected = false
         work?.cancel()
         #if NEAR_DIRECT
         active?.stop()
@@ -181,16 +217,22 @@ private final class NearTunnelCheck: ObservableObject {
                 }
                 #if NEAR_DIRECT
                 var controlPort: UInt16?
+                let elapsed = NearPhoneTimings.shared.start("连接总计")
+                defer { if direct { elapsed() } }
                 if direct {
                     guard NearPhoneControl.shared.canConnectDirect else { throw NearPhoneFailure("请先结束当前手机操作。") }
                     note = "正在通过 Bonjour 查找本机 RemotePairing 服务…"
                     let service = NearSelfPair()
                     discovery = service
+                    let discover = NearPhoneTimings.shared.start("Bonjour 本机发现")
+                    defer { discover() }
                     controlPort = try await service.localPort()
                     try Task.checkCancellation()
                 }
                 #endif
                 note = "正在载入 Near 本机 VPN…"
+                let vpn = NearPhoneTimings.shared.start("VPN 配置与启动")
+                defer { vpn() }
                 let saved = try await NETunnelProviderManager.loadAllFromPreferences()
                 try Task.checkCancellation()
                 let profile = saved.first {
@@ -200,18 +242,22 @@ private final class NearTunnelCheck: ObservableObject {
                     note = "Near 隧道正在使用，请先在系统设置中断开"
                     return
                 }
-                let config = NETunnelProviderProtocol()
-                config.providerBundleIdentifier = providerID
-                config.serverAddress = "10.7.0.1"
-                config.disconnectOnSleep = true
-                profile.protocolConfiguration = config
-                profile.localizedDescription = "Near 本机操控"
-                profile.isOnDemandEnabled = false
-                profile.isEnabled = true
-                note = "请允许添加 Near VPN 配置"
-                try await profile.saveToPreferences()
-                try await profile.loadFromPreferences()
-                try Task.checkCancellation()
+                let existing = profile.protocolConfiguration as? NETunnelProviderProtocol
+                if existing?.serverAddress != "10.7.0.1" || existing?.disconnectOnSleep != true
+                    || profile.isOnDemandEnabled || !profile.isEnabled {
+                    let config = NETunnelProviderProtocol()
+                    config.providerBundleIdentifier = providerID
+                    config.serverAddress = "10.7.0.1"
+                    config.disconnectOnSleep = true
+                    profile.protocolConfiguration = config
+                    profile.localizedDescription = "Near 本机操控"
+                    profile.isOnDemandEnabled = false
+                    profile.isEnabled = true
+                    note = "请允许添加 Near VPN 配置"
+                    try await profile.saveToPreferences()
+                    try await profile.loadFromPreferences()
+                    try Task.checkCancellation()
+                }
                 guard let session = profile.connection as? NETunnelProviderSession else {
                     note = "无法创建扩展会话，请检查 NearTunnel 签名"
                     return
@@ -233,9 +279,10 @@ private final class NearTunnelCheck: ObservableObject {
                     note = "VPN 未连接，请检查扩展是否嵌入及两端签名权限"
                     return
                 }
+                vpn()
                 #if NEAR_DIRECT
                 if let controlPort {
-                    try await runDirect(session, port: controlPort)
+                    try await runDirect(session, port: controlPort, ready: elapsed)
                     return
                 }
                 #endif
@@ -267,12 +314,12 @@ private final class NearTunnelCheck: ObservableObject {
                 } else {
                     let tcp = connected ? "已连接" : "未连接"
                     let seen = returned ? "已观察到握手" : "未观察到握手"
-                    note = "TCP 49152 \(tcp)，扩展已回执，\(seen)。请核对配对服务与端口。此测试与 iCTRL 8200 无关。"
+                    note = "TCP 49152 \(tcp)，扩展已回执，\(seen)。请核对配对服务与端口。"
                 }
             } catch is CancellationError {
-                note = "已停止测试"
+                note = "已断开"
             } catch {
-                note = "连接测试失败 · " + error.localizedDescription
+                note = "连接失败 · " + error.localizedDescription
             }
         }
     }

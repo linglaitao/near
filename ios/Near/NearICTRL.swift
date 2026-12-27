@@ -1,3 +1,4 @@
+#if NEAR_LEGACY_PAIRING
 import Foundation
 import CryptoKit
 import Security
@@ -428,3 +429,5 @@ private extension Data {
         self = out
     }
 }
+
+#endif

@@ -37,6 +37,7 @@ enum Fault {
     Timeout,
     Stopped,
     Busy,
+    Video,
 }
 type Result<T> = std::result::Result<T, Fault>;
 enum State {
@@ -120,13 +121,27 @@ impl Device {
                 };
                 let mut link = next.open().await?;
                 let display = link.screen().await?;
-                link.warm().await?;
                 *slot = State::Ready(link);
                 Ok(display)
             }
+            // The screenshot and local text paths do not require a video service.
+            (10, State::Ready(link)) if link.video.is_none() => {
+                let result = tokio::time::timeout(Duration::from_secs(6), async {
+                    link.start_display(data).await?;
+                    link.warm().await
+                }).await.unwrap_or(Err(Fault::Timeout));
+                if let Err(fault) = result {
+                    link.video = None;
+                    return Ok(vec![fault as u8]);
+                }
+                Ok(vec![0])
+            }
             (5, State::Ready(link)) => link.screen().await,
             (6, State::Ready(link)) => link.capture().await,
-            (7, State::Ready(link)) => link.tap(x, y, self).await,
+            (7..=9, State::Ready(link)) => {
+                let gesture = input::Gesture::parse(op, port, data, x, y)?;
+                link.touch(x, y, gesture, self).await
+            }
             _ => Err(Fault::Invalid),
         }
     }
@@ -139,12 +154,13 @@ impl Device {
         let result = self.runtime.block_on(async {
             let work = self.run(&mut state, op, port, data, x, y);
             // Once a down report may have left, only its own bounded release path may stop it.
-            if op == 7 {
+            if (7..=9).contains(&op) {
                 return work.await;
             }
             let limit = match op {
                 2 => 75,
                 3 | 4 => 12,
+                10 => 7,
                 6 => 6,
                 _ => 3,
             };
@@ -240,7 +256,7 @@ mod tests {
     use super::*;
     #[test]
     fn no_input_or_capture_before_verified_link() {
-        for op in [2, 4, 5, 6, 7] {
+        for op in [2, 4, 5, 6, 7, 8, 9, 10] {
             let dev = near_device_new();
             assert!(!dev.is_null());
             unsafe {

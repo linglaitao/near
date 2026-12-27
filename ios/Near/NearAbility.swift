@@ -67,7 +67,9 @@ struct NearArgs {
     }
 
     func num(_ k: String) -> Double? {
-        guard let v = raw[k], !(v is Bool) else { return nil }
+        guard let v = raw[k] else { return nil }
+        // JSON 的 0、1 也能桥接成 Bool，只拒绝真正的布尔值。
+        if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
         if let d = v as? Double { return d.isFinite ? d : nil }
         if let n = v as? NSNumber { return n.doubleValue.isFinite ? n.doubleValue : nil }
         if let s = v as? String { return Double(s).flatMap { $0.isFinite ? $0 : nil } }
@@ -213,14 +215,14 @@ struct NearAbility {
 enum NearAbilityRegistry {
 
     /// 全部能力，顺序就是给模型看的顺序
-    static var all: [NearAbility] { builtins + runtime }
+    static var all: [NearAbility] { builtins.filter { $0.name != phoneLaunch.name } + runtime }
 
     /// 浏览器能力也参与查表和分发，MCP 仍只暴露一个 device 入口。
     static var runtime: [NearAbility] { NearBrowserAbility.all }
 
     static func find(_ name: String) -> NearAbility? {
         if name == deviceName { return device }
-        return all.first { $0.name == name }
+        return (builtins + runtime).first { $0.name == name }
     }
 
     /// 写在 Swift 里的那些。
@@ -237,7 +239,10 @@ enum NearAbilityRegistry {
             appContext,
         ]
         list += NearSystemAbilities.all
-        list += [phoneInfo, phoneTap, phoneLaunch, phoneScreenshot]
+        list.append(phoneLaunch) // 兼容旧会话，已停用的入口不向新会话公布
+        #if NEAR_DIRECT
+        list += [phoneInfo, phoneScreenshot, phoneTap, phoneHold, phoneSwipe, phoneType]
+        #endif
         // **沙盒越界那三条只在打开开关时才进表。**
         //
         // 为什么是「进表 / 不进表」而不是「进表但报错就行」：
@@ -450,18 +455,12 @@ enum NearAbilityRegistry {
     }
 
 
-    // MARK: 手机操控（iCTRL）
-    //
-    // 这四条背后是 `NearICTRL.swift`：协议 v1，X25519 配对 + HMAC 信封。
-    // 设备把服务开在回环上，所以 near 直接 HTTP 打 `127.0.0.1:8200`，
-    // 不经局域网、不经外挂。
-    //
-    // **没配对过就如实说没配对**，别让模型以为点了：它会把「点了」当既成事实，
-    // 接着往下做一串错事
+    // MARK: 本机直连
+    // 不允许用另一个后端重试。手势和输入共用一次性截图授权。
 
     static let phoneInfo = NearAbility(
         name: "phone_info",
-        summary: "读这台 iPhone 的型号、系统版本和可用的设备信息。默认使用 iCTRL。\(ICTRLClient.pairingHelp)仅查询电量、网络或存储可用 device_status。"
+        summary: "通过本机直连查询前台屏幕和点尺寸。需先在设置 → 操控手机中连接本机。"
     ) { _, done in
         // `@MainActor` 不是为了网络请求，是为了**回调回到主线程** ——
         // `done` 现在的实现只是回 HTTP 响应，但那是对外契约：
@@ -486,7 +485,7 @@ enum NearAbilityRegistry {
         ]
     ) { a, done in
         guard let frame = a.str("frame") else {
-            done("请先调用 phone_screenshot 并传入返回的 frame。未配对时，\(ICTRLClient.pairingHelp)", true); return
+            done("请先调用 phone_screenshot 并传入返回的 frame。", true); return
         }
         guard let x = a.int("x"), let y = a.int("y"),
               a.num("x") == Double(x), a.num("y") == Double(y) else {
@@ -502,25 +501,71 @@ enum NearAbilityRegistry {
         }
     }
 
-    static let phoneLaunch = NearAbility(
-        name: "phone_launch",
-        summary: "通过 iCTRL 启动这台 iPhone 上的某个 App，要它的 bundle id（例如 com.apple.mobilesafari）。实验直连不支持启动 App。",
-        params: [NearParam("bundle", summary: "App 的 bundle id", required: true)]
-    ) { a, done in
-        guard let b = a.str("bundle") else { done("缺少参数 bundle", true); return }
+    private static func sendPhoneInput(_ input: NearPhoneInput, _ done: NearReply) {
         Task { @MainActor in
             do {
-                let r = try await NearPhoneControl.shared.perform(.launch(b))
-                done(NearSupport.jsonText(r), false)
-            } catch {
-                done(error.localizedDescription, true)
-            }
+                let result = try await NearPhoneControl.shared.perform(input)
+                done(NearSupport.jsonText(result), false)
+            } catch { done(error.localizedDescription, true) }
         }
+    }
+
+    static let phoneHold = NearAbility(
+        name: "phone_hold", summary: "在 Near 前台长按一次，坐标用点，需新截图。",
+        params: [
+            NearParam("frame", summary: "一次性截图帧号", required: true),
+            NearParam("x", kind: .integer, summary: "横坐标", required: true),
+            NearParam("y", kind: .integer, summary: "纵坐标", required: true),
+            NearParam("ms", kind: .integer, summary: "长按时长，80 到 2000 毫秒", required: true)
+        ]
+    ) { a, done in
+        guard let frame = a.str("frame"), let x = a.int("x"), let y = a.int("y"), let ms = a.int("ms"),
+              a.num("x") == Double(x), a.num("y") == Double(y), a.num("ms") == Double(ms) else { done("请提供帧号、整数坐标和时长。", true); return }
+        sendPhoneInput(.hold(x, y, milliseconds: ms, frame: frame), done)
+    }
+
+    static let phoneSwipe = NearAbility(
+        name: "phone_swipe", summary: "在 Near 前台连续滑动一次，坐标用点，需新截图。",
+        params: [
+            NearParam("frame", summary: "一次性截图帧号", required: true),
+            NearParam("x", kind: .integer, summary: "起点横坐标", required: true),
+            NearParam("y", kind: .integer, summary: "起点纵坐标", required: true),
+            NearParam("toX", kind: .integer, summary: "终点横坐标", required: true),
+            NearParam("toY", kind: .integer, summary: "终点纵坐标", required: true),
+            NearParam("ms", kind: .integer, summary: "滑动时长，80 到 2000 毫秒", required: true)
+        ]
+    ) { a, done in
+        guard let frame = a.str("frame"), let x = a.int("x"), let y = a.int("y"), let ms = a.int("ms"),
+              let u = a.int("toX"), let v = a.int("toY"),
+              a.num("x") == Double(x), a.num("y") == Double(y), a.num("ms") == Double(ms),
+              a.num("toX") == Double(u), a.num("toY") == Double(v) else { done("请提供帧号、整数起止坐标和时长。", true); return }
+        sendPhoneInput(.swipe(x, y, u, v, milliseconds: ms, frame: frame), done)
+    }
+
+    static let phoneType = NearAbility(
+        name: "phone_type", summary: "向已聚焦的 Near 普通文本框输入整段单行文本。不能输入密码、验证码或发送回车。",
+        params: [
+            NearParam("frame", summary: "聚焦后重新截图取得的帧号", required: true),
+            NearParam("text", summary: "要输入的原文，最多 4096 字节", required: true)
+        ]
+    ) { a, done in
+        guard let frame = a.str("frame"), a.str("text") != nil, let text = a.raw["text"] as? String else {
+            done("请提供帧号及文本。", true); return
+        }
+        sendPhoneInput(.type(text, frame: frame), done)
+    }
+
+    static let phoneLaunch = NearAbility(
+        name: "phone_launch", summary: "已停用的旧版入口。",
+        params: [NearParam("bundle", summary: "App 的 bundle id", required: true)]
+    ) { a, done in
+        guard a.str("bundle") != nil else { done("缺少参数 bundle", true); return }
+        done("本机直连只允许控制 Near 前台，无法启动其他 App。", true)
     }
 
     static let phoneScreenshot = NearAbility(
         name: "phone_screenshot",
-        summary: "截取当前屏幕并返回文件路径。前台稳定且已解锁时同时返回 phone_tap 用的一次性 frame 和屏幕点尺寸。"
+        summary: "截取 Near 前台并返回 PNG 路径和点尺寸。一次性 frame 30 秒内用于一次点击、长按、滑动或输入。"
     ) { _, done in
         Task { @MainActor in
             do {

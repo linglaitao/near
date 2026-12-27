@@ -1193,7 +1193,10 @@ final class AppStore: ObservableObject {
         svc.onSessionReady = { [weak self] sid, requestID in
             Task { @MainActor in
                 guard let self, self.activeRoundID == requestID else { return }
-                if self.sessionId != sid { self.sessionId = sid }
+                if self.sessionId != sid {
+                    self.sessionId = sid
+                    self.refreshLiveActivity()
+                }
                 self.startPollBackupIfReady()
             }
         }
@@ -1660,6 +1663,34 @@ final class AppStore: ObservableObject {
     ///
     /// 全部判等再写：引擎一秒能推几十条分片，每个 `@Published` 都赋值的话
     /// 整页会跟着重算几十次
+    // 锁屏只显示步骤和工具名，避免暴露指令、文件路径、消息和朗读原文。
+    private var activityDetail: (String, String) {
+        let step = reducer.taskStep.map { "第\($0)步 · " } ?? ""
+        switch runState {
+        case .running(let turn) where turn < 0:
+            return ("正在分析请求", "analyzing")
+        case .running:
+            if let tool = reducer.taskTool, !tool.isEmpty {
+                let command = ["bash", "shell", "exec", "exec_command", "run_command"].contains(tool.lowercased())
+                return (step + "执行 " + String(tool.prefix(24)), command ? "command" : "tool")
+            }
+            return characterPhase == "writing" ? (step + "正在回复", "writing") : (step + "思考中", "thinking")
+        case .waitingApproval: return (step + "等待确认", "approval")
+        case .waitingQuestion: return (step + "等待回答", "question")
+        case .failed: return (step + "执行失败", "failed")
+        case .idle: return (step + (reducer.taskOutcome ?? "已结束"), "ended")
+        }
+    }
+
+    /// 切后台前同步冲刷尚未派发的那一帧。不能等到后台才首次申请。
+    @MainActor
+    func refreshLiveActivity() {
+        let (text, phase) = activityDetail
+        NearLiveActivity.shared.sync(key: stateKey, text: text, phase: phase,
+                                     sessionId: sessionId, name: sessionName)
+        NearLiveActivity.shared.reconcile()
+    }
+
     private func applyRunState(_ state: EngineRunState, elapsedMs: Double?) {
         // **进「等主人」那两种态时叫一声。**
         //
@@ -1740,18 +1771,7 @@ final class AppStore: ObservableObject {
         // 那边只搬运不编状态（见 NearLiveActivity.swift）。
         // `applyRunState` 不是 @MainActor，而 ActivityKit / WidgetCenter 要在主线程碰
         // → 套一层 `Task { @MainActor in … }`；四元组没变就不起新任务（引擎分片一来就是几十次）
-        let detail: String
-        switch state {
-        case .running(let turn) where turn >= 0:
-            detail = reducer.taskTool.map { "执行 " + String($0.prefix(24)) }
-                ?? (characterPhase == "writing" ? "正在回复" : "思考中")
-        case .failed: detail = "失败"
-        case .idle: detail = reducer.taskOutcome ?? "空闲"
-        default: detail = text
-        }
-        let step = state == .running(turnId: -1) ? nil : reducer.taskStep
-        let progress = (step.map { "第\($0)步 · " } ?? "") + detail
-        let livePhase = reducer.taskTool != nil ? "tool" : (characterPhase == "tool" ? "thinking" : characterPhase)
+        let (progress, livePhase) = activityDetail
         let liveActivityKey = [key, progress, livePhase, sessionName, sessionId].joined(separator: "|")
         if liveActivityLast != liveActivityKey {
             liveActivityLast = liveActivityKey

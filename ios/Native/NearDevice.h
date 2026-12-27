@@ -7,7 +7,9 @@ typedef struct { int32_t status; uint8_t *bytes; size_t count; } NearDeviceReply
 
 NearDeviceHandle *near_device_new(void);
 // 1 prepare (Wi-Fi IPv4), 2 accept, 3 verify (port + record), 4 open,
-// 5 display, 6 PNG, 7 tap (normalized upright coordinates).
+// 5 display, 6 PNG, 7 tap (normalized upright coordinates),
+// 8 swipe (start x,y + JSON {end_x,end_y,duration_ms}), 9 hold (port = ms),
+// 10 start local video + HID (UTF-8 OS version), returns one capability status byte.
 NearDeviceReply near_device_request(const NearDeviceHandle *, uint8_t operation,
     uint16_t port, const uint8_t *bytes, size_t count, double x, double y);
 void near_reply_free(NearDeviceReply);

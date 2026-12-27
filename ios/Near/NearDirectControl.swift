@@ -7,9 +7,9 @@ import Vision
 /// 首轮仅允许 Near 自己作为前台。跨 App 之前必须取得可验证的前台 bundle 和锁屏信号。
 @MainActor
 final class NearDirectControl: NearPhoneBackend {
-    let supportsLaunch = false
     private let link: NearDeviceLink
     private var live = true
+    private(set) var touchFailure: String?
 
     private struct Display: Decodable {
         let id: String
@@ -51,14 +51,28 @@ final class NearDirectControl: NearPhoneBackend {
               abs(height - h * scene.screen.nativeScale) < 2 else {
             throw NearPhoneFailure("系统屏幕和 CoreDevice 报告的尺寸或方向不一致。")
         }
+        let focus = scene.windows.first(where: { $0.isKeyWindow }).flatMap { Self.focused(in: $0) }
         return NearPhoneScreen(app: app, width: w, height: h, scale: width / w,
-                               display: display.id, turn: display.turn)
+                               display: display.id, turn: display.turn, focused: focus.map { ObjectIdentifier($0) })
     }
 
     func open() async throws -> NearPhoneScreen {
-        _ = try foreground()
-        let data = try await link.request(.open)
-        return try checked(JSONDecoder().decode(Display.self, from: data), in: foreground())
+        let scene = try foreground()
+        let data: Data
+        do {
+            let elapsed = NearPhoneTimings.shared.start("RSD 连接与显示器识别")
+            defer { elapsed() }
+            data = try await link.request(.open)
+        }
+        let value = try checked(JSONDecoder().decode(Display.self, from: data), in: foreground())
+        let elapsed = NearPhoneTimings.shared.start("屏幕会话与 HID 预热")
+        defer { elapsed() }
+        let status = try await link.request(.warm, data: Data(UIDevice.current.systemVersion.utf8))
+        guard try foreground() === scene, status.count == 1, let code = status.first else {
+            throw NearPhoneFailure("预热期间活动窗口已变化或触控回执无效。")
+        }
+        if code != 0 { touchFailure = NearDeviceLink.error(Int32(code)).localizedDescription }
+        return value
     }
 
     func screen(matching expected: NearPhoneScreen?) async throws -> NearPhoneScreen {
@@ -73,17 +87,27 @@ final class NearDirectControl: NearPhoneBackend {
     }
 
     func info() async throws -> [String: Any] {
+        let elapsed = NearPhoneTimings.shared.start("本机信息")
+        defer { elapsed() }
         let value = try await screen(matching: nil)
         let device = UIDevice.current
         return ["backend": "CoreDevice", "model": device.model, "system_version": device.systemVersion,
+                "touch_ready": touchFailure == nil, "touch_status": touchFailure ?? "已预热",
                 "point_width": value.width, "point_height": value.height, "scale": value.scale,
                 "system": ["foreground_app": value.app, "screen_locked": false]]
     }
 
     func screenshot(on screen: NearPhoneScreen) async throws -> NearPhonePhoto {
         _ = try foreground()
-        let data = try await link.request(.capture)
+        let capture = NearPhoneTimings.shared.start("CoreDevice 截图")
+        let data: Data
+        do {
+            defer { capture() }
+            data = try await link.request(.capture)
+        }
         _ = try foreground()
+        let elapsed = NearPhoneTimings.shared.start("图片核验与转向")
+        defer { elapsed() }
         let png = try await Self.upright(data, on: screen)
         _ = try foreground()
         return NearPhonePhoto(bytes: png, format: .png)
@@ -108,16 +132,69 @@ final class NearDirectControl: NearPhoneBackend {
         return png
     }
 
-    func tap(x: Int, y: Int, on screen: NearPhoneScreen) async throws -> [String: Any] {
+    private struct Swipe: Encodable {
+        let end_x: Double
+        let end_y: Double
+        let duration_ms: Int
+    }
+
+    func send(_ action: NearPhoneInput, on screen: NearPhoneScreen) async throws -> [String: Any] {
         let scene = try foreground()
         guard scene.screen.bounds.size == CGSize(width: screen.width, height: screen.height),
               Bundle.main.bundleIdentifier == screen.app else { throw NearPhoneFailure("前台或屏幕已变。") }
-        _ = try await link.request(.tap, x: Double(x) / screen.width, y: Double(y) / screen.height)
-        return ["ok": true, "backend": "Universal HID", "x": x, "y": y]
+        try action.validate(screen)
+        if let touchFailure {
+            switch action {
+            case .type: break
+            default: throw NearPhoneFailure(touchFailure)
+            }
+        }
+        switch action {
+        case let .tap(x, y, _):
+            let elapsed = NearPhoneTimings.shared.start("HID 点击")
+            defer { elapsed() }
+            _ = try await link.request(.tap, x: Double(x) / screen.width, y: Double(y) / screen.height)
+        case let .hold(x, y, ms, _):
+            let elapsed = NearPhoneTimings.shared.start("HID 长按")
+            defer { elapsed() }
+            _ = try await link.request(.hold, port: UInt16(ms), x: Double(x) / screen.width, y: Double(y) / screen.height)
+        case let .swipe(x, y, u, v, ms, _):
+            let elapsed = NearPhoneTimings.shared.start("HID 滑动")
+            defer { elapsed() }
+            let path = Swipe(end_x: Double(u) / screen.width, end_y: Double(v) / screen.height, duration_ms: ms)
+            _ = try await link.request(.swipe, data: JSONEncoder().encode(path),
+                                       x: Double(x) / screen.width, y: Double(y) / screen.height)
+        case .type(let text, _):
+            // 整段中文一次交给本机输入系统，不经剪贴板，也不模拟回车键。
+            let elapsed = NearPhoneTimings.shared.start("文本输入")
+            defer { elapsed() }
+            guard let window = scene.windows.first(where: { $0.isKeyWindow }),
+                  let view = Self.focused(in: window), ObjectIdentifier(view) == screen.focused,
+                  !view.isHidden, view.isUserInteractionEnabled else {
+                throw NearPhoneFailure("请先聚焦 Near 内可编辑的非敏感文本框。")
+            }
+            let blocked: Set<UITextContentType> = [.oneTimeCode, .password, .newPassword, .creditCardNumber]
+            if let field = view as? UITextField, field.isEnabled, field.markedTextRange == nil,
+               !field.isSecureTextEntry, !blocked.contains(field.textContentType ?? .init(rawValue: "")) {
+                field.insertText(text)
+            } else if let field = view as? UITextView, field.isEditable, field.markedTextRange == nil,
+                      !field.isSecureTextEntry, !blocked.contains(field.textContentType ?? .init(rawValue: "")) {
+                field.insertText(text)
+            } else {
+                throw NearPhoneFailure("当前输入框不支持直连输入。")
+            }
+            return ["ok": true, "backend": "Near UITextInput", "characters": text.count]
+        }
+        guard try foreground() === scene else { throw NearPhoneFailure("操作期间前台已变化。") }
+        return ["ok": true, "backend": "Universal HID", "receipt": "已发送触控，界面变化需重新截图核实。"]
     }
 
-    func launch(_ bundle: String) async throws -> [String: Any] {
-        throw NearPhoneFailure("直连验收期间不允许启动其他 App。")
+    private static func focused(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for child in view.subviews {
+            if let match = focused(in: child) { return match }
+        }
+        return nil
     }
 }
 #endif

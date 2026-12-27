@@ -45,7 +45,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     finish?(error)
                 }
             }
-            self.queue.asyncAfter(deadline: .now() + 90) {
+            self.queue.asyncAfter(deadline: .now() + (self.direct ? 960 : 90)) {
                 guard self.generation == id else { return }
                 self.clear()
                 self.cancelTunnelWithError(nil)
@@ -134,7 +134,7 @@ struct NearLocalFlow {
         case 4 where direct && DispatchTime.now() < deadline && control.answered && dataFlow == nil:
             guard port != control.port, port != control.client else { return false }
             dataFlow = NearSocketFlow(port: port)
-            deadline = .now() + 65
+            deadline = .now() + 930
         default:
             return false
         }

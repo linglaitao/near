@@ -1,6 +1,7 @@
 import Foundation
 import WidgetKit
 import ActivityKit
+import UIKit
 
 // 录音的生命周期独立于每一轮问答。结束一轮不能收掉录音指示。
 @MainActor
@@ -51,6 +52,7 @@ enum VoiceActivity {
                     guard let activity = current as? Activity<NearActivityAttributes> else { return }
                     var state = activity.content.state
                     state.session = String(name.prefix(60))
+                    state.targetSession = AppStore.shared?.sessionId
                     state.phase = "listening"
                     state.text = "连续语音 · 说完一句自动发送"
                     await activity.update(ActivityContent(state: state, staleDate: nil))
@@ -82,142 +84,152 @@ enum VoiceActivity {
     }
 }
 
-/// 灵动岛 / 锁屏实时活动 + 桌面小组件的「App 这一端」。
-///
-/// 只管两件事：
-///   ① 把状态写进 App Group（桌面小组件的 `NearStatusWidget` 读那份）
-///   ② 跑起来时挂一条 Live Activity、跑完收掉（`ActivityKit`，iOS 16.2+）
-///
-/// **不抢引擎的真相**：key / text / phase 都是 `AppStore.applyRunState` 算好的，
-/// 这里只搬运，不自己编状态
-///
-/// GPT 复审 bc7e5c3 提的几条已补（12-21）：
-///   · 建活动失败要把 `last` 清掉（不然相同状态永远不再试）+ 20 秒后重试一次
-///   · App 重启后把系统里还在的旧活动**接管**回来（同会话）或收掉（别的会话）
-///   · 换会话时带真 sessionId 比对 → 变了就收旧的开新的（以前拿 sessionName 比对，换会话看不出来）
-///   · App Group 用 `containerURL != nil` 判可用（拿到 UserDefaults 不代表跨进程共享）；
-///     只刷小组件那一条 timeline（`reloadTimelines(ofKind:)`）
-///   · 加 `staleDate`（10 分钟），状态文案截 60 字
+/// 任务和普通朗读共用一条活动，连续语音的录音指示独立管理。
 @MainActor
 final class NearLiveActivity {
-
     static let shared = NearLiveActivity()
-
-    /// 跟 Widget 扩展约好的 App Group（见 `NearStatusWidget.swift` 的 nearWidgetSuite）
     static let suite = "group.com.near.app.WQ"
-    /// 桌面小组件的 kind（`NearStatusWidget` 的 StaticConfiguration(kind:))
     static let widgetKind = "NearStatusWidget"
 
-    /// **声明成 `AnyObject`**：`Activity<NearActivityAttributes>` 是 16.1 才有的类型，
-    /// 这个类本身不能挂 `@available`（调用方按 16.0 部署编译）—— 所以存基类、
-    /// 用的时候在 `#available(iOS 16.2, *)` 里转回去
+    private struct Snapshot: Equatable {
+        let key: String
+        let text: String
+        let phase: String
+        let sid: String
+        let name: String
+        var active: Bool { key == "running" || key == "waiting" }
+    }
+
+    private var engine: Snapshot?
+    private var speech: Snapshot?
+    private var rendered: Snapshot?
     private var current: AnyObject?
-    /// 上一次同步过的五元组 —— 没变就不惊动系统（引擎分片一来就是几十次）
-    private var last: (key: String, text: String, phase: String, sid: String, name: String)?
-    /// 建活动失败后排重试用的
-    private var pendingRetry: (key: String, text: String, phase: String, sid: String, name: String)?
+    private var startedAt: Date?
     private var retryTask: Task<Void, Never>?
+    private var updateTask: Task<Void, Never>?
+    private var restored = false
+    private var dismissed = false
 
     private init() {}
 
     func sync(key: String, text: String, phase: String, sessionId: String, name: String) {
-        // 新状态覆盖后台申请失败时留下的快照，避免完成后又重建旧活动。
-        retryTask?.cancel()
-        retryTask = nil
-        pendingRetry = nil
-        let text = String(text.prefix(60))
-        let name = String(name.prefix(60))
-        let sid = String((sessionId.isEmpty ? name : sessionId).prefix(80))
-        if let l = last, l.key == key, l.text == text, l.phase == phase, l.sid == sid, l.name == name {
+        let value = Snapshot(key: key, text: String(text.prefix(60)), phase: phase, sid: sessionId,
+                             name: name.isEmpty ? "Near" : String(name.prefix(60)))
+        guard engine != value else { return }
+        engine = value
+        reconcile()
+    }
+
+    func reading(_ phase: String?, sessionId: String, name: String) {
+        if let phase, !NearEar.shared.continuous {
+            speech = Snapshot(key: "running", text: phase == "speaking" ? "正在朗读" : "正在合成语音",
+                              phase: phase, sid: speech?.sid ?? sessionId,
+                              name: speech?.name ?? (name.isEmpty ? "Near" : String(name.prefix(60))))
+        } else {
+            guard let previous = speech else { return }
+            speech = nil
+            if engine == nil {
+                engine = Snapshot(key: "idle", text: "朗读结束", phase: "ended", sid: previous.sid, name: previous.name)
+            }
+        }
+        reconcile()
+    }
+
+    private func publishWidget(_ value: Snapshot) {
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.suite) != nil,
+              let group = UserDefaults(suiteName: Self.suite) else { return }
+        group.set(value.key, forKey: "near.widget.key")
+        group.set(value.key == "idle" ? "在呢" : value.text, forKey: "near.widget.text")
+        group.set(value.name, forKey: "near.widget.session")
+        WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+    }
+
+    func reconcile() {
+        guard let value = engine?.active == true ? engine : (speech ?? engine) else { return }
+        let old = rendered
+        if old != value {
+            publishWidget(value)
+            rendered = value
+        }
+        guard #available(iOS 16.2, *) else { return }
+        typealias Live = Activity<NearActivityAttributes>
+        if !restored {
+            restored = true
+            for item in Activity<NearActivityAttributes>.activities where item.attributes.sessionId != VoiceActivity.id {
+                let target = item.content.state.targetSession ?? item.attributes.sessionId
+                if current == nil, value.active, !value.sid.isEmpty, target == value.sid,
+                   item.activityState == .active || item.activityState == .stale {
+                    current = item
+                    startedAt = item.content.state.startedAt
+                } else {
+                    Task { await item.end(nil, dismissalPolicy: .immediate) }
+                }
+            }
+        }
+        // 新会话最早的一帧可能没有 ID，拿到 ID 后原地更新，后台也能继续。
+        let switched = old.map { $0.sid != value.sid && !$0.sid.isEmpty } ?? false
+        if switched || !value.active {
+            retryTask?.cancel()
+            retryTask = nil
+            dismissed = false
+            if let item = current as? Live {
+                let wasReading = old?.phase == "speaking" || old?.phase == "synthesizing"
+                let final = NearActivityAttributes.ContentState(
+                    key: value.key, text: wasReading ? "朗读结束" : value.text, phase: "ended",
+                    session: value.name, startedAt: startedAt, endedAt: Date(), targetSession: value.sid)
+                let previous = updateTask
+                previous?.cancel()
+                updateTask = nil
+                current = nil
+                Task {
+                    await previous?.value
+                    if switched {
+                        await item.end(nil, dismissalPolicy: .immediate)
+                    } else {
+                        await item.end(ActivityContent(state: final, staleDate: nil),
+                                       dismissalPolicy: .after(Date().addingTimeInterval(12)))
+                    }
+                }
+            }
+            startedAt = nil
+        }
+        guard value.active else { return }
+        if startedAt == nil { startedAt = Date() }
+        if let item = current as? Live {
+            if item.activityState == .dismissed { dismissed = true }
+            if item.activityState == .dismissed || item.activityState == .ended { current = nil }
+        }
+        guard !dismissed, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let state = NearActivityAttributes.ContentState(
+            key: value.key, text: value.text, phase: value.phase, session: value.name,
+            startedAt: startedAt, targetSession: value.sid)
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
+        if let item = current as? Live {
+            guard old != value || item.activityState == .stale else { return }
+            let previous = updateTask
+            previous?.cancel()
+            updateTask = Task { [weak self] in
+                await previous?.value
+                guard !Task.isCancelled, self?.current === item else { return }
+                await item.update(content)
+            }
             return
         }
-        last = (key, text, phase, sid, name)
-
-        // **App Group 真去查容器在不在**（拿到 UserDefaults 不代表两个进程共享同一个）
-        let groupOK = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: Self.suite) != nil
-        if groupOK, let d = UserDefaults(suiteName: Self.suite) {
-            d.set(key, forKey: "near.widget.key")
-            d.set(key == "idle" ? "在呢" : text, forKey: "near.widget.text")
-            d.set(name, forKey: "near.widget.session")
-            WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
-        }
-
-        guard #available(iOS 16.2, *) else { return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-
-        // **重启后的旧活动**：先接管（同一个会话的那条），别的一律收掉
-        if current == nil {
-            for a in Activity<NearActivityAttributes>.activities {
-                if a.attributes.sessionId == VoiceActivity.id { continue }
-                if current == nil, a.attributes.sessionId == sid {
-                    current = a
-                } else {
-                    Task { await a.end(nil, dismissalPolicy: .immediate) }
-                }
-            }
-        }
-
-        let active = current as? Activity<NearActivityAttributes>
-        let start = active?.attributes.sessionId == sid ? active?.content.state.startedAt : nil
-        let state = NearActivityAttributes.ContentState(key: key, text: text, phase: phase,
-                                                         session: name.isEmpty ? "Near" : name,
-                                                         startedAt: start ?? Date())
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
-        if key == "running" || key == "waiting" {
-            if let a = current as? Activity<NearActivityAttributes> {
-                if a.attributes.sessionId == sid {
-                    Task { await a.update(content) }
-                } else {
-                    // **换会话了**：旧活动收掉，按新会话重开
-                    current = nil
-                    Task { await a.end(nil, dismissalPolicy: .immediate) }
-                    request(content: content, sid: sid, state: state)
-                }
-            } else {
-                request(content: content, sid: sid, state: state)
-            }
-        } else if current != nil {
-            // 跑完 / 失败：把活动收掉（系统也会在 8 小时后自己收）
-            let a = current as? Activity<NearActivityAttributes>
-            current = nil
-            let sameSession = a?.attributes.sessionId == sid
-            Task {
-                if sameSession {
-                    await a?.end(content, dismissalPolicy: .after(Date().addingTimeInterval(12)))
-                } else {
-                    await a?.end(nil, dismissalPolicy: .immediate)
-                }
-            }
-        }
-    }
-
-    @available(iOS 16.2, *)
-    private func request(content: ActivityContent<NearActivityAttributes.ContentState>,
-                         sid: String, state: NearActivityAttributes.ContentState) {
+        guard UIApplication.shared.applicationState != .background else { return }
         do {
-            current = try Activity.request(
-                attributes: NearActivityAttributes(sessionId: sid),
-                content: content, pushType: nil)
+            current = try Activity.request(attributes: NearActivityAttributes(sessionId: value.sid),
+                                           content: content, pushType: nil)
+            retryTask?.cancel()
+            retryTask = nil
         } catch {
-            // **建失败别当「同步过了」**：清掉 last（下次状态变还能再试），排个 20 秒后的重试
-            current = nil
-            pendingRetry = last
-            last = nil
-            scheduleRetry()
-        }
-    }
-
-    private func scheduleRetry() {
-        guard retryTask == nil else { return }
-        retryTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
-            guard !Task.isCancelled else { return }
-            guard let self = self else { return }
-            self.retryTask = nil
-            guard let p = self.pendingRetry else { return }
-            self.pendingRetry = nil
-            self.sync(key: p.key, text: p.text, phase: p.phase, sessionId: p.sid, name: p.name)
+            NearLog.log("activity", "实时活动申请失败 \((error as NSError).code)")
+            guard retryTask == nil else { return }
+            retryTask = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                self.retryTask = nil
+                self.reconcile()
+            }
         }
     }
 }

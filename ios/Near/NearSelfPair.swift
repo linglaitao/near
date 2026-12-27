@@ -103,9 +103,16 @@ final class NearSelfPair: NSObject, NetServiceDelegate, NetServiceBrowserDelegat
         defer { stop() }
         search.delegate = self
         search.searchForServices(ofType: "_remotepairing._tcp.", inDomain: "local.")
-        for _ in 0..<30 {
-            try await Task.sleep(nanoseconds: 150_000_000)
+        // 保留一个发现静默窗口，已发现的服务都解析完后不再固定等满 4.5 秒。
+        var settled = 0
+        for _ in 0..<45 {
+            try await Task.sleep(nanoseconds: 100_000_000)
             if let failure { throw failure }
+            guard browser === search else { throw CancellationError() }
+            if !resolving.isEmpty && resolving.allSatisfy({ $0.port > 0 && $0.addresses?.isEmpty == false }) {
+                settled += 1
+                if settled >= 3 { break }
+            } else { settled = 0 }
         }
         guard browser === search, try Self.wifiAddress() == wifi else { throw CancellationError() }
         let ports = Set(resolving.compactMap { service -> UInt16? in
