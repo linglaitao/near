@@ -56,26 +56,11 @@ jobs:
       - name: 装 XcodeGen
         run: brew install xcodegen
 
-      - name: 注入 key 到 Info.plist
+      - name: 写入构建版本并为本机分发加密 DeepSeek 密钥
         env:
           DS_KEY: ${{ secrets.DS_KEY }}
         run: |
-          cd ios
-          python3 - <<'PY'
-          import os, pathlib
-          key = os.environ.get("DS_KEY", "")
-          p = pathlib.Path("Near/Info.plist")
-          s = p.read_text()
-          s = s.replace("__DS_KEY__", key)
-          # **构建 commit 也要写进去** —— 没有它「装上的到底是哪一版」看不出来。
-          # 以前只有 Codemagic 那边注入 CM_COMMIT，GitHub 这条路漏了，市面上一堆
-          # NearBuildCommit="__BUILD_COMMIT__" 的包（2026-12-17 补）
-          commit = (os.environ.get("GITHUB_SHA", "") or "local")[:7]
-          s = s.replace("__BUILD_COMMIT__", commit)
-          p.write_text(s)
-          print("key len =", len(key), "commit =", commit,
-                "(0 表示仓库没配 DS_KEY，界面能看但聊不了天)")
-          PY
+          python3 tools/owner_ipa.py prepare ios/Near/Info.plist
 
       - name: 准备自研操控库并运行原生测试
         run: |
@@ -141,6 +126,7 @@ jobs:
           unzip -l Near-unsigned.ipa > ipa-list.txt 2>&1 || true
           grep -q "Payload/Near.app/Info.plist" ipa-list.txt || { echo "FATAL: ipa 里没 Info.plist"; exit 1; }
           ls -lh Near-unsigned.ipa
+          python3 ../tools/owner_ipa.py verify Near/Info.plist Near-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:

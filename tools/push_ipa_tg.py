@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """打包完把 ipa 推到主人 TG。
 
-顺序：先走 bot（sendDocument）→ 不行就走用户号的「收藏夹」（Saved Messages）。
+自用包在本机生成，只发用户号自己的收藏夹。无密钥的公开包沿用原来的后备路径。
 
 为什么要有后备：Bot API 传文件上限 50MB，而 near 的 ipa 是 120MB —— bot 这条路
 注定发不出去，所以「bot 发不了」是常态，直接落到收藏夹。
@@ -10,12 +10,17 @@
     python tools/push_ipa_tg.py <ipa路径> "<说明>"
 """
 import asyncio
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.request
 import urllib.parse
+from pathlib import Path
+
+from owner_ipa import personalize
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -94,6 +99,20 @@ def main():
         print("文件不存在:", path)
         return 2
     print("ipa:", path, "%.1f MB" % (os.path.getsize(path) / 1048576))
+    if Path(path).suffix.lower() == ".ipa":
+        # 自用副本只进账号自己的收藏夹，不走机器人、群组或公开 Release。
+        with tempfile.TemporaryDirectory(prefix="near-owner-") as folder:
+            private = Path(folder) / "Near-owner-unsigned.ipa"
+            if personalize(Path(path), private):
+                print("自用副本已回读验证，仅发收藏夹")
+                with private.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                note = (caption + "\n自用未签名版 · 内含个人密钥，请勿转发。上方校验值仅适用于公开包。"
+                        + "\n自用副本 SHA256 " + digest)
+                ok, msg = asyncio.run(via_saved(str(private), note))
+                print("收藏夹:", ok, msg)
+                return 0 if ok else 1
+            print("当前包没有自用密钥封装，换机需手动配置。请核对 Actions 的 DS_KEY。")
     ok, msg = via_bot(path, caption)
     print("bot:", ok, msg)
     if ok:
