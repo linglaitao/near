@@ -1266,125 +1266,31 @@ struct ChatView: View {
         }
     }
 
+    // 501 在实例化整棵消息树的泛型元数据时耗尽主线程栈。
+    // 在列表、滚动观察和跟随逻辑之间截断类型，保留每一行的具体类型和稳定 ID。
     private var messageLayer: some View {
         ScrollViewReader { proxy in
-            // 视口高度从这层拿 —— 算「离底还剩多少」要用（`viewport.size.height`）
             GeometryReader { viewport in
-            ZStack(alignment: .bottomTrailing) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: ScrollOffsetKey.self,
-                            value: geo.frame(in: .named("msgScroll")).minY
-                        )
-                    }
-                    .frame(height: 0)
-
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        Color.clear.frame(height: 1).id("top")
-
-                        // 滚到最顶上就自动往更早翻一页。
-                        // 挂在 LazyVStack 里是为了"出现才加载"：一页不够铺满屏幕时
-                        // 它会连着再出现几次，直到填满或引擎说没有更早的了
-                        if store.viewingEngineHistory, store.historyHasMore,
-                           !store.historyLoading, store.historyError == nil {
-                            Color.clear
-                                .frame(height: 1)
-                                .onAppear {
-                                    // **节流再翻页。** 这个 onAppear 会在
-                                    // `historyLoading` 翻转、视图重建时反复触发；
-                                    // 不节流就是一页接一页自激（12-10 那批
-                                    // `Thread stack size exceeded` 就是它）
-                                    Task { @MainActor in
-                                        guard store.takeAutoOlderSlot() else { return }
-                                        await store.loadHistoryPage()
-                                    }
-                                }
-                        }
-
-                        if store.viewingEngineHistory {
-                            historyHeader
-                        }
-
-                        // 渲染按 rows 走（不是 items）：连续的工具调用在这里已经收成一组了。
-                        // rows 是计算属性，items 一变就重算
-                        let renderRows = rows
-                        ForEach(Array(renderRows.enumerated()), id: \.element.id) { idx, row in
-                            Group {
-                                switch row {
-                                case .msg(let m):
-                                    bubble(m)
-                                case .tools(let g):
-                                    toolGroupView(g)
-                                case .turn(let t):
-                                    turnView(t)
-                                case .note(let n):
-                                    noteRowView(n)
-                                }
-                            }
-                            .padding(.top, gap(at: idx, in: renderRows))
-                            .transition(
-                                .asymmetric(
-                                    insertion: .opacity
-                                        .combined(with: .move(edge: .bottom))
-                                        .combined(with: .scale(scale: 0.96, anchor: .bottom)),
-                                    removal: .opacity
-                                )
-                            )
-                        }
-
-                        Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
-                    }
-                    // LazyVStack 里光给 transition 不一定会动，得挂个值盯着。
-                    //
-                    // **但只盯「条数」，不盯「字数」** —— 这是对的：新气泡出现才需要
-                    // 那一下弹，流式涨字不该触发整块的入场动画。
-                    // 稳住这个值不动，等于整个列表在流式期间不做布局动画
-                    .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
-                    .padding(.horizontal, 18)
-                    .padding(.top, topInset)
-
-                    // **离底距离探针（低版本兜底）。**
-                    //
-                    // 挂在 LazyVStack **外面**：它不能是懒加载子项 —— 最后一行离屏时
-                    // `.id("bottom")` 那个可能没实例，恰好在最该显示按钮的时候测不到。
-                    // 这里量「整段内容的底边 - 视口高度」，0 = 贴底
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: MessageBottomYKey.self,
-                            value: max(0, geo.frame(in: .named("msgScroll")).maxY - viewport.size.height)
-                        )
-                    }
-                    .frame(height: 0)
-                }
-                // 短会话也从上方起排。内容超过一屏后仍按原来的跟随策略贴底。
-                .frame(minHeight: studioTheme ? nil : viewport.size.height, alignment: .top)
+                MessageViewport(chat: self, store: store, proxy: proxy, viewport: viewport)
             }
-            .coordinateSpace(name: "msgScroll")
-            .modifier(ChatResizeAnchor(following: following))
-            .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
-            .onPreferenceChange(ScrollOffsetKey.self) { y in
-                handleScroll(y)
-            }
-            // 离底距离：iOS 18+ 走系统的滚动几何（准），低版本走上面那根探针
-            .modifier(BottomDistanceObserver { d, legacy in
-                handleBottomDistance(d, legacyFallback: legacy)
-            })
-            // 滚动阶段（iOS 18+）：分清「主人的手在拖」和「程序在滚 / 内容变长」。
-            // 只有手在拖才算他要翻历史（见 handleBottomDistance 的注释）
-            .modifier(ScrollDriverWatcher { phase in
-                switch phase {
-                case .user:
-                    scrollYRef.jumpingToBottom = false
-                    scrollYRef.userDriving = true
-                case .idle:
-                    scrollYRef.userDriving = false
-                    scrollYRef.jumpingToBottom = false
-                case .animating, .other:
-                    scrollYRef.userDriving = false
-                }
-            })
+        }
+        .frame(maxHeight: .infinity)
+        .allowsHitTesting(!showPlus)
+    }
+
+    private struct MessageViewport: View {
+        let chat: ChatView
+        @ObservedObject var store: AppStore
+        let proxy: ScrollViewProxy
+        let viewport: GeometryProxy
+
+        var body: some View {
+            chat.messageViewport(proxy: proxy, viewport: viewport)
+        }
+    }
+
+    private func messageViewport(proxy: ScrollViewProxy, viewport: GeometryProxy) -> some View {
+        ObservedMessages(chat: self, store: store, viewport: viewport)
             // 支持尺寸锚点的系统会同时处理内容增长和键盘动画，不再叠加命令式滚动。
             // 旧系统将条数和正文合为一次变更，首块正文抵达时只跟随一次。
             .onChange(of: streamTailLength) { _ in
@@ -1423,11 +1329,144 @@ struct ChatView: View {
             }
             // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }   // ZStack
-            }   // GeometryReader
+    }
+
+    private struct ObservedMessages: View {
+        let chat: ChatView
+        @ObservedObject var store: AppStore
+        let viewport: GeometryProxy
+
+        var body: some View {
+            chat.observedMessages(viewport: viewport)
         }
-        .frame(maxHeight: .infinity)
-        .allowsHitTesting(!showPlus)
+    }
+
+    private func observedMessages(viewport: GeometryProxy) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: ScrollOffsetKey.self,
+                        value: geo.frame(in: .named("msgScroll")).minY
+                    )
+                }
+                .frame(height: 0)
+
+                MessageRows(chat: self, store: store)
+
+                // **离底距离探针（低版本兜底）。**
+                //
+                // 挂在 LazyVStack **外面**：它不能是懒加载子项 —— 最后一行离屏时
+                // `.id("bottom")` 那个可能没实例，恰好在最该显示按钮的时候测不到。
+                // 这里量「整段内容的底边 - 视口高度」，0 = 贴底
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: MessageBottomYKey.self,
+                        value: max(0, geo.frame(in: .named("msgScroll")).maxY - viewport.size.height)
+                    )
+                }
+                .frame(height: 0)
+            }
+            // 短会话也从上方起排。内容超过一屏后仍按原来的跟随策略贴底。
+            .frame(minHeight: studioTheme ? nil : viewport.size.height, alignment: .top)
+        }
+        .coordinateSpace(name: "msgScroll")
+        .modifier(ChatResizeAnchor(following: following))
+        .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
+        .onPreferenceChange(ScrollOffsetKey.self) { y in
+            handleScroll(y)
+        }
+        // 离底距离：iOS 18+ 走系统的滚动几何（准），低版本走上面那根探针
+        .modifier(BottomDistanceObserver { d, legacy in
+            handleBottomDistance(d, legacyFallback: legacy)
+        })
+        // 滚动阶段（iOS 18+）：分清「主人的手在拖」和「程序在滚 / 内容变长」。
+        // 只有手在拖才算他要翻历史（见 handleBottomDistance 的注释）
+        .modifier(ScrollDriverWatcher { phase in
+            switch phase {
+            case .user:
+                scrollYRef.jumpingToBottom = false
+                scrollYRef.userDriving = true
+            case .idle:
+                scrollYRef.userDriving = false
+                scrollYRef.jumpingToBottom = false
+            case .animating, .other:
+                scrollYRef.userDriving = false
+            }
+        })
+    }
+
+    private struct MessageRows: View {
+        let chat: ChatView
+        @ObservedObject var store: AppStore
+
+        var body: some View { chat.messageRows }
+    }
+
+    private var messageRows: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 1).id("top")
+
+            // 滚到最顶上就自动往更早翻一页。
+            // 挂在 LazyVStack 里是为了"出现才加载"：一页不够铺满屏幕时
+            // 它会连着再出现几次，直到填满或引擎说没有更早的了
+            if store.viewingEngineHistory, store.historyHasMore,
+               !store.historyLoading, store.historyError == nil {
+                Color.clear
+                    .frame(height: 1)
+                    .onAppear {
+                        // **节流再翻页。** 这个 onAppear 会在
+                        // `historyLoading` 翻转、视图重建时反复触发；
+                        // 不节流就是一页接一页自激（12-10 那批
+                        // `Thread stack size exceeded` 就是它）
+                        Task { @MainActor in
+                            guard store.takeAutoOlderSlot() else { return }
+                            await store.loadHistoryPage()
+                        }
+                    }
+            }
+
+            if store.viewingEngineHistory {
+                historyHeader
+            }
+
+            // 渲染按 rows 走（不是 items）：连续的工具调用在这里已经收成一组了。
+            // rows 是计算属性，items 一变就重算
+            let renderRows = rows
+            ForEach(Array(renderRows.enumerated()), id: \.element.id) { idx, row in
+                Group {
+                    switch row {
+                    case .msg(let m):
+                        bubble(m)
+                    case .tools(let g):
+                        toolGroupView(g)
+                    case .turn(let t):
+                        turnView(t)
+                    case .note(let n):
+                        noteRowView(n)
+                    }
+                }
+                .padding(.top, gap(at: idx, in: renderRows))
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity
+                            .combined(with: .move(edge: .bottom))
+                            .combined(with: .scale(scale: 0.96, anchor: .bottom)),
+                        removal: .opacity
+                    )
+                )
+            }
+
+            Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
+        }
+        // LazyVStack 里光给 transition 不一定会动，得挂个值盯着。
+        //
+        // **但只盯「条数」，不盯「字数」** —— 这是对的：新气泡出现才需要
+        // 那一下弹，流式涨字不该触发整块的入场动画。
+        // 稳住这个值不动，等于整个列表在流式期间不做布局动画
+        .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
+        .padding(.horizontal, 18)
+        .padding(.top, topInset)
     }
 
     /// 一键到底的浮动按钮本体（住在 pageContent 的 ZStack 里，zIndex 9 —— 见那边的注释）。
