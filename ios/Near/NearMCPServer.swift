@@ -386,45 +386,20 @@ final class NearMCPServer {
     /// 找 `phone_info` 可执行文件，PATH 里没有就回主人「命令不存在、工具列表无此项」，
     /// 还顺手猜是不是鸿蒙 ArkTS 的 deviceInfo 模块 —— 全错。**它手上就有这个工具。**
     ///
-    /// **刻意写得很短。** 这段话进每一轮请求的上下文（工具定义 + 系统提示都排在
-    /// 历史前面，改一个字就断缓存），所以只留模型**不看就会犯错**的三条：
-    ///   ① 是工具不是命令、别去 shell 找
-    ///   ② 公开名带 `mcp__near-local__` 前缀
-    ///   ③ 权限没给时该怎么跟用户说
-    ///
-    /// 砍掉的：Node 沙箱跑在 App 里、碰不到 deviceInfo/getprop/IMEI 那段。
-    /// 那些它自己一探就明白，而且真探了也不会有后果 —— 不值得每轮付一次钱。
-    ///
-    /// **作用范围**：只进「用到这个 MCP server 的会话」，不是全局系统提示词
-    /// （以前误写 `workspace/AGENTS.md` 那次是全局的，连普通闲聊都被要求「提目标」）
+    /// 仅注入连接 near-local 的会话。每轮都会带上，保留 device 调用规则和回复格式，
+    /// 具体能力按需用 device() 查询。预检按源码计入缩进，要求提示词小于 900 字节。
     static var instructions: String {
-        // **每一句都要挣自己的位置。** 这段话进每一轮请求的上下文，
-        // 而且排在历史前面 —— 改一个字就断缓存。只留不写就必犯错的东西
-        //
-        // **主人问过：「你想过没有，ai 知不知道自己能用？每次都要我引导」。**
-        // 想过，而且上一版是错的：说明里只讲"怎么调"，没讲"你有什么"。
-        // 模型看见「These tools read this iPhone」并不能推出自己手里到底有哪几条 ——
-        // 它只能靠 `tools/list`，而那个在上下文里排在很远的地方，
-        // 一忙起来就当不存在，然后去 shell 里找命令。
-        //
-        // 现在把**当前表里的工具名直接列出来**（从 `NearAbilityRegistry` 现取，
-        // 不手抄 —— 手抄必然跟实现分家）。这几十个字节买的是「它不用被提醒」
-        //
-        // 12-21 按鱼袋改成设备入口：tools/list 只剩 `device` 一条（37 条常驻工具的描述
-        // 每轮都在最前面烧 token，而且一改就整段 prompt cache 失效）。
-        // 名字不再写进这里 —— 要看去 `device` 不带参数（模型想看才花）。
         let full = """
-            You have one MCP tool for this iPhone: `mcp__near-local__device`. It runs in the app, \
-            not in your bash sandbox. Call `device` with no arguments to get the capability list \
-            (name — what it does — params), then `device(name, args)` to run one.
+            You have one MCP tool: `mcp__near-local__device`. device() lists iPhone capabilities. Call them as device(name, args).
+            Call directly, never via HTTP or shell (ignore "not in PATH"). One call per intent, not per item. Batch character edits via character_apply.
+            "No permission": ask user to grant access in Settings → 能力 → 系统权限 and await confirmation.
 
-            1. Call them as `mcp__near-local__device` (it's the only one). No `phone_info` command exists, \
-            and "not in PATH" proves nothing.
-            2. **Call the tool directly — never hand-roll an HTTP client.** A script that \
-            POSTs `/mcp` costs two extra turns and proves nothing.
-            3. **One call per intent, not per item.** For several at once use `character_apply`.
-            4. "No permission" means the user must grant it in Settings → 能力 → 系统权限. \
-            Say so; don't retry until they confirm.
+            Near Markdown: headings, lists, task lists, tables, code blocks, quotes, rules, bold, italic, strikethrough, links. Math: $x$ inline, $$x$$ block.
+            Standalone HTTPS URLs embed images (png/jpg/jpeg/gif/webp/heic) or videos (mp4/mov/m4v/m3u8).
+            For interactive checklists use JSON (only nonempty title required, url HTTPS):
+            ```near-card
+            {"title":"Trip","body":"Pack","items":["Keys"],"url":"https://example.org"}
+            ```
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——
