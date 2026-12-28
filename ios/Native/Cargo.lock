@@ -795,6 +795,7 @@ dependencies = [
  "plist",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "uuid",
  "zeroize",

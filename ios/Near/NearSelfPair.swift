@@ -26,6 +26,9 @@ final class NearSelfPair {
     }
 
     private let services = NearLocalServices()
+    private let activity = NearPairActivity()
+    private var hold: UIBackgroundTaskIdentifier = .invalid
+    private var expired = false
     private var pairing: NearDeviceLink?
     private var stopped = false
 
@@ -33,6 +36,7 @@ final class NearSelfPair {
 
     private func checkService() throws {
         try Task.checkCancellation()
+        if expired { throw NearPhoneFailure("系统已结束 Near 的后台时间。请重新配对，点选 Near 后尽快完成输码。") }
         // 轮询发现服务错误时会先停止监听，仍要把具体原因带回页面。
         if policyDenied {
             throw NearPhoneFailure("系统限制了本机服务。请在系统「设置 → 隐私与安全性 → 本地网络」检查 Near 权限，再回本页重试。")
@@ -44,23 +48,32 @@ final class NearSelfPair {
     }
 
     func stop() {
+        guard !stopped else { return }
         stopped = true
+        activity.end()
+        if pairing != nil { BackgroundKeeper.shared.setPairing(false) }
         pairing?.stop()
         pairing = nil
         services.stop()
+        if hold != .invalid {
+            UIApplication.shared.endBackgroundTask(hold)
+            hold = .invalid
+        }
     }
 
     func pair(on link: NearDeviceLink, progress: @escaping @MainActor (String, String?) -> Void) async throws {
         try checkService()
         pairing = link
         let app = UIApplication.shared
-        let hold = app.beginBackgroundTask(withName: "Near 配对授权") { [weak self] in
-            Task { @MainActor in self?.stop() }
+        hold = app.beginBackgroundTask(withName: "Near 配对授权") { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.stopped else { return }
+                self.expired = true
+                NearLog.log("pair", "后台时间到期")
+                self.stop()
+            }
         }
-        defer {
-            stop()
-            if hold != .invalid { app.endBackgroundTask(hold) }
-        }
+        defer { stop() }
         let timings = NearPhoneTimings.shared
         var finishStage = timings.start("准备本机配对")
         defer { finishStage() }
@@ -90,41 +103,42 @@ final class NearSelfPair {
         }
         finishStage()
         finishStage = timings.start("等待系统连接配对服务")
+        BackgroundKeeper.shared.setPairing(true)
+        let live = activity.start()
+        let hint = live ? "可在灵动岛查看配对码，也可切回 Near 取码。" : "实时活动未启动，若提示输码请切回 Near 取码。"
+        NearLog.log("pair", "已发布，后台任务=\(hold != .invalid) 实时活动=\(live)")
         // 回查不等于设置已列出该服务。只有 accept 收到同机连接才进入握手。
         progress("""
         打开系统「设置 → 隐私与安全性 → 开发者模式」，在「其他设备」点 \(name)。
-        若提示输码，切回 Near 取码。没有该项可直接返回 Near。
+        \(hint)没有该项可返回 Near 停止配对。
         """, nil)
         var connected = false
         var showingCode = false
-        var leftForSettings = false
-        var returnedWithoutPeer = false
+        var wasInBackground = false
         let poll = Task { @MainActor in
-            while !Task.isCancelled {
-                guard app.isProtectedDataAvailable, services.failure == 0 else {
+            while !Task.isCancelled && !stopped {
+                guard app.isProtectedDataAvailable, services.failure == 0 || link.pairConnected else {
                     stop()
                     return
                 }
+                let background = app.applicationState == .background
+                if background != wasInBackground {
+                    wasInBackground = background
+                    NearLog.log("pair", "后台=\(background) 握手=\(link.pairConnected)")
+                }
                 if !connected && link.pairConnected {
                     connected = true
-                    services.stop()
+                    // 保持公告和监听直至本次协商结束。设置页仍可能在观察服务。
+                    activity.update("握手中")
+                    NearLog.log("pair", "收到同机请求，后台=\(background)")
                     finishStage()
                     finishStage = timings.start("配对握手")
                     progress("已收到本机连接，正在协商配对，尚未生成配对码。", nil)
                 }
-                if !connected {
-                    if app.applicationState == .background { leftForSettings = true }
-                    if leftForSettings && app.applicationState == .active {
-                        do { try await Task.sleep(nanoseconds: 600_000_000) } catch { return }
-                        if app.applicationState == .active && !link.pairConnected {
-                            returnedWithoutPeer = true
-                            link.stop()
-                            return
-                        }
-                    }
-                }
                 if !showingCode, let pin = link.pin {
                     showingCode = true
+                    activity.update("待确认", pin: pin)
+                    NearLog.log("pair", "已生成配对码，后台=\(background)")
                     finishStage()
                     finishStage = timings.start("等待输码和系统确认")
                     progress("切回系统「设置」，仅在刚才选择的 Near 配对请求中输入下方 6 位码。", pin)
@@ -138,17 +152,16 @@ final class NearSelfPair {
         catch {
             if Task.isCancelled { throw CancellationError() }
             if !app.isProtectedDataAvailable { throw NearPhoneFailure("设备已锁定，请解锁后重新配对。") }
-            try checkService()
-            if returnedWithoutPeer {
-                throw NearPhoneFailure("未收到系统连接。请确认 Near 本地网络权限，连上 Wi-Fi 后重试并点选当次的 Near 配对项。")
-            }
-            if showingCode { throw NearPhoneFailure("输码或系统确认未完成，本次配对码已失效。") }
-            if link.pairConnected { throw NearPhoneFailure("已收到连接，但配对协商失败。请在 Near 本页重新发起配对。") }
+            NearLog.log("pair", "配对未完成，握手=\(link.pairConnected) 已显示码=\(showingCode) 后台=\(wasInBackground)")
+            if !link.pairConnected || stopped { try checkService() }
             throw error
         }
         poll.cancel()
+        activity.end()
         defer { record.resetBytes(in: 0..<record.count) }
-        try checkService()
+        // 已完成系统确认后，Bonjour 的迟到错误不能丢掉已批准的记录。
+        try Task.checkCancellation()
+        if stopped { try checkService() }
         guard pairing === link, app.isProtectedDataAvailable else { throw CancellationError() }
         finishStage()
         finishStage = timings.start("保存配对记录")

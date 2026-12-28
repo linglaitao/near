@@ -24,6 +24,7 @@ struct NearApp: App {
         // 超时，删了重装也还是）。`AVSpeechSynthesizer` 同理，回调也得有 runloop。
         // App.init 本来在主线程，但不赌，显式挪过去
         DispatchQueue.main.async {
+            NearPairActivity.clearOrphans()
             _ = NearLocationProbe.shared
             _ = NearSpeaker.shared
         }

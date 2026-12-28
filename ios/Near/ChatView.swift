@@ -3389,14 +3389,14 @@ struct ChatView: View {
                 .padding(.horizontal, studioTheme ? 7 : 0)
                 .background { if studioTheme { StudioPanel(recessed: true) } }
 
-            // 语音输入：点一下开听（中文），**再点一下 = 这句说完了 → 收尾并发送**
+            // 单发第二次点击只结束录音，再次点击可取消推理。
             // 连发模式下再点是停掉
             Button {
                 Haptics.select()
                 if ear.isListening {
                     if ear.continuous { store.stopContinuousVoice() } else { ear.endUtterance() }
                 } else {
-                    // 听到一半的字直接填进输入框（跟打字一样），说完再点一下发
+                    // 单发只改本会话的原草稿。识别完成后由用户确认文字、附件并发送。
                     let generation = store.sessionGeneration
                     let draft = store.input
                     var lastWritten = draft
@@ -3413,7 +3413,7 @@ struct ChatView: View {
                     }, onDone: { text in
                         guard generation == store.sessionGeneration else { return }
                         guard store.input == lastWritten else {
-                            pushToast("输入框已编辑，未覆盖或自动发送")
+                            pushToast("输入框已编辑，已保留修改")
                             return
                         }
                         let text = draft + text
@@ -3421,12 +3421,8 @@ struct ChatView: View {
                         let recording = ear.recordingID
                         DispatchQueue.main.async {
                             guard recording == ear.recordingID, generation == store.sessionGeneration else { return }
-                            guard store.input == text else { pushToast("文字已修改，未自动发送"); return }
-                            guard !sendBlocked else {
-                                pushToast("已识别，连接暂不可用。文字已保留，请稍后发送")
-                                return
-                            }
-                            sendWithAttachments()
+                            guard store.input == text else { return }
+                            pushToast("听写已填入，可编辑后发送")
                         }
                     })
                 }
@@ -3438,7 +3434,7 @@ struct ChatView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle(feedback: false))
-            .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.finishing ? "取消发送" : (ear.isListening ? "说完了，发送" : "语音输入")))
+            .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.finishing ? "取消识别" : (ear.isListening ? "结束录音并填入文字" : "离线语音输入")))
 
             TaskPiPButton(busy: store.busy) { store.approvalNotice = $0 }
 

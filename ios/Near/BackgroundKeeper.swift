@@ -19,6 +19,13 @@ final class BackgroundKeeper {
     private var startedAt: Date?
     private var silent: AVAudioPlayer?
     private var busy = false
+    private var pairing = false
+
+    // 配对等待设置页确认的窗口独立于聊天轮次；沿用录音、朗读和音乐的优先级。
+    @MainActor func setPairing(_ active: Bool) {
+        pairing = active
+        syncSilent()
+    }
     private var recording = false
     private var speaking = false
     private var music = false
@@ -104,7 +111,7 @@ final class BackgroundKeeper {
     private func syncSilent() {
         guard !recording, !speaking, !music else { stopSilent(); return }
         let inBackground = UIApplication.shared.applicationState != .active
-        if (busy || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
+        if (busy || pairing || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
         // 先尝试恢复需要的静音循环。启动失败或回到前台时也走同一条释放路径。
         guard sessionActive, silent == nil, !pictureInPicture else { return }
         do {

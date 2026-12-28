@@ -30,6 +30,10 @@ targets:
       - path: Near
       - path: Native/idevice-license.txt
         buildPhase: resources
+      # scripts/prepare_offline_asr.sh 生成，本机听写无需系统听写服务或首次联网。
+      - path: OfflineASR/OfflineSpeech
+        type: folder
+        buildPhase: resources
       # 灵动岛 / 小组件共用的数据契约（NearActivityAttributes）——
       # 主 target 和 NearWidget 都编这一份，不然 ActivityKit 认不出同一条活动
       - path: Shared
@@ -48,6 +52,7 @@ targets:
         type: folder
         buildPhase: resources
     preBuildScripts:
+      # 直接使用 Tokio 已依赖的 socket2，在同一临时端口接收本机 IPv4 和 IPv6。
       - name: Build NearDevice
         basedOnDependencyAnalysis: false
         script: |
@@ -91,12 +96,15 @@ targets:
       - target: NearTunnel
         embed: true
       - sdk: NetworkExtension.framework
+      - sdk: Accelerate.framework
+      - sdk: libc++.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app
         "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": "$(inherited) NEAR_DIRECT"
         "SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]": Native/NearDevice.h
-        "OTHER_LDFLAGS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/Native/target/aarch64-apple-ios/release/libnear_device.a"'
+        "HEADER_SEARCH_PATHS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/OfflineASR/include"'
+        "OTHER_LDFLAGS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/Native/target/aarch64-apple-ios/release/libnear_device.a" "$(SRCROOT)/OfflineASR/libNearWhisper.a"'
         INFOPLIST_FILE: Near/Info.plist
         # App Group：自签时如果描述文件里没勾，重签会把它剥掉（不报错）。
         # 装上后「设置 → 能力 → 系统权限」底部那行会如实说有没有

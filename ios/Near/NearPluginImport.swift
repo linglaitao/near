@@ -143,14 +143,22 @@ final class NearPluginImport: ObservableObject {
         let client = installing ? installClient : (method == "listBundles" ? bundleClient : EngineState.shared.httpClient)
         let reply: EngineHTTPClient.Reply
         do {
-            reply = try await client.call(
-                base: base, token: token, endpoint: "pluginManager/" + method, args: args
-            )
+            // 限制整次 RPC（包括握手和重新认证），不能让两次 240 秒资源超时串起来。
+            let seconds: UInt64 = method == "installBundle" ? 45 : 15
+            reply = try await PluginRead.bounded(method, seconds: seconds, timeout: URLError(.timedOut)) {
+                try await client.call(
+                    base: base, token: token, endpoint: "pluginManager/" + method, args: args
+                )
+            }
         } catch let error as URLError {
             try Task.checkCancellation()
+            NearLog.log("plugin", "\(method) 网络错误 \(error.code.rawValue)")
             NearEngine.shared.recheck()
             if method == "installBundle", (error.code == .timedOut || error.code == .networkConnectionLost) {
                 throw error
+            }
+            if method == "waitForInstall" {
+                throw EngineStateFailure("引擎尚未确认安装结果，任务可能仍在执行。请稍后刷新清单，勿重复提交。")
             }
             throw EngineStateFailure(EngineConnectionIssue.describe(error, base: base))
         }
@@ -165,7 +173,6 @@ final class NearPluginImport: ObservableObject {
         // 快速退出再进入时，旧页面的 .task 可能尚未退出。新页面可以接管读取，不能打断安装。
         guard progress == nil else { return }
         bundleTarget = nil
-        report = nil
         await reload()
     }
 
@@ -233,7 +240,9 @@ final class NearPluginImport: ObservableObject {
         bundleTarget = nil
         report = nil
         startedAt = Date()
-        progress = "已复制，等待引擎解包、校验清单并安装依赖"
+        progress = "等待引擎解包、校验并安装依赖，45 秒未返回将核对进度"
+        failed = false
+        NearLog.log("plugin", "提交本地安装，启用=\(enable)")
         refreshID = nil
         NearPluginList.shared.invalidateRead()
         var stage = "引擎安装"
@@ -255,13 +264,14 @@ final class NearPluginImport: ObservableObject {
                     throw EngineStateFailure("引擎已重启，请刷新清单确认结果")
                 }
                 stage = "核对安装结果"
-                progress = "正在向引擎核对安装结果"
+                progress = "正在核对原安装请求，最多等待 15 秒，不会重复安装"
                 answer = try await request("waitForInstall", ["requestId": id])
                 guard !(answer is NSNull) else {
                     throw EngineStateFailure("请求已结束，未收到结果，请检查下方安装包清单")
                 }
             }
             var restart = try Self.needsRestart(answer)
+            NearLog.log("plugin", "引擎已返回安装回执")
             guard let receipt = answer as? [String: Any], let name = receipt["bundle"] as? String,
                   !name.isEmpty else { throw EngineStateFailure("引擎未返回安装包名，请刷新清单确认") }
             bundleTarget = name
@@ -283,16 +293,19 @@ final class NearPluginImport: ObservableObject {
             stage = "已安装「\(name)」，核对插件状态"
             let status = try await pluginStatus(current, restart: restart)
             report = "已安装「\(name)」 · " + status
+            NearLog.log("plugin", "安装回读完成")
             failed = false
         } catch {
             if !Task.isCancelled {
                 report = stage + "失败 · " + error.localizedDescription
+                NearLog.log("plugin", "安装未确认，已取得包名=\(bundleTarget != nil)")
                 failed = true
             }
         }
-        await PluginStaging.remove(path)
         progress = nil
         startedAt = nil
+        await PluginStaging.remove(path)
+        guard progress == nil else { return }
         guard !Task.isCancelled else { return }
         if failed { await reload() }
     }

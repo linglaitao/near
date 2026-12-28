@@ -3,6 +3,7 @@
 #include <stdint.h>
 #ifdef __OBJC__
 #import "../Near/NearLocalServices.h"
+#import "../Near/NearWhisper.h"
 #endif
 
 typedef struct NearDeviceHandle NearDeviceHandle;

@@ -10,5 +10,6 @@ struct NearWidgetBundle: WidgetBundle {
     var body: some Widget {
         NearStatusWidget()
         NearLiveActivityWidget()
+        NearPairWidget()
     }
 }

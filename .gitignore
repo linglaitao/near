@@ -37,3 +37,4 @@ tools/.git-msg.txt
 # 每趟构建都会变，提交上去就是每轮一条纯噪声 diff
 .build-step.log
 .build-step*.log
+/ios/OfflineASR/

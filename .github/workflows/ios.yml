@@ -30,8 +30,14 @@ jobs:
       - name: 把网页资源拷进工程
         run: |
           mkdir -p ios/Resources/web
-          cp -R models dsh-whale-girl-live2d design ios/Resources/web/
-          cp *.html *.js ios/Resources/web/ 2>/dev/null || true
+          # 保留 ios 自带的角色清单、模型和贴图。根目录网页另用一套资源，重复打包约多 25 MB。
+          mkdir -p ios/Resources/web/dsh-whale-girl-live2d/assets
+          cp -R dsh-whale-girl-live2d/assets/vendor ios/Resources/web/dsh-whale-girl-live2d/assets/
+          cp -R design ios/Resources/web/
+          for file in *.html *.js; do
+            if [[ "$file" != characters.js ]]; then cp "$file" ios/Resources/web/; fi
+          done
+          node tools/studio-check.mjs
           rm -f ios/Resources/web/server.mjs
           du -sh ios/Resources/web
           ls ios/Resources/web
@@ -55,6 +61,9 @@ jobs:
 
       - name: 装 XcodeGen
         run: brew install xcodegen
+
+      - name: 校验离线中文模型并编译 whisper.cpp
+        run: bash scripts/prepare_offline_asr.sh
 
       - name: 写入构建版本并为本机分发加密 DeepSeek 密钥
         env:
@@ -136,6 +145,7 @@ jobs:
           ls -lh Near-unsigned.ipa
           python3 ../tools/owner_ipa.py verify Near/Info.plist Near-unsigned.ipa
           python3 ../scripts/check_ios_targets.py Near-unsigned.ipa
+          python3 ../scripts/check_offline_asr.py Near-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:

@@ -53,7 +53,7 @@ struct NearTunnelPanel: View {
                     let title = UIDevice.current.userInterfaceIdiom == .pad ? "配对这台 iPad" : "配对这台 iPhone"
                     Button(title) { tunnel.pair() }
                         .buttonStyle(.borderedProminent)
-                    Text("先打开系统「设置 → 隐私与安全性 → 开发者模式」，再回 Near 点「\(title)」。允许本地网络后，请在 12 秒内回设置点选 Near。配对期间局域网可见临时名称，仅接收这台设备的连接。")
+                    Text("先打开系统「设置 → 隐私与安全性 → 开发者模式」，再回 Near 点「\(title)」。允许本地网络后，请在 30 秒内回设置点选 Near。配对期间局域网可见临时名称，仅接收这台设备的连接。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("本机无线首配需要 iOS 或 iPadOS 27 及以上版本。")
@@ -158,6 +158,7 @@ final class NearTunnelCheck: ObservableObject {
                 let elapsed = NearPhoneTimings.shared.start("首次配对（含等待批准）")
                 defer { elapsed() }
                 try await service.pair(on: device) { [weak self] message, code in
+                    guard !Task.isCancelled else { return }
                     self?.pin = code
                     self?.note = message
                 }

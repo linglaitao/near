@@ -1,11 +1,12 @@
 import Foundation
 import Combine
 
-/// 清单只读。总时限覆盖握手、401 后重握、回包和解析，不能等不响应取消的请求退出。
+/// 总时限覆盖握手、401 后重握、回包和解析，不能等不响应取消的请求退出。
+/// 写入超时只结束本地等待，调用方用原 requestId 查结果，绝不自动重发。
 /// 只有消费结果的一方能写 UI，迟到的回包在已结束的流上直接丢弃。
 enum PluginRead {
     @MainActor
-    static func bounded<Value>(_ name: String, seconds: UInt64 = 6,
+    static func bounded<Value>(_ name: String, seconds: UInt64 = 6, timeout: Error? = nil,
                                _ action: @escaping @MainActor () async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
         let stream = AsyncThrowingStream<Value, Error> { output in
@@ -21,7 +22,7 @@ enum PluginRead {
             let timer = Task {
                 do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
                 catch { return }
-                output.finish(throwing: EngineStateFailure("\(name)读取超过 \(seconds) 秒，请检查引擎后重试"))
+                output.finish(throwing: timeout ?? EngineStateFailure("\(name)读取超过 \(seconds) 秒，请检查引擎后重试"))
             }
             output.onTermination = { _ in request.cancel(); timer.cancel() }
         }

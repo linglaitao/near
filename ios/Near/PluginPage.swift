@@ -14,7 +14,13 @@ struct PluginPage: View {
     @ObservedObject private var list = NearPluginList.shared
     @ObservedObject private var installer = NearPluginImport.shared
     @ObservedObject private var engine = NearEngine.shared
-    @State private var picking = false
+    private enum Source: String, Identifiable {
+        case zip, folder
+        var id: String { rawValue }
+        // 有的文件提供商把 .zip 标成 data。只在文件入口放宽类型，暂存时仍检查后缀。
+        var types: [UTType] { self == .zip ? [.zip, .archive, .data] : [.folder] }
+    }
+    @State private var picking: Source?
     @State private var copyStart = Date()
     @State private var selected: URL?
     @State private var staged: URL?
@@ -74,15 +80,15 @@ struct PluginPage: View {
             footer
         }
         .padding(.top, 16)
-        // 固定一组类型，避免文件夹模式将同屏的 ZIP 全部置灰。只有文件提供商的回调能判断交付结果。
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .archive, .data, .folder]) { result in
-            switch result {
-            case .success(let url):
+        // 每次新建原生选择器，不复用上次的目录模式。文件和目录都用原址授权，交给暂存层限量复制。
+        .sheet(item: $picking) { source in
+            AttachmentPicker(types: source.types, asCopy: false, multiple: false) { urls in
+                picking = nil
+                guard let url = urls.first, selected == nil else { return }
                 copyStart = Date()
                 selected = url
-            case .failure(let error):
-                importError = "选择插件失败 · " + error.localizedDescription
-            }
+                NearLog.log("plugin", "文件提供商已交付 \(source.rawValue)")
+            }.ignoresSafeArea()
         }
         .task(id: engine.baseUrl) { await installer.refresh() }
         .task(id: selected) {
@@ -94,9 +100,11 @@ struct PluginPage: View {
                     return
                 }
                 staged = copy
+                NearLog.log("plugin", "插件已暂存")
             } catch {
                 guard !Task.isCancelled, selected == url else { return }
                 importError = "读取或复制「\(url.lastPathComponent)」失败 · " + error.localizedDescription
+                NearLog.log("plugin", "暂存失败 \((error as NSError).code)")
                 selected = nil
             }
         }
@@ -105,9 +113,10 @@ struct PluginPage: View {
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
             guard !Task.isCancelled, selected == url, staged == nil else { return }
             importError = "等待文件提供商超过 30 秒，请先下载到本机再选择。"
+            NearLog.log("plugin", "文件提供商超时")
             discardSelection()
         }
-        .onDisappear { discardSelection() }
+        .onDisappear { if picking == nil { discardSelection() } }
     }
 
     private var lockFeedback: (() -> Void)? {
@@ -139,10 +148,9 @@ struct PluginPage: View {
     }
 
     private func install(enable: Bool) {
-        guard let copy = staged, installer.progress == nil else {
-            importError = installer.progress ?? "尚未复制完成，请稍候"
-            return
-        }
+        if let progress = installer.progress { toast(progress); return }
+        guard savingId == nil else { toast("正在切换插件，请稍候再安装"); return }
+        guard let copy = staged else { importError = "尚未复制完成，请稍候"; return }
         guard engine.phase == .running, engine.baseUrl != nil, engine.token != nil else {
             importError = "文件已保留，等引擎就绪后再点安装。" + (engine.lastError ?? engine.phase.label)
             return
@@ -184,14 +192,23 @@ struct PluginPage: View {
                 .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
                 .foregroundStyle(Palette.ink)
             if selected == nil {
-                Button {
-                    importError = nil
-                    picking = true
-                } label: {
-                    Label("选择 ZIP 文件或插件文件夹", systemImage: "folder.badge.plus")
-                        .font(.body).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                HStack {
+                    Button {
+                        importError = nil
+                        picking = .zip
+                    } label: {
+                        Label("选择 ZIP", systemImage: "doc.zipper")
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                    Button {
+                        importError = nil
+                        picking = .folder
+                    } label: {
+                        Label("选文件夹", systemImage: "folder")
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
                 }
+                .font(.subheadline)
                 .buttonStyle(.borderedProminent)
                 .tint(Palette.ink)
             }
@@ -206,7 +223,6 @@ struct PluginPage: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(Palette.ink)
-                    .disabled(savingId != nil || installer.progress != nil)
                     if let progress = installer.progress { Text(progress) }
                     Button("取消", role: .cancel) { importError = nil; discardSelection() }
                 } else {
@@ -234,7 +250,7 @@ struct PluginPage: View {
                 Text(report).foregroundStyle(installer.failed ? Palette.failDeep : Palette.ink)
                     .textSelection(.enabled)
             }
-            Text("选中 ZIP，或进入含 package.json 的文件夹后点右上角「打开」。")
+            Text("压缩包请用「选择 ZIP」。已解压请用「选文件夹」，进入含 package.json 的目录后点「打开」。")
             Text("纯 JS 插件的 package.json 需声明 dsh.bundle.patch。压缩前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
         }
         .font(VisualTheme.isStudio ? .studio() : .system(.caption))

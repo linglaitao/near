@@ -86,7 +86,9 @@ final class NearDeviceLink: @unchecked Sendable {
         case 13: return CancellationError()
         case 14: return NearPhoneFailure("本机连接正忙。")
         case 15: return NearPhoneFailure("系统屏幕会话未建立或已中断，触控不可用。")
-        case 16: return NearPhoneFailure("12 秒内未收到配对连接，已撤下本次服务。请检查本地网络权限，连接 Wi-Fi 并提前打开开发者模式页面，重新发起后点选新出现的 Near 设备。")
+        case 16: return NearPhoneFailure("30 秒内未收到本机配对请求。请检查本地网络权限，连接 Wi-Fi 后重新发起并点选新出现的 Near。")
+        case 17: return NearPhoneFailure("收到本机请求，但在生成配对码前握手中断。请重新发起配对。")
+        case 18: return NearPhoneFailure("配对码已生成，但输码或系统确认未完成。请重新发起，旧码已失效。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }

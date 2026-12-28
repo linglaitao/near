@@ -50,8 +50,10 @@ enum NearFileImport {
     }
 }
 
-private struct AttachmentPicker: UIViewControllerRepresentable {
+struct AttachmentPicker: UIViewControllerRepresentable {
     let types: [UTType]
+    var asCopy = true
+    var multiple = true
     let finish: ([URL]) -> Void
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
@@ -65,8 +67,8 @@ private struct AttachmentPicker: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-        picker.allowsMultipleSelection = true
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
+        picker.allowsMultipleSelection = multiple
         picker.delegate = context.coordinator
         return picker
     }

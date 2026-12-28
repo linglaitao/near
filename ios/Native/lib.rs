@@ -39,6 +39,8 @@ enum Fault {
     Busy,
     Video,
     NoPairPeer,
+    Handshake,
+    Confirmation,
 }
 type Result<T> = std::result::Result<T, Fault>;
 enum State {
