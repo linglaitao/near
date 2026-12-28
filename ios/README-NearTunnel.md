@@ -26,7 +26,7 @@
 
 ## 默认工程手工验收
 
-1. 使用已开开发者模式、解锁且连接可信 Wi-Fi 的 iOS 27 真机。先断开正在使用的 VPN，测试可能取代它。若局域网本身使用 10.7.0.1，先换网络。
+1. 使用已开开发者模式、解锁的真机。分别在只开 5G、离线和 Wi-Fi 切换到 5G 时验证。测试可能取代现用 VPN。
 2. 构建端在 ios 下执行 `xcodegen generate`，选择 Near scheme。现有 CI 使用 Xcode 26 和无签名构建。检查包内 `Payload/Near.app/PlugIns/NearTunnel.appex` 与 NearWidget.appex 同时存在。现有 CI 只检查主 Info.plist，未验证扩展或运行权限。
 3. 主 App 和扩展分别注册显式 App ID，默认 com.near.app 与 com.near.app.NearTunnel。为两者开启 Network Extensions 的 Packet Tunnel，重新生成匹配同一团队的描述文件。若重签修改主 ID，扩展 ID 也必须使用新主 ID 加 .NearTunnel。逐个签扩展，最后签主 App。检查实际签名与 embedded.mobileprovision 的权限均含 packet-tunnel-provider。证书面板开关无法证明重签保留权限。
 4. 在手机打开「设置 → 能力 → 操控手机 → 测试 VPN 端口」，允许 VPN 配置及系统请求的本地网络权限。观察 VPN、扩展就绪、TCP 分阶段提示。其他服务也可能占用该端口，成功不代表配对或 RSD 可用。拒绝授权、开发者模式关闭和端口变动都要检查，不能误报成功。
@@ -46,8 +46,8 @@ xcodegen generate
 
 ### 连接与操控
 
-1. 在设置 → 操控手机点「配对这台 iPhone」。NearSelfPair 读取 en0 的本机 IPv4，Native/Pair.rs 只监听这个地址并检查连接双方。Bonjour 发布 `_remotepairing-pairable-host._tcp`。到系统开发者模式界面批准 Near，出现验证码提示时回到 Near 查看六位码。切设置期间 iOS 可能提前挂起 App，接受连接及授权最长 75 秒。仅在获得有效对端记录后由 NearPairStore 写入解锁时可读、本机专用的 Keychain 条目。取消、锁屏或超时停止发布。删除本地记录不会撤销系统授权。
-2. 点「连接本机并开启屏幕会话」。从 `_remotepairing._tcp` 找出地址属于本机的唯一动态端口。仅在临时 VPN 上连接 10.7.0.1。Native/Reach.rs 使用已有记录验证 RemotePairing，验证后协商第二端口，再由扩展放行。TLS-PSK 隧道按返回的 MTU 设置 MSS，连接返回的 server_rsd_port 完成 RsdHandshake。只读检查 Personalized 开发者镜像签名，缺失或无法确认会停止，不向 Apple 请求个性化签发。
+1. 在设置 → 操控手机点「配对这台 iPhone」。`NearLocalServices` 通过 [DNS-SD LocalOnly](https://github.com/apple-oss-distributions/mDNSResponder/blob/main/mDNSShared/dns_sd.h) 向本机发布 `_remotepairing-pairable-host._tcp`，目标为 `localhost.`。`Native/Pair.rs` 仅监听 127.0.0.1 并核对连接双方。到开发者模式界面批准 Near，按提示回到 Near 查看六位码。授权最长 75 秒，切换到设置期间 iOS 可能提前挂起 App。只有有效的对端记录可写入解锁时可读、本机专用的钥匙串。取消、锁屏或超时停止发布。删除本地记录不会撤销系统授权。
+2. 点「连接本机并开启屏幕会话」。本机查找 `_remotepairing._tcp`，有多个候选或权限被拒时停止。无公告时只尝试本机诊断端口 49152。`Native/Reach.rs` 绑定隧道 10.7.0.2，仅连接 10.7.0.1。必须验证配对记录，再协商第二端口并由扩展放行。建立 TLS-PSK 隧道后按返回的 MTU 设置 MSS，通过 server_rsd_port 完成 RSD 握手。只读检查开发者支持镜像，缺失或无法确认则停止。系统是否会显示本机配对邀请、是否提供服务以及无 Wi-Fi 的全流程仍需真机验证。
 3. 通过 com.apple.coredevice.deviceinfo 的 getdisplayinfo 校验唯一活动内屏、uniqueId、原生像素和方向。Native/Input.rs 预热 Universal HID，按屏幕 ID 匹配触摸面，复用同一连接串行发送按下和抬起。Native/Capture.rs 经 com.apple.coredevice.screencaptureservice 获取该屏幕的 PNG。NearDirectControl 核对 UIKit 点尺寸与原生比例并处理方向。字段未知或匹配不唯一时拒绝操作。
 4. 只允许解锁且 Near 是唯一活动前台。返回聊天保留连接，离开活动前台、手动断开或满 15 分钟结束。本机验证、显示器、截图服务和 HID 在连接内复用。触控所需视频仅在本机接收并丢弃，预热失败时仍可截图和输入。截图前后校验屏幕，合并重叠请求，原向 PNG 直接落盘。点击、长按、滑动和普通文本框输入各消耗一个 30 秒内的一次性帧。整段滑动一次交给原生层，整段文字一次插入，不重放未知结果。
 5. 在「本机耗时」复制报告。首次配对含人工确认，连接含发现、VPN、配对验证、RSD 和预热。截图总计含两次屏幕检查、传输、转向和写盘。手势总计含操作前检查和指定持续时间。每项显示最近一次、样本数、P50 和 P95，保留最近 60 次，含失败和取消。真机测量前没有延迟结论。

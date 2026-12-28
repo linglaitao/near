@@ -17,7 +17,8 @@ pub async fn prepare(ip: &[u8]) -> Result<(Offer, Vec<u8>)> {
     let address = IpAddr::V4(Ipv4Addr::from(
         <[u8; 4]>::try_from(ip).map_err(|_| Fault::Invalid)?,
     ));
-    if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
+    // The DNS-SD offer targets localhost. Never listen on cellular, LAN or wildcard.
+    if address != IpAddr::V4(Ipv4Addr::LOCALHOST) {
         return Err(Fault::Invalid);
     }
     let listener = TcpListener::bind((address, 0))
@@ -80,5 +81,21 @@ impl Offer {
             return Err(Fault::Record);
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pairing_is_local_only() {
+        for ip in [[0, 0, 0, 0], [10, 7, 0, 2], [192, 168, 1, 2], [127, 0, 0, 2]] {
+            assert!(matches!(prepare(&ip).await, Err(Fault::Invalid)));
+        }
+        let (offer, _) = prepare(&Ipv4Addr::LOCALHOST.octets()).await.unwrap();
+        let address = offer.listener.local_addr().unwrap();
+        assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(address.port(), 0);
     }
 }

@@ -77,9 +77,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // **比服务端的 5 秒短。** 这一条是关键：让池子先丢掉可能已死的连接
         cfg.httpMaximumConnectionsPerHost = 4
         cfg.httpShouldUsePipelining = false
-        cfg.httpCookieStorage = HTTPCookieStorage.shared
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieAcceptPolicy = .always
+        // 动态端口共用同一个 host，旧端口的 cookie 不能混入新握手。
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
         // iOS 13+ 可用：给连接加保活探测，免得拿到半死的连接
         cfg.httpAdditionalHeaders = ["Connection": "keep-alive"]
         // **必须挂这个 delegate。** 不挂的话 `/connect` 那条 302 会被自动跟随，
@@ -144,10 +144,12 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     }
 
     @Published private(set) var connection: ConnectionState = .offline
+    @Published private(set) var connectionIssue: String?
 
     private func setConnection(_ s: ConnectionState) {
         onMain { [weak self] in
             guard let self else { return }
+            if s == .connected, self.connectionIssue != nil { self.connectionIssue = nil }
             if self.connection != s {
                 self.connection = s
                 NearLog.log("conn", "state -> \(s.label)")
@@ -666,8 +668,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     /// 断线重连出来的那条读循环（空闲期只吃 `$events` 帧）
     private var idlePump: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
-    /// 重连最多试几次。次数用完就老实说「断开」，不再狂连
-    private static let reconnectLimit = 5
+    private var probeID: UUID?
     /// 兜底轮询「从没见过 running、也一条记录没取到」最多空转几轮。
     ///
     /// 4 轮 × 6.5 秒 ≈ 26 秒 —— 短回复（1.5 秒内跑完）、或者 sendFrame
@@ -755,6 +756,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
+        req.timeoutInterval = 6
         // 别让缓存把上一次的 302 拿回来
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let (_, resp) = try await session.data(for: req)
@@ -777,6 +779,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             throw EngineChatError.badResponse
         }
 
+        try Task.checkCancellation()
+        guard target?.base == t.base, target?.token == t.token else { throw EngineChatError.notRunning }
         authCookie = cookie
         boundAuth = stamp
     }
@@ -798,9 +802,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     private func cookieHeader(for url: URL) -> String {
         _ = url
-        if !authCookie.isEmpty { return authCookie }
-        let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
-        return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        return authCookie
     }
 
     // MARK: - 一元调用
@@ -1463,6 +1465,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         //
         // 现在把「握手」钉在「建 socket」里，谁也没法让它们分家
         try await handshake(t, force: true)
+        try Task.checkCancellation()
 
         var ws = t.base
         if ws.hasPrefix("https://") {
@@ -1472,6 +1475,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
         guard let url = URL(string: "\(ws)/api/remote.mux") else { throw EngineChatError.badBase }
         var req = URLRequest(url: url)
+        req.timeoutInterval = 10
         let ck = cookieHeader(for: url)
         if !ck.isEmpty { req.setValue(ck, forHTTPHeaderField: "Cookie") }
         let task = session.webSocketTask(with: req)
@@ -1526,7 +1530,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     /// 关 socket。返回关之前那个代数 —— 收尾时拿它判断「我关的是不是我自己那条」
     @discardableResult
-    private func closeSocket() async -> Int {
+    private func closeSocket() -> Int {
         observer?.cancel()
         observer = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -2707,6 +2711,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     /// 引擎停了 / 出错了。把通道收干净，别留着一条半死的 socket
     func disconnect() {
+        stopPollBackup()
+        probeID = nil
+        onMain { [weak self] in self?.connectionIssue = nil }
         reconnectTask?.cancel()
         reconnectTask = nil
         approvalTimer?.cancel()
@@ -2717,12 +2724,6 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         idlePump = nil
         observeTask?.cancel()
         observeTask = nil
-        // **兜底轮询也得停。** 原来这里漏了它 —— 引擎被停/重启时 phase 变 idle
-        // → 走进来，而 `session/wait` 那条循环还在跑，每 1.5 秒一次全失败，
-        // 每次 `recordUnknown("wait/retry")`。100 格未知缓冲被它刷满，
-        // 真正的问题（为什么空白）就被淹掉了 —— 这是「查不出原因」的元凶之一。
-        // 鱼袋的 `stop()` 也是把等待声明逐个 cancel 的
-        stopPollBackup()
         onMain { [weak self] in
             self?.approval = nil
             self?.approvalNotice = nil
@@ -2730,103 +2731,110 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         }
         Task { @MainActor in NearJobs.shared.clear() }
         setConnection(.offline)
-        Task { await closeSocket() }
+        closeSocket()
     }
 
-    /// 隔空把连接推一下（给「重新连接」按钮用）
-    ///
-    /// **主人的动作优先于所有守卫。** 以前这里直接调 `connect()`，而
-    /// `connect()` 开头那句 `if streaming { return }` 会把死锁状态下的
-    /// 重连请求一起拦掉 —— 按钮点了等于没点。现在先清掉这一层的锁：
-    /// 用户明确说要重连，就不接受「有轮次在跑」这种拒绝
+    // 切网和回前台只唤醒连接，不用公网路径状态决定本机服务是否可用。
+    func checkConnection() {
+        NearEngine.shared.recheck()
+        guard target != nil else { return }
+        guard let current = socket, current.state == .running, channelLive || streaming else {
+            if streaming { return } // 建连或换流途中，由当前轮次负责收尾
+            if reconnectTask != nil { retryConnect() } else { connect() }
+            return
+        }
+        let id = UUID()
+        probeID = id
+        let finish: (Error?) -> Void = { [weak self, weak current] error in
+            DispatchQueue.main.async {
+                guard let self, let current, self.probeID == id else { return }
+                self.probeID = nil
+                guard self.socket === current, let error else { return }
+                self.connectionIssue = EngineConnectionIssue.describe(error, base: self.target?.base)
+                if self.streaming {
+                    // 唤醒现有 readLoop 走原收尾流程，不抢它的订阅或重放消息。
+                    current.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+                self.retryConnect()
+            }
+        }
+        current.sendPing(pongReceiveHandler: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { finish(URLError(.timedOut)) }
+    }
+
     func retryConnect() {
+        NearEngine.shared.recheck()
         reconnectTask?.cancel()
         reconnectTask = nil
         streaming = false
+        stopIdlePump()
         connect()
     }
 
-    /// 断线之后按 1 / 2 / 4 / 8 / 16 秒退避重连，最多 5 次。
-    /// 用完就置 `offline`，不再循环狂连 —— 狂连只会把日志刷满、把 CPU 烧掉
+    /// 首次立即握手，之后按 1、2、4、8、16、30 秒退避，后台暂停新尝试。
     private func scheduleReconnect() {
-        guard reconnectTask == nil else { return }
-        NearLog.log("conn", "scheduleReconnect start")
-        reconnectTask = Task { [weak self] in
-            for attempt in 1...Self.reconnectLimit {
-                guard let self else { return }
-                if Task.isCancelled { return }
-                if attempt > 1 { self.setConnection(.reconnecting(attempt: attempt)) }
-                if await self.reconnectOnce() {
-                    NearLog.log("conn", "reconnect ok attempt=\(attempt)")
-                    self.onMain { self.reconnectTask = nil }
+        guard Thread.isMainThread else {
+            onMain { [weak self] in self?.scheduleReconnect() }
+            return
+        }
+        guard reconnectTask == nil, target != nil, !streaming else { return }
+        reconnectTask = Task { @MainActor [weak self] in
+            var attempt = 0
+            while let self, !Task.isCancelled {
+                guard self.target != nil, !self.streaming else {
+                    self.reconnectTask = nil
+                    return
+                }
+                if attempt > 0, !AppVisibility.isForeground {
+                    do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                    continue
+                }
+                attempt += 1
+                let ok = await self.reconnectOnce()
+                guard !Task.isCancelled else { return }
+                if self.streaming {
+                    self.reconnectTask = nil
+                    return
+                }
+                if ok {
+                    self.reconnectTask = nil
                     self.startIdlePump()
                     return
                 }
-                if Task.isCancelled { return }
-                let wait = UInt64(1 << min(4, attempt - 1)) * 1_000_000_000
-                try? await Task.sleep(nanoseconds: wait)
+                NearEngine.shared.recheck()
+                self.setConnection(.reconnecting(attempt: attempt))
+                let seconds = min(30, 1 << min(5, attempt - 1))
+                do { try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) }
+                catch { return }
             }
-            guard let self else { return }
-            NearLog.log("conn", "reconnect gave up after \(Self.reconnectLimit) attempts")
-            self.setConnection(.offline)
-            self.onMain { self.reconnectTask = nil }
         }
     }
 
+    @MainActor
     private func reconnectOnce() async -> Bool {
         guard let t = target else { return false }
         do {
-            // 顺序同 `stream()`：先停泵（它会顺手关掉旧 socket），
-            // 再 `openSocket` —— 那里面自己会握一次新手，cookie 一定是活的
             stopIdlePump()
             try await openSocket(t)
-            // **两条流开成功了几条要记账，别一律报 connected。**
-            //
-            // `openSocket` 不验证升级结果（它注释里写了理由：`resume()` 后
-            // state 立刻是 .running，真信号是第一条 send 抛错）。所以这里的
-            // `sendFrame` 就是**唯一能发现「socket 其实是死的」的地方**。
-            // 原来两条都 catch 成 recordUnknown 然后照样 `setConnection(.connected)`——
-            // 界面显示连着、发送按钮可用，可 `session/prompt` 写进死连接、静默失败，
-            // 而 `reconnectTask` 已经清掉了不会再试。表现就是「发出去石沉大海」。
-            var opened = 0
-            do {
-                try await openEventStream()
-                opened += 1
-            } catch {
-                recordUnknown("$events/open", raw: ["error": "\(error)"], note: "重连时事件流没开起来")
-            }
-            // **正文订阅也得补。**
-            //
-            // 这里原来只开了 `$events`（审批），没开 `session/observeEvent`（正文）。
-            // 而 Host 侧 socket 一断就把所有逻辑流 stop 掉了，不会恢复 ——
-            // 于是重连"成功"了，审批能收，正文永远不来。
-            // 这就是「时不时断联」最直观的那种：界面还在、她不说话了
+            try Task.checkCancellation()
+            guard let current = socket, !streaming else { return false }
+            // 必须完成真实发送，resume 后的 .running 本身不能证明 WS 已经升级。
+            try await openEventStream()
+            try Task.checkCancellation()
             if let sid = sessionId, !sid.isEmpty {
-                do {
-                    try await observe(t, sessionId: sid)
-                    opened += 1
-                } catch {
-                    recordUnknown("observe/reopen", raw: ["error": "\(error)"],
-                                  note: "重连时正文订阅没开起来")
-                }
-                // 后台任务名单也得补（socket 断了 Host 把它也停了）
-                do {
-                    try await openJobsStream(t, sessionId: sid)
-                    opened += 1
-                } catch {
-                    recordUnknown("job/list/reopen", raw: ["error": "\(error)"],
-                                  note: "重连时后台任务名单流没开起来")
-                }
+                try await observe(t, sessionId: sid)
+                try Task.checkCancellation()
+                if sessionId == sid { try await openJobsStream(t, sessionId: sid) }
             }
-            if opened == 0 {
-                // 一条都没开成：socket 是死的。**别报 connected** ——
-                // 报 false 让 `scheduleReconnect` 继续退避重试，
-                // 界面上是「重连中」而不是骗人的「已连接」
-                return false
-            }
+            guard !Task.isCancelled, socket === current, target?.base == t.base,
+                  target?.token == t.token, !streaming else { return false }
             setConnection(.connected)
             return true
         } catch {
+            guard !Task.isCancelled, !streaming, target?.base == t.base, target?.token == t.token else { return false }
+            connectionIssue = EngineConnectionIssue.describe(error, base: t.base)
+            closeSocket()
             return false
         }
     }
@@ -2868,8 +2876,13 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                     }
                 } catch {
                     if Task.isCancelled || self.socket !== socket { return }
-                    self.setConnection(.reconnecting(attempt: 1))
-                    self.scheduleReconnect()
+                    self.onMain { [weak self] in
+                        guard let self, self.socket === socket, !self.streaming else { return }
+                        self.connectionIssue = EngineConnectionIssue.describe(error, base: self.target?.base)
+                        self.setConnection(.reconnecting(attempt: 1))
+                        NearEngine.shared.recheck()
+                        self.scheduleReconnect()
+                    }
                     return
                 }
             }

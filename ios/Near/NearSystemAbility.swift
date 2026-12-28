@@ -299,9 +299,17 @@ enum NearNetwork {
         if !started {
             started = true
             monitor.pathUpdateHandler = { p in
+                let newLabel = describe(p)
                 lock.lock()
-                last = describe(p)
+                let changed = last != newLabel
+                last = newLabel
                 lock.unlock()
+                if changed {
+                    DispatchQueue.main.async {
+                        guard AppVisibility.isForeground else { return }
+                        EngineChatService.shared.checkConnection()
+                    }
+                }
             }
             monitor.start(queue: DispatchQueue(label: "near.net.path"))
         }

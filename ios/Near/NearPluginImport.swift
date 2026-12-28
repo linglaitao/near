@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Darwin
 
 /// 选中的文件只在复制期间需要 security scope。JS 后端提交到 profile 后不再链接临时目录。
 enum PluginStaging {
@@ -17,12 +18,18 @@ enum PluginStaging {
             }
         }
         // 与构建时注入的 isNearImport 一致，只传 realpath 下的 $HOME/.plugins/<uuid>[.zip]。
-        let root = URL(fileURLWithPath: home, isDirectory: true)
+        let directoryURL = URL(fileURLWithPath: home, isDirectory: true)
             .deletingLastPathComponent().appendingPathComponent(".plugins", isDirectory: true)
-        try files.createDirectory(at: root, withIntermediateDirectories: true)
-        guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+        try files.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        guard try directoryURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
             throw EngineStateFailure("导入目录不能是符号链接")
         }
+        // 首次选择文件可能早于 .dsh 建立，建好目录后再消除 /var 的别名。
+        var canonical = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(directoryURL.path, &canonical) != nil else {
+            throw EngineStateFailure("无法定位引擎的插件暂存目录")
+        }
+        let root = URL(fileURLWithPath: String(cString: canonical), isDirectory: true)
         var staged: URL?
         var coordinationError: NSError?
         var failure: Error?
@@ -33,7 +40,8 @@ enum PluginStaging {
                 guard directory || url.pathExtension.lowercased() == "zip" else {
                     throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
                 }
-                guard !root.path.hasPrefix(source.resolvingSymlinksInPath().path + "/") else {
+                let origin = source.resolvingSymlinksInPath().path
+                guard root.path != origin, !root.path.hasPrefix(origin + "/") else {
                     throw EngineStateFailure("请选择插件目录，不能选择包含暂存区的上级目录")
                 }
                 let name = UUID().uuidString.lowercased() + (directory ? "" : ".zip")
@@ -131,9 +139,18 @@ final class NearPluginImport: ObservableObject {
         }
         let installing = method == "installBundle" || method == "waitForInstall"
         let client = installing ? installClient : EngineState.shared.httpClient
-        let reply = try await client.call(
-            base: base, token: token, endpoint: "pluginManager/" + method, args: args
-        )
+        let reply: EngineHTTPClient.Reply
+        do {
+            reply = try await client.call(
+                base: base, token: token, endpoint: "pluginManager/" + method, args: args
+            )
+        } catch let error as URLError {
+            NearEngine.shared.recheck()
+            if method == "installBundle", (error.code == .timedOut || error.code == .networkConnectionLost) {
+                throw error
+            }
+            throw EngineStateFailure(EngineConnectionIssue.describe(error, base: base))
+        }
         try Task.checkCancellation()
         guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
             throw EngineStateFailure("引擎已重启，请刷新清单确认结果")
@@ -209,7 +226,7 @@ final class NearPluginImport: ObservableObject {
         }
         bundleTarget = nil
         report = nil
-        progress = "正在安装插件和依赖"
+        progress = "引擎正在校验插件、解包并安装依赖"
         refreshID = nil
         defer { progress = nil }
         var stage = "安装"
@@ -301,9 +318,9 @@ final class NearPluginImport: ObservableObject {
             if let broken = entries.first(where: { $0.isBroken }) {
                 throw EngineStateFailure("「\(broken.displayName)」" + broken.stateLine(expanded: true))
             }
-            if entries.isEmpty { return "安装包已启用，暂未在引擎清单中找到对应的插件" }
+            if entries.isEmpty { throw EngineStateFailure("安装包已启用，但引擎没有登记对应插件，请重启引擎后刷新") }
             if !entries.contains(where: { $0.enabled }) {
-                return "安装包已启用，清单中未见已启用的子插件"
+                throw EngineStateFailure("安装包已启用，子插件仍停用，请检查下方开关和上级分组")
             }
         }
         return status
@@ -332,12 +349,18 @@ final class NearPluginImport: ObservableObject {
     nonisolated static func problem(_ value: Any?) -> String? {
         guard let error = value as? [String: Any] else { return nil }
         let detail = (error["diagnostic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let detail, !detail.isEmpty { return detail }
+        if let detail, !detail.isEmpty {
+            if detail.contains("installation script is unsupported") { return "此插件依赖安装脚本，手机只支持纯 JS 插件" }
+            if detail.contains("ERR_PNPM_META_FETCH_FAIL") { return "下载依赖失败，请检查网络或依赖源" }
+            return detail
+        }
         if let packages = error["incompatible"] as? [[String: Any]], let first = packages.first,
            let name = first["name"] as? String, let runtime = first["runtimeVersion"] as? String {
             return "\(name) 与当前引擎 \(runtime) 不兼容"
         }
         switch error["code"] as? String {
+        case "already-installed": return "同名插件已安装，未覆盖已有文件"
+        case "invalid-spec": return "引擎无法识别插件来源，请重新选择 ZIP 或文件夹"
         case "unsupported-platform": return "此安装包不支持当前平台"
         case "not-bundle": return "未找到有效的插件包配置"
         case "unknown-plugin": return "引擎中找不到此插件，请刷新清单"

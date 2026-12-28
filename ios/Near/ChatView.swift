@@ -3014,6 +3014,7 @@ struct ChatView: View {
     @ViewBuilder
     private var connectionHint: some View {
         let link = store.engineConnection
+        let issue = engine.lastError ?? store.engineConnectionIssue
         // **「停止没送出去」也要说出来。**
         //
         // 那条以前是 `_ = try?`，失败一个字不留：界面显示已停，引擎还在跑工具
@@ -3029,17 +3030,21 @@ struct ChatView: View {
                     .font(.system(.caption2, weight: .semibold))
 
                 Text(link.blocksSending
-                     ? (link == .offline ? "已断开 · \(link.detail)" : "\(link.label)…")
+                     ? (issue.map { "\(link.label) · \($0)" } ?? link.detail)
                      : "停止没送出去：\(cancelFail ?? "")。引擎那边可能还在跑。")
                     .font(.system(.caption2))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if link == .offline {
+                if link == .offline || store.engineConnectionIssue != nil {
                     Button("重连") {
                         Haptics.select()
-                        store.reconnectEngineChannel()
+                        if engine.phase == .error || engine.phase == .installed {
+                            engine.start { _ in }
+                        } else {
+                            store.reconnectEngineChannel()
+                        }
                     }
                     .font(.system(.caption2, weight: .semibold))
                     .foregroundStyle(Palette.blue)

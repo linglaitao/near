@@ -13,8 +13,9 @@ struct PluginPage: View {
 
     @ObservedObject private var list = NearPluginList.shared
     @ObservedObject private var installer = NearPluginImport.shared
-    @State private var pickingFolder = false
-    @State private var pickingZip = false
+    @ObservedObject private var engine = NearEngine.shared
+    @State private var picking = false
+    @State private var folderMode = false
     @State private var selected: URL?
     @State private var staged: URL?
     @State private var importError: String?
@@ -67,7 +68,12 @@ struct PluginPage: View {
             footer
         }
         .padding(.top, 16)
-        .task { await installer.refresh() }
+        // 选择器挂在页面上，刷新懒列表或切换导入卡片内容都不会移除回调。
+        .fileImporter(isPresented: $picking,
+                      allowedContentTypes: folderMode ? [.folder] : [.zip, .archive, .data, .item]) {
+            adopt($0, folder: folderMode)
+        }
+        .task(id: engine.baseUrl) { await installer.refresh() }
         .task(id: selected) {
             guard let url = selected, staged == nil else { return }
             do {
@@ -129,8 +135,16 @@ struct PluginPage: View {
     }
 
     private func install(enable: Bool) {
-        guard let copy = staged, installer.progress == nil else { return }
+        guard let copy = staged, installer.progress == nil else {
+            importError = installer.progress ?? "尚未复制完成，请稍候"
+            return
+        }
+        guard engine.phase == .running, engine.baseUrl != nil, engine.token != nil else {
+            importError = "文件已保留，等引擎就绪后再点安装。" + (engine.lastError ?? engine.phase.label)
+            return
+        }
         // 暂存文件转交安装任务；离开页面也不能删掉引擎正在读取的文件。
+        importError = nil
         staged = nil
         selected = nil
         pluginNotice = nil
@@ -139,20 +153,13 @@ struct PluginPage: View {
 
     private var sourcePicker: some View {
         VStack(spacing: 8) {
-            Button { pickingFolder = true } label: {
-                Label("从本地文件夹安装", systemImage: "folder.badge.plus")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) {
-                adopt($0, folder: true)
-            }
-            Button { pickingZip = true } label: {
+            Button { folderMode = false; picking = true } label: {
                 Label("选择 ZIP 文件", systemImage: "doc.zipper")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
-            // 有些提供商只报告通用数据类型。文件模式单独接收，再检查扩展名和 ZIP 内容。
-            .fileImporter(isPresented: $pickingZip, allowedContentTypes: [.zip, .data]) {
-                adopt($0, folder: false)
+            Button { folderMode = true; picking = true } label: {
+                Label("从本地文件夹安装", systemImage: "folder.badge.plus")
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
         }
         .buttonStyle(.bordered)
@@ -183,12 +190,13 @@ struct PluginPage: View {
             sourcePicker
             if let selected {
                 Text(selected.lastPathComponent).foregroundStyle(Palette.ink)
+                if let importError { Text(importError).foregroundStyle(Palette.failDeep) }
                 if staged != nil {
-                    Text("已复制到沙盒。仅安装可信插件，安装依赖可能访问网络。")
+                    Text("已复制到沙盒。请选择安装方式。仅安装可信插件，下载依赖可能访问网络。")
                     HStack {
                         Button("安装并启用") { install(enable: true) }
                         Button("仅安装") { install(enable: false) }
-                        Button("取消", role: .cancel) { discardSelection() }
+                        Button("取消", role: .cancel) { importError = nil; discardSelection() }
                     }
                     .buttonStyle(.bordered)
                     .tint(Palette.ink)
@@ -353,7 +361,7 @@ struct PluginPage: View {
 
     private static func describe(_ error: Error) -> String {
         if let failure = error as? SettingsRPCFailure { return failure.display }
-        if let urlError = error as? URLError { return "连不上引擎：\(urlError.localizedDescription)" }
+        if error is URLError { return EngineConnectionIssue.describe(error, base: NearEngine.shared.baseUrl) }
         return error.localizedDescription
     }
 }

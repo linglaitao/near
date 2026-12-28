@@ -177,7 +177,7 @@ final class NearPluginList: ObservableObject {
 
     private static func describe(_ error: Error) -> String {
         if let failure = error as? SettingsRPCFailure { return failure.display }
-        if let urlError = error as? URLError { return "连不上引擎：\(urlError.localizedDescription)" }
+        if error is URLError { return EngineConnectionIssue.describe(error, base: NearEngine.shared.baseUrl) }
         return error.localizedDescription
     }
 }

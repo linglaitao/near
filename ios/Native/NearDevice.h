@@ -1,12 +1,15 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __OBJC__
+#import "../Near/NearLocalServices.h"
+#endif
 
 typedef struct NearDeviceHandle NearDeviceHandle;
 typedef struct { int32_t status; uint8_t *bytes; size_t count; } NearDeviceReply;
 
 NearDeviceHandle *near_device_new(void);
-// 1 prepare (Wi-Fi IPv4), 2 accept, 3 verify (port + record), 4 open,
+// 1 prepare (IPv4 loopback only), 2 accept, 3 verify (port + record), 4 open,
 // 5 display, 6 PNG, 7 tap (normalized upright coordinates),
 // 8 swipe (start x,y + JSON {end_x,end_y,duration_ms}), 9 hold (port = ms),
 // 10 start local video + HID (UTF-8 OS version), returns one capability status byte.

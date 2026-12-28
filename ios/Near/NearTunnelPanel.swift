@@ -31,7 +31,7 @@ struct NearTunnelPanel: View {
                         }
                 }
             }
-            Text("首次配对需开启开发者模式并连接 Wi-Fi。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
+            Text("配对和直连走本机，无需连接 Wi-Fi。请开启开发者模式并批准配对。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
                 .font(.caption).foregroundStyle(.secondary)
             Text("触控期间系统会在本机传输屏幕画面。视频包随收随弃，不录音。仅在主动截图时保存图片。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -134,13 +134,17 @@ final class NearTunnelCheck: ObservableObject {
     private func runDirect(_ session: NETunnelProviderSession, port: UInt16, ready: () -> Void) async throws {
         let device = try NearDeviceLink()
         link = device
-        note = "正在验证本机配对…"
+        note = "正在验证本机配对端口 \(port)…"
         guard try await Self.message(3, session, port: port) else { throw NearPhoneFailure("控制端口未获准。") }
         let next: UInt16
         do {
             let verify = NearPhoneTimings.shared.start("配对验证")
             defer { verify() }
-            next = try await device.verify(port: port)
+            do { next = try await device.verify(port: port) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                throw NearPhoneFailure("本机配对端口 \(port) 验证失败。\(error.localizedDescription)")
+            }
         }
         try Task.checkCancellation()
         guard try await Self.message(4, session, port: next) else { throw NearPhoneFailure("协商端口未获准。") }
@@ -221,7 +225,7 @@ final class NearTunnelCheck: ObservableObject {
                 defer { if direct { elapsed() } }
                 if direct {
                     guard NearPhoneControl.shared.canConnectDirect else { throw NearPhoneFailure("请先结束当前手机操作。") }
-                    note = "正在通过 Bonjour 查找本机 RemotePairing 服务…"
+                    note = "正在查询本机 RemotePairing 端口…"
                     let service = NearSelfPair()
                     discovery = service
                     let discover = NearPhoneTimings.shared.start("Bonjour 本机发现")

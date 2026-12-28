@@ -116,7 +116,12 @@ struct RootView: View {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     guard !Task.isCancelled else { return }
                     NearLog.log("scene", "foreground: connect (ws=\(EngineChatService.shared.linkReport))")
-                    EngineChatService.shared.connect()
+                    if store.engineConnection == .offline {
+                        NearEngine.shared.recheck()
+                        EngineChatService.shared.connect()
+                    } else {
+                        EngineChatService.shared.checkConnection()
+                    }
                     if !store.sessionId.isEmpty {
                         NearLog.log("scene", "foreground: restoreRunningState begin")
                         await store.restoreRunningState(store.sessionId)

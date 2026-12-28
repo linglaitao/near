@@ -68,7 +68,7 @@ targets:
           - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/engine-runtime.zip"
         script: |
           set -eu
-          python3 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0" --guest-migration
+          python3 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0" --guest-migration --ios-plugins
     dependencies:
       - package: swift-markdown
         product: Markdown

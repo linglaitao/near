@@ -832,6 +832,7 @@ final class AppStore: ObservableObject {
     // MARK: 引擎通道 / 审批 / 调试
     /// 跟引擎的通道现在什么状态。断着的时候输入条要说出来，别装能发
     @Published var engineConnection: EngineChatService.ConnectionState = .offline
+    @Published private(set) var engineConnectionIssue: String?
 
     /// 最近一次「中断没送出去」的原因。`nil` = 上一次送出去了。
     ///
@@ -1207,6 +1208,12 @@ final class AppStore: ObservableObject {
                 Task { @MainActor in self?.engineConnection = s }
             }
             .store(in: &engineSinks)
+        svc.$connectionIssue
+            .receive(on: RunLoop.main)
+            .sink { [weak self] issue in
+                Task { @MainActor in self?.engineConnectionIssue = issue }
+            }
+            .store(in: &engineSinks)
         svc.$approval
             .receive(on: RunLoop.main)
             .sink { [weak self] a in
@@ -1263,6 +1270,7 @@ final class AppStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] phase in
                 Task { @MainActor in
+                    guard phase == NearEngine.shared.phase else { return }
                     if phase == .running {
                         EngineChatService.shared.connect()
                         // 引擎起来了才是拉真值的时候：模型清单 + 权限档。
@@ -1312,7 +1320,8 @@ final class AppStore: ObservableObject {
                         }
                         self?.refreshPermissionMode()
                         self?.syncAgentPresetName()
-                    } else if phase == .idle || phase == .error || phase == .notInstalled {
+                    } else if phase == .idle || phase == .error || phase == .notInstalled ||
+                                phase == .stopping || phase == .starting {
                         EngineChatService.shared.disconnect()
                     }
                 }

@@ -553,7 +553,7 @@ struct EnginePage: View {
                 Text("通道 · " + store.engineConnection.label)
                     .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .medium))
                     .foregroundStyle(Palette.ink)
-                Text(store.engineConnection.detail)
+                Text(engine.lastError ?? store.engineConnectionIssue ?? store.engineConnection.detail)
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                     .foregroundStyle(Palette.dim)
                     .fixedSize(horizontal: false, vertical: true)

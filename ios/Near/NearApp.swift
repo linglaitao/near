@@ -11,6 +11,7 @@ struct NearApp: App {
         // 端口就绪后从 `NearMCPServer.shared.endpoint` 取地址去 mcp-manager 登记。
         // 放在引擎装/起之前：引擎一起来就会读那份 MCP 配置
         NearMCPServer.shared.start()
+        _ = NearNetwork.label()  // 订阅切网通知，离线也照常启动本机引擎
 
         // 本地通知的权限先问下来。系统一辈子只弹一次，所以要早问
         Notifier.shared.requestAuthorization()
@@ -75,7 +76,8 @@ struct NearApp: App {
                     }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
-                NearEngine.shared.install { _ in
+                NearEngine.shared.install { result in
+                    guard case .success = result else { return }
                     NearEngine.shared.start { _ in
                         // 起完再对一次：端口若刚变了，把 patch 改成新端口
                         // （这时要等下一次引擎重启才被读到 —— ToolListPage 会提示）

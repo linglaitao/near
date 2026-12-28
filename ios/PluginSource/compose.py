@@ -63,7 +63,35 @@ function isNearImport(spec) {
 """).encode()
 
 
-def compose(src, dst, *, guest_migration=False):
+def ios_plugin_modules(archive, files):
+    # 只给 iOS 包接通已有的纯 JS 安装器和 profile 解析器。
+    # 不改全局 process.platform，不放开 pnpm、构建脚本或原生模块。
+    scope = "node_modules/@deepseek-ai/"
+    boot, = (p for p in files if p.startswith(scope + "dsh/lib/profile-boot-") and p.endswith(".js"))
+    gates = {
+        PLUGINS + "preload.mjs": 1,
+        scope + "dsh-plugin-manager/lib/index.js": 8,
+        scope + "dsh-app-boot/lib/index.js": 4,
+        scope + "dsh-app-boot/lib/worker/profile-resolution-bootstrap.js": 1,
+        boot: 1,
+    }
+    for path, expected in gates.items():
+        data = archive.read("files/" + path)
+        if hashlib.sha256(data).hexdigest() != files[path]["sha256"]:
+            raise ValueError("Unexpected plugin module digest: " + path)
+        gate = b"process.platform === 'openharmony'" if path == PLUGINS + "preload.mjs" else b'process.platform === "openharmony"'
+        if data.count(gate) != expected:
+            raise ValueError("Review plugin platform gates: " + path)
+        yield path, data.replace(gate, b'(["darwin", "ios", "openharmony"].includes(process.platform))')
+    path = PLUGINS + "graph.mjs"
+    data = archive.read("files/" + path)
+    os_field = b"['os', 'openharmony']"
+    if hashlib.sha256(data).hexdigest() != files[path]["sha256"] or data.count(os_field) != 1:
+        raise ValueError("Review plugin OS compatibility check")
+    yield path, data.replace(os_field, b"['os', process.platform]")
+
+
+def compose(src, dst, *, guest_migration=False, ios_plugins=False):
     if src.resolve() == dst.resolve():
         raise ValueError("Runtime output must be a separate file")
     with zipfile.ZipFile(src) as original:
@@ -74,6 +102,8 @@ def compose(src, dst, *, guest_migration=False):
             PLUGINS + "local.mjs": Path(__file__).with_name("local.mjs").read_bytes(),
         }
         files = {f["path"]: f for f in manifest["files"]}
+        if ios_plugins:
+            additions.update(ios_plugin_modules(original, files))
         if guest_migration:
             additions[PROCESS + "near-shell.mjs"] = Path(__file__).with_name("shell-migration.mjs").read_bytes()
             for prefix in ("", "runtime/ios/guest/overrides/"):
@@ -102,5 +132,6 @@ if __name__ == "__main__":
     parser.add_argument("src", type=Path)
     parser.add_argument("dst", type=Path)
     parser.add_argument("--guest-migration", action="store_true")
+    parser.add_argument("--ios-plugins", action="store_true")
     args = parser.parse_args()
-    compose(args.src, args.dst, guest_migration=args.guest_migration)
+    compose(args.src, args.dst, guest_migration=args.guest_migration, ios_plugins=args.ios_plugins)

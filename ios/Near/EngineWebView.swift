@@ -19,6 +19,7 @@ struct EngineWebView: UIViewRepresentable {
     var reloadTick: Int = 0
     var onProgress: (Double) -> Void = { _ in }
     var onFail: (String?) -> Void = { _ in }
+    var onReady: () -> Void = {}
 
     func makeCoordinator() -> Coord {
         Coord(parent: self)
@@ -36,6 +37,7 @@ struct EngineWebView: UIViewRepresentable {
         if let t = token, !t.isEmpty {
             let js = """
             (function () {
+              if (location.origin !== new URL(\(jsString(baseUrl))).origin) return;
               var T = \(jsString(t));
               window.__DSH_TOKEN__ = T;
               function authInit(h) {
@@ -61,6 +63,8 @@ struct EngineWebView: UIViewRepresentable {
                 var of = window.fetch;
                 window.fetch = function (input, init) {
                   try {
+                    var target = new URL(input.url || input, location.href);
+                    if (target.origin !== location.origin) return of.call(this, input, init);
                     init = init || {};
                     init.headers = authInit(init.headers);
                     init.credentials = init.credentials || 'include';
@@ -72,7 +76,7 @@ struct EngineWebView: UIViewRepresentable {
                 var oo = XMLHttpRequest.prototype.open;
                 var os = XMLHttpRequest.prototype.setRequestHeader;
                 XMLHttpRequest.prototype.open = function () {
-                  this.__dshAuth = true;
+                  this.__dshAuth = new URL(arguments[1], location.href).origin === location.origin;
                   return oo.apply(this, arguments);
                 };
                 XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
@@ -173,7 +177,10 @@ struct EngineWebView: UIViewRepresentable {
             let key = "\(parent.baseUrl)|\(parent.token ?? "")|\(parent.reloadTick)"
             guard key != loadedKey || force else { return }
             loadedKey = key
-            guard let u = urlWithToken() else { return }
+            guard let u = urlWithToken() else {
+                DispatchQueue.main.async { [weak self] in self?.parent.onFail("引擎返回了无效的本机地址") }
+                return
+            }
             var req = URLRequest(url: u)
             req.timeoutInterval = 20
             if let t = parent.token, !t.isEmpty {
@@ -190,19 +197,24 @@ struct EngineWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.onProgress(1)
+            parent.onReady()
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             let ns = error as NSError
             // 页面自己发起的取消不算失败，不然一切换就弹红
             if ns.code == NSURLErrorCancelled { return }
-            parent.onFail(ns.localizedDescription)
+            parent.onFail(EngineConnectionIssue.describe(error, base: parent.baseUrl))
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             let ns = error as NSError
             if ns.code == NSURLErrorCancelled { return }
-            parent.onFail(ns.localizedDescription)
+            parent.onFail(EngineConnectionIssue.describe(error, base: parent.baseUrl))
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            parent.onFail("引擎页面进程已退出，正在重新加载")
         }
 
         // MARK: 网页里的新窗口
@@ -246,6 +258,8 @@ struct EngineWebPage: View {
     @State private var progress: Double = 0
     @State private var failure: String? = nil
     @State private var retryTick = 0
+    @State private var retryDelay = 1
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -259,7 +273,10 @@ struct EngineWebPage: View {
                               },
                               onFail: { msg in
                                   if failure != msg { failure = msg }
-                              })
+                                  if msg != nil { engine.recheck() }
+                              },
+                              onReady: { failure = nil; retryDelay = 1 })
+                    .id(engine.token)
                     .ignoresSafeArea(edges: .bottom)
 
                 // 顶部那条细进度条：引擎首屏要跑一堆插件，不给点动静就像卡死了
@@ -277,6 +294,14 @@ struct EngineWebPage: View {
 
                 if let msg = failure {
                     failureCard(msg)
+                        .task(id: scenePhase) {
+                            guard scenePhase == .active else { return }
+                            do { try await Task.sleep(nanoseconds: UInt64(retryDelay) * 1_000_000_000) }
+                            catch { return }
+                            guard !Task.isCancelled, failure == msg, engine.baseUrl == base else { return }
+                            retryDelay = min(30, retryDelay * 2)
+                            reloadPage()
+                        }
                 }
             } else {
                 notReady
@@ -297,9 +322,16 @@ struct EngineWebPage: View {
         .background(AppBackground().ignoresSafeArea())
     }
 
+    private func reloadPage() {
+        engine.recheck()
+        failure = nil
+        progress = 0
+        retryTick &+= 1
+    }
+
     private func failureCard(_ msg: String) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: "wifi.exclamationmark")
+            Image(systemName: "bolt.slash")
                 .font(.system(.title2, weight: .light))
                 .foregroundStyle(Palette.fail)
             Text("引擎界面没打开")
@@ -311,11 +343,8 @@ struct EngineWebPage: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(4)
                 .padding(.horizontal, 32)
-            Button {
-                failure = nil
-                progress = 0
-                retryTick &+= 1
-            } label: {
+            Text("\(retryDelay) 秒后自动重试").font(.caption).foregroundStyle(Palette.dim)
+            Button { reloadPage() } label: {
                 Text("重试")
                     .font(.system(.callout, weight: .medium))
                     .foregroundStyle(.white)
@@ -339,12 +368,15 @@ struct EngineWebPage: View {
             Text("引擎还没起来")
                 .font(.system(.headline))
                 .foregroundStyle(Palette.inkSoft)
-            Text(engine.lastError ?? "去「设置 → 引擎」点一下启动，等状态变绿再进来。")
+            Text(engine.lastError ?? engine.phase.label)
                 .font(.system(.footnote))
                 .foregroundStyle(Palette.dim)
                 .multilineTextAlignment(.center)
                 .lineLimit(4)
                 .padding(.horizontal, 40)
+            if engine.phase == .error || engine.phase == .installed {
+                Button("重试启动") { engine.start { _ in } }
+            }
             Button("关掉") { close() }
                 .font(.system(.callout, weight: .medium))
                 .foregroundStyle(Palette.blue)

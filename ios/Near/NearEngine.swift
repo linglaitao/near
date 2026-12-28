@@ -62,6 +62,8 @@ final class NearEngine: ObservableObject {
     /// 别让「正在启动」无限转下去
     private var pollCount = 0
     private var requestedStop = false
+    // 只重启已确认退出的宿主。限制短时间内的崩溃重启次数，手动停止不触发。
+    private var restarts: [Date] = []
 
     private let fm = FileManager.default
 
@@ -328,54 +330,28 @@ final class NearEngine: ObservableObject {
                     self.nodeVersion = installed.nodeVersion
                 }
 
-                self.setPhase(.starting)
+                self.onMain {
+                    self.lastError = nil
+                    self.pollCount = 0
+                    self.setPhase(.starting)
+                }
                 self.requestedStop = false
                 if self.native == nil {
                     self.native = try NativeEngine()
                 }
 
-                // **引擎还没起来：把上一轮的 profile 写锁残留清掉。**
-                //
-                // 真机报：`atomic-write: timed out waiting for the writer lock at
-                // .../profiles/web/package.json.lock` → 之后所有设置写入都失败。
-                // 锁是上一轮进程被杀时留下的；引擎只有在「锁里的 pid 查不到」时才接管，
-                // 而 iOS 沙盒里 kill(pid,0) 常回 EPERM（不是 ESRCH）→ 永远接管不了。
-                // 引擎此刻没跑，删锁是安全的（见 NearEngineLocks 注释）
+                // 已存活的进程可能正写插件清单。先确认它已退出，再清上一次的残留锁。
+                let hostPhase = self.native?.currentState()["phase"] as? String
+                if hostPhase == "running" || hostPhase == "starting" {
+                    self.beginPolling()
+                    DispatchQueue.main.async { completion(.success(())) }
+                    return
+                }
+                if hostPhase == "stopping" {
+                    throw EngineFailure("ios_host_stopping", "引擎还在停止，请稍后再启动。")
+                }
                 let cleared = NearEngineLocks.clearAll(dshHome: self.real(self.dshHome).path)
-                if cleared > 0 {
-                    NSLog("near-engine: 清掉 \(cleared) 个残留的 profile 写锁（上一轮进程被杀留下的）")
-                }
-
-                // **先问宿主现在是什么状态。**
-                //
-                // 宿主（`DshNodeHost`）里引擎是**进程级单例**：它还活着的时候再调
-                // `dsh_host_start`，会直接回 `ERR_IOS_HOST_START` +
-                // 「The engine is still running」（那个字符串就编在框架里，
-                // 见 `runtime/ios/host/*`）。以前不看这一步，于是
-                //
-                //   引擎活着（App 杀进程但框架没死 / 上次 stop 没落地）
-                //   → 又 start 一次 → 拿到这句错
-                //   → `fail()` 把 phase 置 .error
-                //   → 界面「起不来」，而引擎其实一直在跑
-                //
-                // 读一次 `dsh_host_state`：已经 running 就直接把它当成功接过来
-                if let native = self.native {
-                    let st = native.currentState()
-                    if (st["phase"] as? String) == "running",
-                       let u = st["baseUrl"] as? String, !u.isEmpty,
-                       let t = st["token"] as? String, !t.isEmpty {
-                        NSLog("near-engine: 宿主里已经跑着，直接接手 \(u)")
-                        self.onMain {
-                            self.baseUrl = u
-                            self.token = t
-                            self.lastError = nil
-                        }
-                        self.beginPolling()
-                        DispatchQueue.main.async { completion(.success(())) }
-                        return
-                    }
-                }
-
+                if cleared > 0 { NSLog("near-engine: 清掉 \(cleared) 个残留的 profile 写锁") }
                 var env: [String: String] = [:]
                 // HOME / TMPDIR / DSH_HOME / DSH_AGENTS_HOME 都不能自己传。
                 // host_core.cpp 的 ProtectedEnv() 把它们列成保护项，传进来直接抛
@@ -439,8 +415,8 @@ final class NearEngine: ObservableObject {
             self.requestedStop = true
             self.setPhase(.stopping)
             self.native?.stop()
-            self.stopPolling()
             self.onMain {
+                self.stopPolling()
                 self.baseUrl = nil
                 self.token = nil
             }
@@ -461,80 +437,73 @@ final class NearEngine: ObservableObject {
     }
 
     /// Timer.invalidate() 只在自己所属的 runloop 线程上有效。
-    /// timer 是在主线程建的，而 tick() 跑在 queue 上 ——
-    /// 直接在这儿 invalidate 是静默失效：timer 仍被 runloop 强持有，
-    /// 引擎早就 running 了，它还每 0.5 秒解析一次 JSON 派发主线程，直到 App 退出
     private func stopPolling() {
-        let t = pollTimer
+        pollTimer?.invalidate()
         pollTimer = nil
-        guard let t = t else { return }
-        if Thread.isMainThread {
-            t.invalidate()
-        } else {
-            DispatchQueue.main.async { t.invalidate() }
+    }
+
+    /// 通道失败、切网、回前台时重新读取宿主，不能把首次 ready 当成永久有效。
+    func recheck() {
+        onMain {
+            if self.phase == .running || self.phase == .starting { self.tick() }
         }
     }
 
     private func tick() {
         queue.async { [weak self] in
-            guard let self = self, let native = self.native else { return }
-            let st = native.currentState()
-            let raw = st["phase"] as? String ?? "idle"
-            let url = st["baseUrl"] as? String
-            let tk = st["token"] as? String
-            let err = st["errorMessage"] as? String
-
-            let u = (url?.isEmpty == false) ? url : nil
-            let t = (tk?.isEmpty == false) ? tk : nil
-            let e = (err?.isEmpty == false) ? err : nil
-
-            // 计数只在主线程改。这里不能「改完立刻读」—— `onMain` 在主线程上
-            // 是同步的，在 queue 上是排队的，读回来可能是旧值。
-            // 所以计数只用来判超时，判定放主线程里做
+            guard let self, !self.requestedStop, let native = self.native else { return }
+            let state = native.currentState()
+            let raw = state["phase"] as? String ?? ""
+            let message = (state["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             self.onMain {
-                self.pollCount += 1
-                let rounds = self.pollCount
-                // **别无限等。**
-                //
-                // 宿主那边卡在 starting（或者它给的是空 phase）时，这个 timer
-                // 每 0.5 秒读一次 JSON、派发主线程，永远不停 —— 界面就一直
-                // 转「正在启动」，也算一种「起不来」。
-                // 60 秒（120 轮）还没 running 就老实说一句，只说一次
-                if rounds == 120, self.phase == .starting {
-                    NSLog("near-engine: 轮询 60 秒还没 running（phase=\(raw)）")
-                    self.lastError = "引擎 60 秒还没就绪（宿主报的状态是 \(raw)）"
-                }
-            }
-
-            switch raw {
-            case "running":
-                self.onMain {
-                    self.baseUrl = u
-                    self.token = t
-                    if let e = e { self.lastError = e }
+                guard self.phase == .running || self.phase == .starting else { return }
+                if raw == "running", let base = state["baseUrl"] as? String,
+                   let token = state["token"] as? String, !token.isEmpty,
+                   let port = URLComponents(string: base)?.port, (1...65535).contains(port) {
+                    self.stopPolling()
                     self.pollCount = 0
+                    guard self.phase != .running || self.baseUrl != base || self.token != token else { return }
+                    if self.phase == .running { EngineChatService.shared.disconnect() }
+                    self.baseUrl = base
+                    self.token = token
+                    self.lastError = nil
+                    self.setPhase(.running)
+                    return
                 }
-                self.setPhase(.running)
-                self.stopPolling()
-            case "error", "exited":
-                self.onMain {
-                    self.lastError = e ?? "引擎退出了"
+                if raw == "error" || raw == "exited" || (raw == "idle" && self.phase == .running) {
+                    self.stopPolling()
                     self.baseUrl = nil
                     self.token = nil
-                    self.pollCount = 0
+                    let code = (state["exitCode"] as? Int).map { "（退出码 \($0)）" } ?? ""
+                    self.lastError = message ?? "本机引擎已退出" + code
+                    self.setPhase(.error)
+                    self.restarts.removeAll { Date().timeIntervalSince($0) > 60 }
+                    guard self.restarts.count < 2 else { return }
+                    self.restarts.append(Date())
+                    let delay = self.restarts.count * 2
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
+                        guard let self, self.phase == .error else { return }
+                        self.start { _ in }
+                    }
+                    return
                 }
-                self.setPhase(.error)
-                self.stopPolling()
-            default:
-                if u != nil || t != nil {
-                    self.onMain { self.baseUrl = u; self.token = t }
+                if self.phase == .running, !raw.isEmpty {
+                    self.baseUrl = nil
+                    self.token = nil
+                    self.setPhase(.starting)
+                    self.beginPolling()
+                }
+                if self.phase == .starting {
+                    self.pollCount += 1
+                    if self.pollCount == 120 {
+                        self.lastError = "启动超时，60 秒内未取得有效的本机端口和凭证（\(raw)）"
+                    }
                 }
             }
         }
     }
 
     // MARK: - 状态变更
-
     /// @Published 只能在主线程赋值，后台一改就崩
     private func onMain(_ block: @escaping () -> Void) {
         if Thread.isMainThread { block() }

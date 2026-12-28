@@ -38,7 +38,9 @@ async function readZip(bytes, add, signal) {
     const next = i + 46 + nameSize + u16(i + 30) + u16(i + 32);
     requireValid(next <= end && pos + 30 <= table && u32(pos) === 0x04034b50);
     const rawName = bytes.subarray(i + 46, i + 46 + nameSize);
-    const name = decode.decode(rawName);
+    let name;
+    try { name = decode.decode(rawName); }
+    catch { throw registryError('ZIP 文件名不是 UTF-8，请用「文件」重新压缩'); }
     requireValid([0, 8].includes(method) && !(u16(i + 8) & 1) &&
       (type === 0 || type === (name.endsWith('/') ? 4 : 8)), '不支持加密、链接或特殊压缩格式');
     const begin = pos + 30 + u16(pos + 26) + u16(pos + 28);
@@ -48,7 +50,9 @@ async function readZip(bytes, add, signal) {
     compressed += length;
     requireValid(total <= limit && compressed <= limit, 'ZIP 展开前后均不能超过 24 MB');
     const raw = bytes.subarray(begin, begin + length);
-    const data = method ? await promisify(inflateRaw)(raw, { maxOutputLength: Math.max(1, size) }) : raw;
+    let data;
+    try { data = method ? await promisify(inflateRaw)(raw, { maxOutputLength: Math.max(1, size) }) : raw; }
+    catch { throw registryError('ZIP 解压失败，请检查文件是否完整'); }
     requireValid(data.length === size && crc32(data) === u32(i + 16), 'ZIP 文件校验失败');
     add(name, data);
     i = next;
@@ -101,14 +105,17 @@ export async function localSource(profile, args, fetchImpl, signal) {
   const files = await filesAt(path, signal);
   const json = files.get('package.json');
   requireValid(json.length <= 1024 * 1024, 'package.json 过大');
-  const manifest = JSON.parse(decode.decode(json));
+  let manifest;
+  try { manifest = JSON.parse(decode.decode(json)); }
+  catch { throw registryError('package.json 必须是有效的 UTF-8 JSON 文件'); }
+  requireValid(manifest && typeof manifest === 'object', 'package.json 内容无效');
   const { name, version } = manifest;
   requireValid(typeof name === 'string' && typeof version === 'string',
     'package.json 需要 name 和 version');
   // 与 PluginManager.bundleManifest / bundlePatchFiles 的实际入口保持一致。
   const patch = manifest.dsh?.bundle?.patch;
   const paths = typeof patch === 'string' ? [patch] : patch;
-  requireValid(Array.isArray(paths) && paths.every(p => typeof p === 'string'),
+  requireValid(Array.isArray(paths) && paths.length > 0 && paths.every(p => typeof p === 'string' && p.trim()),
     '不是 DSH 插件，package.json 需要 dsh.bundle.patch 指向插件配置文件');
   for (const path of paths) {
     const file = path.replace(/^\.\//, '');
