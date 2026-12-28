@@ -123,7 +123,7 @@ struct ChatView: View {
     @State private var following = true
     private final class ScrollYRef {
         var value: CGFloat = 0
-        var viewportHeight: CGFloat = 0
+        var viewportSize = CGSize.zero
         /// 18+ 读滚动阶段，旧系统用拖动手势。
         var userDriving = false
         var atBottom = true
@@ -268,8 +268,14 @@ struct ChatView: View {
         let owner: () -> ChatView
         var body: some View {
             let chat = owner()
-            if chat.padLayout == nil { chat.phoneContent } else { chat.padContent }
+            if chat.padLayout == nil { chat.phoneContent } else { PadPage(owner: owner) }
         }
+    }
+
+    // 让手机布局的条件类型只引用 PadPage，不包含另一整套输入栏。
+    private struct PadPage: View {
+        let owner: () -> ChatView
+        var body: some View { owner().padContent }
     }
 
     private struct ChatStage: View {
@@ -1422,21 +1428,22 @@ struct ChatView: View {
             // 键盘一起来就得贴回底部。17+ 由尺寸锚点处理，16 只处理实际缩小的视口。
             // 视口变大时系统自然夹到合法底边，不从旧偏移再减键盘高度。
             .onAppear {
-                scrollYRef.viewportHeight = viewport.size.height
+                scrollYRef.viewportSize = viewport.size
                 if #available(iOS 17, *) { return }
                 if followBottom { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: viewport.size.height) { height in
-                let old = scrollYRef.viewportHeight
-                scrollYRef.viewportHeight = height
+            .onChange(of: viewport.size) { size in
+                let previous = scrollYRef.viewportSize
+                scrollYRef.viewportSize = size
                 if #available(iOS 17, *) { return }
-                guard height > 0, height < old, followBottom else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-            .onChange(of: viewport.size.width) { width in
-                // 16 没有 defaultScrollAnchor。分屏仅改变宽度也会让文字重新换行。
-                if #available(iOS 17, *) { return }
-                guard padLayout != nil, width > 0, followBottom else { return }
+                // 16 的分屏变宽会重新换行。一次尺寸变化只滚一次，手机仍只响应高度缩小。
+                if padLayout != nil, size.width > 0, size.width != previous.width {
+                    guard followBottom else { return }
+                } else {
+                    let height = size.height
+                    let old = previous.height
+                    guard height > 0, height < old, followBottom else { return }
+                }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onTapGesture {
