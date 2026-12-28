@@ -21,9 +21,7 @@ enum NearSystemAbilities {
     /// → **内容**（照片、音乐）→ **反馈**（通知）。同一组里动次打次相近的
     /// 放一起，模型选起来不容易串。
     ///
-    /// 音乐那四条在 `NearMusicAbility.swift` 里单独一个 enum（它们要
-    /// MediaPlayer，权限模型跟 EventKit 那批不一样；**也不能用 extension
-    /// 挂** —— extension 不许放 `static let`），这里只做拼接
+    /// 音乐工具统一在 NearMusicAbilities 注册，只有系统音乐需要媒体库权限。
     static var all: [NearAbility] {
         [
             calendarToday, calendarSearch, calendarAdd,

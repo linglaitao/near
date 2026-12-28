@@ -21,6 +21,9 @@ final class BackgroundKeeper {
     private var busy = false
     private var recording = false
     private var speaking = false
+    private var music = false
+    var voiceChanged: ((Bool) -> Void)?
+    var usingVoice: Bool { recording || speaking }
     private var pictureInPicture = false
     private var sessionActive = false
 
@@ -72,12 +75,21 @@ final class BackgroundKeeper {
     }
 
     func setRecording(_ on: Bool) {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.setRecording(on) }; return }
         recording = on
+        voiceChanged?(usingVoice)
         syncSilent()
     }
 
     func setSpeaking(_ on: Bool) {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.setSpeaking(on) }; return }
         speaking = on
+        voiceChanged?(usingVoice)
+        syncSilent()
+    }
+
+    func setMusic(_ on: Bool) {
+        music = on
         syncSilent()
     }
 
@@ -90,7 +102,7 @@ final class BackgroundKeeper {
     }
 
     private func syncSilent() {
-        guard !recording, !speaking else { stopSilent(); return }
+        guard !recording, !speaking, !music else { stopSilent(); return }
         let inBackground = UIApplication.shared.applicationState != .active
         if (busy || Self.alwaysOn) && inBackground { startSilent() } else { stopSilent() }
         // 先尝试恢复需要的静音循环。启动失败或回到前台时也走同一条释放路径。

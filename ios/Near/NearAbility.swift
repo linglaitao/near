@@ -595,7 +595,7 @@ enum NearAbilityRegistry {
     static let device = NearAbility(
         name: deviceName,
         summary: "这台 iPhone 的能力总入口：device(name=能力名, args={那个能力的参数})；"
-            + "name 省掉 = 列出全部能力（名字 — 干什么 — 参数）",
+            + "name 省掉 = 列出全部能力（名字 — 干什么 — 参数）。加歌、建歌单或播放前可先查 music_ 系列能力。",
         params: [
             NearParam("name", summary: "能力名；省掉 = 能力表", required: false),
             NearParam("args", kind: .object, summary: "那个能力的参数对象（可省）", required: false)

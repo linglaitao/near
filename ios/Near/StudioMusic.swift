@@ -29,7 +29,10 @@ struct StudioMusic: View {
             HStack(spacing: 4) {
                 Button("▶", action: playQueue)
                 Button("Ⅱ") { NearMusicLibrary.player.pause() }
-                Button("▶▶") { NearMusicLibrary.player.skipToNextItem() }
+                Button("▶▶") {
+                    NearLocalPlayer.shared.stop()
+                    NearMusicLibrary.player.skipToNextItem()
+                }
                 TextField("搜索资料库", text: $query).onSubmit(load)
                     .padding(4).background(StudioPanel(recessed: true))
                 Button("查找", action: load)
@@ -43,6 +46,7 @@ struct StudioMusic: View {
                                     status = "资料库中已找不到这首歌"; return
                                 }
                                 let player = NearMusicLibrary.player
+                                NearLocalPlayer.shared.stop()
                                 player.setQueue(with: MPMediaItemCollection(items: [item]))
                                 player.play()
                                 status = "已请求播放 · " + track.title
@@ -70,6 +74,7 @@ struct StudioMusic: View {
                 guard let queue else { status = "资料库没有歌曲"; return }
                 NearMusicLibrary.player.setQueue(with: queue)
             }
+            NearLocalPlayer.shared.stop()
             NearMusicLibrary.player.play()
             status = "已请求播放"
         }

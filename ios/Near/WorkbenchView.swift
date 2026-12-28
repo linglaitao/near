@@ -40,6 +40,9 @@ struct WorkbenchView: View {
                         WorkspaceFiles(directory: URL(fileURLWithPath: NearEngine.shared.workspacePath, isDirectory: true),
                                        attachments: files)
                     } label: { Label("文件", systemImage: "folder") }
+                    NavigationLink {
+                        WorkbenchMusic()
+                    } label: { Label("音乐", systemImage: "music.note.list") }
                     Button { browser = true } label: { Label("浏览器", systemImage: "globe") }
                     NavigationLink {
                         List {

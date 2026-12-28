@@ -1,27 +1,48 @@
 import Foundation
 import MediaPlayer
+import StoreKit
 
 // MARK: - 苹果音乐（系统音乐 App 的本地资料库）
 //
-// **这里用的是 MediaPlayer，不是 MusicKit。** 两条路的区别要记住，别搞混：
-//
-//   · `MusicKit` / `ApplicationMusicPlayer` —— 能放 Apple Music 的**在线曲库**，
-//     但要 `com.apple.developer.musickit` 这个 entitlement。那东西得真开发者
-//     账号在后台开，自签的 ipa 拿不到。走不通。
-//   · `MediaPlayer` / `MPMusicPlayerController` —— 控制**系统音乐 App**，
-//     只能放资料库里**已经有**的歌（本地同步的、或者开了 iCloud 音乐资料库
-//     已经下到本机的）。只要一条 `NSAppleMusicUsageDescription` 权限，
-//     不需要开发者账号，不需要订阅。
-//
-// 所以这几个工具的能力边界是「**在资料库里搜、放已有的歌、控制播放**」，
-// 不是「点播 Apple Music 上任何一首」。模型要是把 summary 读成后者，
-// 它会一直搜搜不到 —— 所以 summary 里把这件事写死了。
+// MediaPlayer 负责查询/播放系统库，以及按商店 ID 请求加歌。它不导入音频文件。
+// MusicKit 的服务开关在开发者后台的 App ID 上，不应手填 entitlement。
+// 本工程产出未签名包，不能推断重签后的服务权限，按设备实际返回判断。
 //
 // 用 `systemMusicPlayer` 而不是 `applicationMusicPlayer`：前者接管系统音乐
 // App，**App 退到后台也继续放**；后者是 App 自己的播放器，App 一进后台
 // 通常就被掐了。放歌这件事要的是前者。
 
 enum NearMusicLibrary {
+
+    @MainActor
+    static func addToAppleMusic(_ id: String, reply: NearReply) async throws -> String {
+        guard id.allSatisfy({ $0.isASCII && $0.isNumber }), let number = UInt64(id), number > 0 else {
+            throw MusicFailure("请给出真实的 Apple Music 歌曲商店 ID（纯数字），不能用文件或 Near track_id")
+        }
+        guard await ensureAccess() else { throw MusicFailure("请在设置 → 隐私与安全性 → 媒体与 Apple Music 授权 Near") }
+        try NearMusicImport.check(reply)
+        let capabilities: SKCloudServiceCapability
+        do {
+            capabilities = try await SKCloudServiceController().requestCapabilities()
+        } catch {
+            throw MusicFailure("无法确认 Apple Music 权限，请检查网络和账号。\(error.localizedDescription)")
+        }
+        guard capabilities.contains(.musicCatalogPlayback) else {
+            throw MusicFailure("当前账号没有 Apple Music 曲库播放权限，请检查登录、地区和订阅")
+        }
+        guard capabilities.contains(.addToCloudMusicLibrary) else {
+            throw MusicFailure("设备未开放云资料库写入，请检查 Apple Music 订阅和「同步资料库」")
+        }
+        try NearMusicImport.check(reply)
+        let items: [MPMediaEntity]
+        do {
+            items = try await MPMediaLibrary.default().addItem(withProductID: id)
+        } catch {
+            throw MusicFailure("Apple Music 添加失败，请核对歌曲 ID、地区和订阅。\(error.localizedDescription)")
+        }
+        guard !items.isEmpty else { throw MusicFailure("系统没有返回新增曲目，无法确认添加，请在「音乐」中核对") }
+        return NearSupport.jsonText(["source": "apple_music", "store_id": id, "added_count": items.count])
+    }
 
     /// 资料库权限。读本地/云曲目元数据都要它
     static func ensureAccess() async -> Bool {
@@ -165,23 +186,127 @@ enum NearMusicLibrary {
 
 // MARK: - 工具声明
 
-/// 音乐四条。
-///
-/// **不能用 `extension NearSystemAbilities` 挂上来** —— Swift 的 extension
-/// 不允许声明存储属性，`static let` 也是存储属性，编译期直接
-/// `extensions must not contain stored properties`。所以单开一个 enum，
-/// 在 `NearSystemAbilities.all` 里用 `+ NearMusicAbilities.all` 拼
+/// 本地音频和系统曲目各有自己的 ID 和权限，共用控制和状态查询入口。
 enum NearMusicAbilities {
 
     static var all: [NearAbility] {
-        [musicSearch, musicPlay, musicControl, musicNowPlaying]
+        [musicAdd, localList, localPlay, playlistCreate, playlistAdd, playlistList, playlistRemove,
+         musicSearch, musicPlay, musicControl, musicNowPlaying, appleAdd]
     }
 
-    // MARK: 音乐
+    private static func run(_ done: NearReply, _ operation: @escaping @MainActor () async throws -> String) {
+        Task { @MainActor in
+            do {
+                try NearMusicImport.check(done)
+                done(try await operation(), false)
+            } catch { done(error.localizedDescription, true) }
+        }
+    }
+
+    static let musicAdd = NearAbility(
+        name: "music_add",
+        summary: "加歌到 Near 本地库。传用户有权使用的工作区 path 或 HTTPS 音频直链 url，二选一。支持 mp3/m4a/aac/wav/flac，单首 ≤128 MiB。可传 playlist 自动建歌单并加入。默认复制，明确要求移走原件才传 move=true。返回 track_id，不写系统音乐。",
+        params: [
+            NearParam("path", summary: "工作区相对路径或 /root/workspace/ 下的文件"),
+            NearParam("url", summary: "HTTPS 音频直链，不能传分享页"),
+            NearParam("title", summary: "曲名，默认取文件名"),
+            NearParam("artist", summary: "歌手"),
+            NearParam("playlist", summary: "Near 歌单名，不存在就创建"),
+            NearParam("move", kind: .boolean, summary: "仅 path，入库成功后移除源文件，默认 false")
+        ]
+    ) { a, done in
+        run(done) { try await NearMusicStore.shared.add(a, reply: done) }
+    }
+
+    private static let paging = [
+        NearParam("offset", kind: .integer, summary: "跳过几条，默认 0"),
+        NearParam("limit", kind: .integer, summary: "最多返回几条，默认 20，上限 50")
+    ]
+
+    static let localList = NearAbility(
+        name: "music_local_list",
+        summary: "列出 Near 本地曲库，keyword 可按歌名/歌手筛选，返回 track_id。offset 从 0 开始，limit 默认 20，最多 50。",
+        params: [NearParam("keyword", summary: "曲名或歌手")] + paging
+    ) { a, done in
+        run(done) { try await NearMusicStore.shared.read().list(a, playlistsOnly: false) }
+    }
+
+    static let localPlay = NearAbility(
+        name: "music_local_play",
+        summary: "播放 Near 本地歌曲或按顺序播放歌单。传 track_id 或 playlist 歌单名，两者都传时从该曲开始。用 music_control 控制。",
+        params: [NearParam("track_id", summary: "Near 曲目 ID"), NearParam("playlist", summary: "Near 歌单名")]
+    ) { a, done in
+        let id = a.str("track_id"), name = a.str("playlist")
+        guard id != nil || name != nil else { done("请传 track_id 或 playlist", true); return }
+        run(done) { @MainActor in
+            var songs = try await NearMusicStore.shared.read().songs(in: name)
+            var start = 0
+            if let id {
+                guard let i = songs.firstIndex(where: { $0.id == id }) else { throw MusicFailure("所选曲库或歌单中没有这首歌") }
+                if name == nil { songs = [songs[i]] } else { start = i }
+            }
+            try NearMusicImport.check(done)
+            try NearLocalPlayer.shared.play(songs, from: start)
+            return NearLocalPlayer.shared.status
+        }
+    }
+
+    static let playlistCreate = NearAbility(
+        name: "music_playlist_create",
+        summary: "在 Near 建歌单，playlist 传歌单名，同名保留原曲目。",
+        params: [NearParam("playlist", summary: "歌单名", required: true)]
+    ) { a, done in
+        guard let name = a.str("playlist") else { done("请传 playlist 歌单名", true); return }
+        run(done) { try await NearMusicStore.shared.edit(name, .create, reply: done) }
+    }
+
+    static let playlistAdd = NearAbility(
+        name: "music_playlist_add",
+        summary: "将 Near 歌曲加入已有歌单。playlist 传歌单名，track_id 从 music_local_list 取，省略时加入 Near 当前曲目。不能加系统 persistent_id。",
+        params: [NearParam("playlist", summary: "歌单名", required: true), NearParam("track_id", summary: "默认 Near 当前曲目")]
+    ) { a, done in
+        guard let name = a.str("playlist") else { done("请传 playlist 歌单名", true); return }
+        run(done) { @MainActor in
+            guard let id = a.str("track_id") ?? NearLocalPlayer.shared.current?.id else {
+                throw MusicFailure("Near 当前没有选中歌曲，请传 track_id 或先用 music_add 导入音频")
+            }
+            return try await NearMusicStore.shared.edit(name, .append(id), reply: done)
+        }
+    }
+
+    static let playlistList = NearAbility(
+        name: "music_playlist_list",
+        summary: "列出 Near 歌单和首数，传 playlist 歌单名则按顺序列曲目与 track_id。offset 从 0 开始，limit 默认 20，最多 50。",
+        params: [NearParam("playlist", summary: "歌单名")] + paging
+    ) { a, done in
+        run(done) { try await NearMusicStore.shared.read().list(a, playlistsOnly: true) }
+    }
+
+    static let playlistRemove = NearAbility(
+        name: "music_playlist_remove",
+        summary: "从 Near 歌单 playlist 移除 track_id，保留本地音频。要删文件或整张歌单，请在工作台 → 音乐操作。",
+        params: [NearParam("playlist", summary: "歌单名", required: true), NearParam("track_id", summary: "Near 曲目 ID", required: true)]
+    ) { a, done in
+        guard let name = a.str("playlist"), let id = a.str("track_id") else {
+            done("请传 playlist 和 track_id", true); return
+        }
+        run(done) { try await NearMusicStore.shared.edit(name, .remove(id), reply: done) }
+    }
+
+    static let appleAdd = NearAbility(
+        name: "music_apple_add",
+        summary: "仅当用户明确要求添加到 Apple Music 系统资料库时使用。store_id 是已知歌曲商店数字 ID（歌曲链接的 i 参数），禁止猜测或用 persistent_id。需授权、订阅和云资料库写权限，不上传音频、不写系统歌单。",
+        params: [NearParam("store_id", summary: "Apple Music 歌曲商店 ID 字符串", required: true)]
+    ) { a, done in
+        guard let id = a.str("store_id") else { done("请传歌曲 store_id 字符串", true); return }
+        run(done) { try await NearMusicLibrary.addToAppleMusic(id, reply: done) }
+    }
+
+    // MARK: 系统音乐
 
     static let musicSearch = NearAbility(
         name: "music_search",
-        summary: "在**本机音乐资料库**里搜歌（歌名/歌手/专辑三路都查）。只搜得到资料库里已有的歌，搜不到 Apple Music 在线曲库。",
+        summary: "按歌名/歌手/专辑搜系统音乐 App 已有曲目。不能搜在线曲库，Near 本地库用 music_local_list。",
         params: [
             NearParam("keyword", summary: "歌名、歌手或专辑的一部分", required: true),
             NearParam("limit", kind: .integer, summary: "最多几条，默认 10", required: false)
@@ -258,6 +383,8 @@ enum NearMusicAbilities {
             // 除非系统明确报错（setQueue/play 抛异常，这里是同步 API 拿不到），
             // 否则只报「交给系统了」，由 music_now_playing 去确认有没有真的在响
             let p = NearMusicLibrary.player
+            guard done.isPending else { return }
+            NearLocalPlayer.shared.stop()
             p.setQueue(with: MPMediaItemCollection(items: [it]))
             p.play()
             // 报的是「交给系统了」，不是「已经在响」。systemMusicPlayer 的
@@ -273,14 +400,33 @@ enum NearMusicAbilities {
         }
     }
 
+    private static let source = NearParam("source", summary: "指定 near 本地或 system 系统", values: ["near", "system"])
+
+    @MainActor
+    private static func useLocal(_ args: NearArgs) throws -> Bool {
+        switch args.str("source") {
+        case "near": return true
+        case "system": return false
+        case nil: return NearLocalPlayer.shared.current != nil
+        default: throw MusicFailure("source 只能是 near 或 system")
+        }
+    }
+
     static let musicControl = NearAbility(
         name: "music_control",
-        summary: "控制系统音乐 App 的播放：play / pause / next / prev / stop。",
+        summary: "控制播放。source=near 控制 Near，system 控制系统音乐。默认优先 Near 已选队列（含暂停），否则控制系统。",
         params: [NearParam("action", summary: "动作", required: true,
-                           values: ["play", "pause", "next", "prev", "stop"])]
+                           values: ["play", "pause", "next", "prev", "stop"]), source]
     ) { a, done in
         guard let act = a.str("action") else { done("缺少参数 action", true); return }
         Task { @MainActor in
+            do {
+                if try useLocal(a) {
+                    try NearLocalPlayer.shared.control(act)
+                    done(NearLocalPlayer.shared.status, false)
+                    return
+                }
+            } catch { done(error.localizedDescription, true); return }
             // **这条也要过权限闸门。** 原来漏了：没授权时 `nowPlayingItem` 恒为 nil，
             // 用户明明在放歌，报出去的却是「队列是空的」——模型会被引到错的方向
             guard await NearMusicLibrary.ensureAccess() else {
@@ -289,6 +435,7 @@ enum NearMusicAbilities {
             }
             let p = NearMusicLibrary.player
             let was = p.playbackState
+            guard done.isPending else { return }
             switch act {
             case "play":
                 // 队列空的时候 play() 什么也不做，系统会安静地没有任何反应 ——
@@ -297,6 +444,7 @@ enum NearMusicAbilities {
                     done("播放队列是空的，先让 music_play 放一首（或者用户在音乐 App 里选过歌）", true)
                     return
                 }
+                NearLocalPlayer.shared.stop()
                 p.play()
             case "pause":
                 p.pause()
@@ -304,11 +452,13 @@ enum NearMusicAbilities {
                 guard p.nowPlayingItem != nil else {
                     done("播放队列是空的，没有下一首", true); return
                 }
+                NearLocalPlayer.shared.stop()
                 p.skipToNextItem()
             case "prev":
                 guard p.nowPlayingItem != nil else {
                     done("播放队列是空的，没有上一首", true); return
                 }
+                NearLocalPlayer.shared.stop()
                 p.skipToPreviousItem()
             case "stop":
                 p.stop()
@@ -329,17 +479,22 @@ enum NearMusicAbilities {
 
     static let musicNowPlaying = NearAbility(
         name: "music_now_playing",
-        summary: "读系统音乐 App 现在在放什么歌、放到第几秒、总长多少。"
-    ) { _, done in
+        summary: "查询曲目、状态和进度。source 可指定 near 或 system。默认优先 Near 已选队列（含暂停），否则查系统。",
+        params: [source]
+    ) { a, done in
         Task { @MainActor in
+            do {
+                if try useLocal(a) { done(NearLocalPlayer.shared.status, false); return }
+            } catch { done(error.localizedDescription, true); return }
             guard await NearMusicLibrary.ensureAccess() else {
                 done("没有音乐资料库权限（设置 → 隐私与安全性 → 媒体与 Apple Music 里给 Near 打开）", true)
                 return
             }
-            guard let d = NearMusicLibrary.nowPlaying() else {
+            guard var d = NearMusicLibrary.nowPlaying() else {
                 done("现在没在放歌", false)
                 return
             }
+            d["source"] = "system"
             done(NearSupport.jsonText(d), false)
         }
     }
