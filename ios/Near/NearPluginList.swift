@@ -1,6 +1,38 @@
 import Foundation
 import Combine
 
+/// 清单只读。总时限覆盖握手、401 后重握、回包和解析，不能等不响应取消的请求退出。
+/// 只有消费结果的一方能写 UI，迟到的回包在已结束的流上直接丢弃。
+enum PluginRead {
+    @MainActor
+    static func bounded<Value>(_ name: String, seconds: UInt64 = 6,
+                               _ action: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        let stream = AsyncThrowingStream<Value, Error> { output in
+            let request = Task { @MainActor in
+                do {
+                    try Task.checkCancellation()
+                    let value = try await action()
+                    try Task.checkCancellation()
+                    output.yield(value)
+                    output.finish()
+                } catch { output.finish(throwing: error) }
+            }
+            let timer = Task {
+                do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
+                catch { return }
+                output.finish(throwing: EngineStateFailure("\(name)读取超过 \(seconds) 秒，请检查引擎后重试"))
+            }
+            output.onTermination = { _ in request.cancel(); timer.cancel() }
+        }
+        for try await value in stream {
+            try Task.checkCancellation()
+            return value
+        }
+        throw CancellationError()
+    }
+}
+
 // MARK: - 插件清单（引擎的 `pluginManager/listPlugins`）
 //
 // 安装包和其提供的插件分别列出。这里仅展示插件运行状态。
@@ -89,6 +121,9 @@ final class NearPluginList: ObservableObject {
     @Published private(set) var lastError: String?
 
     private init() {}
+    private let client = EngineHTTPClient(requestTimeout: 5, resourceTimeout: 6)
+
+    func invalidateRead() { loadID = nil }
 
     /// 拉清单。
     ///
@@ -107,13 +142,15 @@ final class NearPluginList: ObservableObject {
             return
         }
         do {
-            let reply = try await EngineState.shared.httpClient.call(
-                base: base,
-                token: token,
-                endpoint: "pluginManager/listPlugins",
-                args: [:]
-            )
-            let rows = try await Self.parse(reply.value)
+            let rows = try await PluginRead.bounded("插件清单") { [client] in
+                let reply = try await client.call(
+                    base: base,
+                    token: token,
+                    endpoint: "pluginManager/listPlugins",
+                    args: [:]
+                )
+                return try await Self.parse(reply.value)
+            }
             guard !Task.isCancelled, loadID == id else { return }
             guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
                 throw EngineStateFailure("引擎已重启，请刷新插件")

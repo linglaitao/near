@@ -55,6 +55,10 @@ final class LingqueInput {
     }
 
     func open(key: String) {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            failed?("伶鹊未配置识别密钥，未发送录音")
+            return
+        }
         guard !overflow else { failed?("无法保留完整录音，请重新说"); return }
         guard let url = URL(string: "wss://convai-platform.aliyuncs.com/api-ws/v1/convai-asr/inference") else {
             failed?("伶鹊识别地址无效")
@@ -81,10 +85,18 @@ final class LingqueInput {
                 while socket === ws {
                     let message = try await ws.receive()
                     guard socket === ws else { return }
-                    guard case .string(let line) = message,
-                          let obj = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                          let header = obj["header"] as? [String: Any],
-                          (header["task_id"] as? String ?? id) == id else { continue }
+                    let data: Data
+                    switch message {
+                    case .string(let line): data = Data(line.utf8)
+                    case .data(let bytes): data = bytes
+                    @unknown default: failed?("伶鹊返回了未知的消息格式"); return
+                    }
+                    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          let header = obj["header"] as? [String: Any] else {
+                        failed?("无法解析伶鹊识别回包，请检查模型配置")
+                        return
+                    }
+                    guard (header["task_id"] as? String ?? id) == id else { continue }
                     switch header["event"] as? String {
                     case "task-started":
                         started = true

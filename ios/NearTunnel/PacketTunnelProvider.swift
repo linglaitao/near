@@ -1,9 +1,11 @@
 import Foundation
 import Darwin
 import NetworkExtension
+import OSLog
 
 // 诊断只允许一次空载握手。直连仅接受 App 确认的本机控制流和协商后的数据流。
 final class PacketTunnelProvider: NEPacketTunnelProvider {
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "NearTunnel", category: "vpn")
     private let queue = DispatchQueue(label: "com.near.tunnel.flow")
     private var generation: UUID?
     private var pending: ((Error?) -> Void)?
@@ -23,6 +25,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
             let probe = !self.direct && (options?["nearProbe"] as? NSNumber)?.boolValue == true
             self.pending = completionHandler
+            self.log.info("startTunnel direct=\(self.direct) probe=\(probe), applying IPv4 /32")
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
             let mask = "255.255.255.255"
             let ip = NEIPv4Settings(addresses: ["10.7.0.2"], subnetMasks: [mask])
@@ -34,16 +37,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     guard self.generation == id else { return }
                     let finish = self.pending
                     self.pending = nil
-                    if error != nil {
+                    if let error {
+                        let cause = error as NSError
+                        self.log.error("setTunnelNetworkSettings: \(cause.domain, privacy: .public) \(cause.code), \(cause.localizedDescription, privacy: .public)")
                         self.generation = nil
+                        finish?(NSError(domain: "NearTunnel.Settings", code: cause.code, userInfo: [
+                            NSLocalizedDescriptionKey: "setTunnelNetworkSettings · \(cause.domain) \(cause.code) · \(cause.localizedDescription)",
+                            NSUnderlyingErrorKey: cause
+                        ]))
                     } else {
+                        self.log.info("setTunnelNetworkSettings completed, starting packet flow")
                         self.gate = NearLocalFlow()
                         self.probing = probe
                         if probe { self.gate.deadline = .now() + 6 }
                         self.pump(id)
+                        finish?(nil)
                     }
-                    finish?(error)
                 }
+            }
+            self.queue.asyncAfter(deadline: .now() + 8) {
+                guard self.generation == id, let finish = self.pending else { return }
+                self.pending = nil
+                self.generation = nil
+                self.log.error("setTunnelNetworkSettings timed out")
+                finish(NSError(domain: "NearTunnel.Settings", code: -1001, userInfo: [
+                    NSLocalizedDescriptionKey: "setTunnelNetworkSettings 在 8 秒内未回调"
+                ]))
             }
             self.queue.asyncAfter(deadline: .now() + (self.direct ? 960 : 90)) {
                 guard self.generation == id else { return }
@@ -65,6 +84,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
         queue.async {
+            self.log.info("stopTunnel reason=\(reason.rawValue)")
             self.clear()
             completionHandler()
         }
@@ -72,6 +92,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         queue.async {
+            self.log.info("handleAppMessage command=\(messageData.first ?? 0) reply=\(completionHandler != nil)")
             // 诊断协议。1 只询问就绪状态，2 取走本轮结果。空回执留给系统通信失败。
             if messageData == Data([1]) || messageData == Data([2]) {
                 guard self.generation != nil else { completionHandler?(Data([3])); return }
@@ -88,14 +109,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 return
             }
-            guard self.generation != nil, self.pending == nil else {
-                completionHandler?(nil)
-                return
-            }
+            guard self.generation != nil else { completionHandler?(Data([3])); return }
+            guard self.pending == nil else { completionHandler?(Data([2])); return }
             if self.direct {
                 completionHandler?(Data([self.gate.authorize(messageData) ? 1 : 0]))
             } else {
-                completionHandler?(nil)
+                completionHandler?(Data([6]))
             }
         }
     }

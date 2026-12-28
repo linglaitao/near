@@ -1,36 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import UIKit
-
-private enum PluginSource: String, Identifiable {
-    case zip, folder
-    var id: String { rawValue }
-}
-
-// 一次展示固定一种模式。部分文件提供商只把 ZIP 声明为 data，扩展名与包内容另行校验。
-private struct PluginDocumentPicker: UIViewControllerRepresentable {
-    let source: PluginSource
-    let complete: (URL?) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(complete) }
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let types: [UTType] = source == .folder ? [.folder] : [.zip, .archive, .data]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
-    }
-    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let complete: (URL?) -> Void
-        init(_ complete: @escaping (URL?) -> Void) { self.complete = complete }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            complete(urls.first)
-        }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
-    }
-}
 
 // MARK: - 「插件」页
 // 一份安装包可提供多个插件。包的启用选择和各插件的有效状态分别从引擎读取。
@@ -45,9 +14,7 @@ struct PluginPage: View {
     @ObservedObject private var list = NearPluginList.shared
     @ObservedObject private var installer = NearPluginImport.shared
     @ObservedObject private var engine = NearEngine.shared
-    @State private var picker: PluginSource?
-    @State private var awaitingSelection = false
-    @State private var folderSelection = false
+    @State private var picking = false
     @State private var copyStart = Date()
     @State private var selected: URL?
     @State private var staged: URL?
@@ -60,6 +27,12 @@ struct PluginPage: View {
         // SettingsView 已提供 ScrollView。两类行都直接交给懒栈，避免整张长卡片先布局、再做材质合成。
         LazyVStack(spacing: 8) {
             importCard
+            refreshControls
+            if let warning = installer.warning {
+                Text(warning)
+                    .font(.caption).foregroundStyle(Palette.failDeep)
+                    .padding(.horizontal, 22)
+            }
 
             ForEach(installer.bundles) { bundle in
                 let targeted = installer.bundleTarget == bundle.name
@@ -101,25 +74,21 @@ struct PluginPage: View {
             footer
         }
         .padding(.top, 16)
-        .sheet(item: $picker, onDismiss: {
-            if awaitingSelection {
-                awaitingSelection = false
-                importError = "未收到文件。若已选中，请先在「文件」中下载到本机，再重新选择。"
-            }
-        }) { mode in
-            PluginDocumentPicker(source: mode) { url in
-                awaitingSelection = false
-                picker = nil
-                guard let url else { importError = "已取消选择，未安装插件"; return }
-                adopt(url, folder: mode == .folder)
+        // 固定一组类型，避免文件夹模式将同屏的 ZIP 全部置灰。只有文件提供商的回调能判断交付结果。
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .archive, .data, .folder]) { result in
+            switch result {
+            case .success(let url):
+                copyStart = Date()
+                selected = url
+            case .failure(let error):
+                importError = "选择插件失败 · " + error.localizedDescription
             }
         }
         .task(id: engine.baseUrl) { await installer.refresh() }
         .task(id: selected) {
             guard let url = selected, staged == nil else { return }
             do {
-                let copy = try await PluginStaging.copy(url, home: NearEngine.shared.dshHomePath,
-                                                       folder: folderSelection)
+                let copy = try await PluginStaging.copy(url, home: NearEngine.shared.dshHomePath)
                 guard !Task.isCancelled, selected == url else {
                     await PluginStaging.remove(copy)
                     return
@@ -130,6 +99,13 @@ struct PluginPage: View {
                 importError = "读取或复制「\(url.lastPathComponent)」失败 · " + error.localizedDescription
                 selected = nil
             }
+        }
+        .task(id: selected) {
+            guard let url = selected else { return }
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+            guard !Task.isCancelled, selected == url, staged == nil else { return }
+            importError = "等待文件提供商超过 30 秒，请先下载到本机再选择。"
+            discardSelection()
         }
         .onDisappear { discardSelection() }
     }
@@ -153,23 +129,6 @@ struct PluginPage: View {
     }
 
     // MARK: 本地安装
-
-    private func choose(_ source: PluginSource) {
-        importError = nil
-        awaitingSelection = true
-        picker = source
-    }
-
-    private func adopt(_ url: URL, folder: Bool) {
-        guard folder || url.pathExtension.lowercased() == "zip" else {
-            importError = "「\(url.lastPathComponent)」不是 ZIP。文件夹请用下方的文件夹入口。"
-            return
-        }
-        importError = nil
-        folderSelection = folder
-        copyStart = Date()
-        selected = url
-    }
 
     private func discardSelection() {
         selected = nil
@@ -199,43 +158,43 @@ struct PluginPage: View {
         }
     }
 
-    private var sourcePicker: some View {
-        VStack(spacing: 8) {
-            Button { choose(.zip) } label: {
-                Label("选择 ZIP 文件", systemImage: "doc.zipper")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            Button { choose(.folder) } label: {
-                Label("从本地文件夹安装", systemImage: "folder.badge.plus")
-                    .frame(maxWidth: .infinity, minHeight: 44)
+    private var refreshControls: some View {
+        HStack {
+            Text("引擎插件清单").font(.subheadline)
+            Spacer()
+            if installer.refreshing || list.loading {
+                ProgressView().controlSize(.small)
+                Text("正在读取…").font(.caption)
+            } else {
+                Button {
+                    pluginNotice = nil
+                    Task { @MainActor in await installer.refresh() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }.disabled(lockFeedback != nil)
             }
         }
-        .buttonStyle(.bordered)
-        .tint(Palette.ink)
-        .disabled(installer.progress != nil || savingId != nil || selected != nil)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 22)
     }
 
     private var importCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("从文件添加插件")
-                    .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                Spacer()
-                if installer.progress == nil && (installer.refreshing || list.loading) {
-                    ProgressView().frame(width: 44, height: 44).accessibilityLabel("正在刷新插件")
-                } else {
-                    Button {
-                        pluginNotice = nil
-                        Task { @MainActor in await installer.refresh() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("刷新插件")
-                    .disabled(lockFeedback != nil)
+            Text("从文件添加插件")
+                .font(VisualTheme.isStudio ? .studio() : .system(.subheadline, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+            if selected == nil {
+                Button {
+                    importError = nil
+                    picking = true
+                } label: {
+                    Label("选择 ZIP 文件或插件文件夹", systemImage: "folder.badge.plus")
+                        .font(.body).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.ink)
             }
-            sourcePicker
             if let selected {
                 Text(selected.lastPathComponent).foregroundStyle(Palette.ink)
                 if let importError { Text(importError).foregroundStyle(Palette.failDeep) }
@@ -244,11 +203,12 @@ struct PluginPage: View {
                     HStack {
                         Button("安装并启用") { install(enable: true) }
                         Button("仅安装") { install(enable: false) }
-                        Button("取消", role: .cancel) { importError = nil; discardSelection() }
                     }
                     .buttonStyle(.bordered)
                     .tint(Palette.ink)
                     .disabled(savingId != nil || installer.progress != nil)
+                    if let progress = installer.progress { Text(progress) }
+                    Button("取消", role: .cancel) { importError = nil; discardSelection() }
                 } else {
                     HStack {
                         ProgressView().controlSize(.small)
@@ -274,11 +234,8 @@ struct PluginPage: View {
                 Text(report).foregroundStyle(installer.failed ? Palette.failDeep : Palette.ink)
                     .textSelection(.enabled)
             }
-            Text("ZIP 显示灰色时，请先在「文件」中下载并解压，再选含 package.json 的文件夹。")
+            Text("选中 ZIP，或进入含 package.json 的文件夹后点右上角「打开」。")
             Text("纯 JS 插件的 package.json 需声明 dsh.bundle.patch。压缩前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
-            if let warning = installer.warning {
-                Text(warning).foregroundStyle(Palette.failDeep)
-            }
         }
         .font(VisualTheme.isStudio ? .studio() : .system(.caption))
         .foregroundStyle(Palette.dim)

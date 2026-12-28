@@ -53,7 +53,7 @@ struct NearTunnelPanel: View {
                     let title = UIDevice.current.userInterfaceIdiom == .pad ? "配对这台 iPad" : "配对这台 iPhone"
                     Button(title) { tunnel.pair() }
                         .buttonStyle(.borderedProminent)
-                    Text("在 Near 本页点「\(title)」，按本页提示切换到系统设置。若询问本地网络权限，点「允许」。")
+                    Text("先打开系统「设置 → 隐私与安全性 → 开发者模式」，再回 Near 点「\(title)」。允许本地网络后，请在 12 秒内回设置点选 Near。配对期间局域网可见临时名称，仅接收这台设备的连接。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("本机无线首配需要 iOS 或 iPadOS 27 及以上版本。")
@@ -253,6 +253,7 @@ final class NearTunnelCheck: ObservableObject {
         testing = true
         work = Task {
             defer { finish() }
+            var phase = "准备 VPN"
             do {
                 guard let providerID = embeddedProviderID, !providerID.isEmpty else {
                     note = "当前安装包缺少有效的 NearTunnel 扩展，请检查重签后是否保留了扩展。"
@@ -263,6 +264,7 @@ final class NearTunnelCheck: ObservableObject {
                 let elapsed = NearPhoneTimings.shared.start("连接总计")
                 defer { if direct { elapsed() } }
                 if direct {
+                    phase = "本机端口发现"
                     guard NearPhoneControl.shared.canConnectDirect else { throw NearPhoneFailure("请先结束当前手机操作。") }
                     note = "正在查询本机 RemotePairing 端口…"
                     let service = NearSelfPair()
@@ -274,6 +276,7 @@ final class NearTunnelCheck: ObservableObject {
                 }
                 #endif
                 note = "正在载入 Near 本机 VPN…"
+                phase = "载入 VPN 配置"
                 let vpn = NearPhoneTimings.shared.start("VPN 配置与启动")
                 defer { vpn() }
                 let saved = try await NETunnelProviderManager.loadAllFromPreferences()
@@ -297,15 +300,22 @@ final class NearTunnelCheck: ObservableObject {
                     profile.isOnDemandEnabled = false
                     profile.isEnabled = true
                     note = "请允许添加 Near VPN 配置"
+                    phase = "保存 VPN 配置"
                     try await profile.saveToPreferences()
+                    phase = "重读 VPN 配置"
                     try await profile.loadFromPreferences()
                     try Task.checkCancellation()
+                }
+                guard let savedProtocol = profile.protocolConfiguration as? NETunnelProviderProtocol,
+                      savedProtocol.providerBundleIdentifier == providerID, savedProtocol.serverAddress == "10.7.0.1" else {
+                    throw NearPhoneFailure("已保存的 providerBundleIdentifier 或隧道地址与内嵌扩展不匹配（\(providerID)）。")
                 }
                 guard let session = profile.connection as? NETunnelProviderSession else {
                     note = "无法创建扩展会话，请检查 NearTunnel 签名"
                     return
                 }
                 note = "正在启动隧道…"
+                phase = "startTunnel · \(providerID)"
                 if direct {
                     try session.startTunnel(options: ["nearDirect": NSNumber(value: true)])
                 } else {
@@ -313,24 +323,27 @@ final class NearTunnelCheck: ObservableObject {
                     try session.startTunnel(options: ["nearProbe": NSNumber(value: true)])
                 }
                 manager = profile
-                for _ in 0..<60 {
+                for tick in 0..<60 {
                     if session.status == .connected { break }
+                    if tick >= 5, [.invalid, .disconnected].contains(session.status) { break }
                     try await Task.sleep(nanoseconds: 200_000_000)
                 }
                 try Task.checkCancellation()
                 guard session.status == .connected else {
-                    note = "VPN 未连接，请检查扩展是否嵌入及两端签名权限"
-                    return
+                    throw NearPhoneFailure("启动未完成，VPN 状态 \(session.status.rawValue)")
                 }
+                NearLog.log("vpn", "startTunnel connected · \(providerID)")
                 vpn()
                 #if NEAR_DIRECT
                 if let controlPort {
+                    phase = "直连会话"
                     try await runDirect(session, port: controlPort, ready: elapsed)
                     return
                 }
                 #endif
                 note = "VPN 已连接，正在确认 NearTunnel 扩展就绪…"
-                // 仅重试明确的“正在启动”。指令 2 会取走结果，不能重发。
+                phase = "扩展通信"
+                // 指令 1 只读，可以在启动窗口短暂重试。指令 2 会取走结果，不能重发。
                 var ready = try await Self.message(1, session)
                 if !ready {
                     try await Task.sleep(nanoseconds: 200_000_000)
@@ -362,9 +375,24 @@ final class NearTunnelCheck: ObservableObject {
             } catch is CancellationError {
                 note = "已断开"
             } catch {
-                note = "连接失败 · " + error.localizedDescription
+                var reason = error is NearPhoneFailure ? error.localizedDescription : Self.describe(error)
+                if let connection = manager?.connection {
+                    reason += " · VPN 状态 \(connection.status.rawValue)"
+                    if [.invalid, .disconnected, .disconnecting].contains(connection.status) {
+                        do { try await connection.fetchLastDisconnectError() }
+                        catch { reason += " · 最近断开原因 " + Self.describe(error) }
+                    }
+                }
+                guard !Task.isCancelled else { note = "已断开"; return }
+                NearLog.log("vpn", "\(phase) · \(reason)")
+                note = "连接失败 · \(phase) · \(reason)"
             }
         }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let e = error as NSError
+        return "\(e.domain) \(e.code) · \(e.localizedDescription)"
     }
 
     private static func message(_ code: UInt8, _ session: NETunnelProviderSession, port: UInt16? = nil) async throws -> Bool {
@@ -372,17 +400,30 @@ final class NearTunnelCheck: ObservableObject {
         guard session.status == .connected else { throw NearPhoneFailure("指令 \(code) 发送前 VPN 已断开") }
         var bytes = Data([code])
         if let port { bytes.append(contentsOf: [UInt8(port >> 8), UInt8(port & 255)]) }
+        var data = try await exchange(bytes, command: code, session)
+        if code == 1, data == nil, session.status == .connected {
+            NearLog.log("vpn", "指令 1 首次 IPC 返回 nil，重试就绪查询")
+            try await Task.sleep(nanoseconds: 250_000_000)
+            try Task.checkCancellation()
+            guard session.status == .connected else { throw NearPhoneFailure("等待就绪回执时 VPN 已断开") }
+            data = try await exchange(bytes, command: code, session)
+        }
+        try Task.checkCancellation()
+        return try NearProbeReceipt.decode(data, command: code).get()
+    }
+
+    private static func exchange(_ bytes: Data, command code: UInt8, _ session: NETunnelProviderSession) async throws -> Data? {
         return try await withCheckedThrowingContinuation { continuation in
             let reply = NearTunnelReply(continuation)
             do {
                 try session.sendProviderMessage(bytes) { data in
-                    reply.finish(NearProbeReceipt.decode(data, command: code))
+                    reply.finish(.success(data))
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     reply.finish(.failure(NearPhoneFailure("指令 \(code) 等待扩展回执超过 2 秒，请断开 Near VPN 后重试。")))
                 }
             } catch {
-                reply.finish(.failure(NearPhoneFailure("指令 \(code) 发送失败：\(error.localizedDescription)")))
+                reply.finish(.failure(NearPhoneFailure("指令 \(code) 发送失败 · \(Self.describe(error))")))
             }
         }
     }
@@ -411,7 +452,7 @@ enum NearProbeReceipt {
             .failure(NearPhoneFailure("VPN 指令 \(command) · \(reason)"))
         }
         guard let data else {
-            return failure("系统返回 nil。断开 Near VPN 后重试。若仍失败，请核对主程序和 NearTunnel 的版本、签名及网络扩展权限。")
+            return failure("sendProviderMessage 未收到扩展数据（nil）。请在系统日志对照 NearTunnel 的 startTunnel、setTunnelNetworkSettings 和 handleAppMessage。")
         }
         guard data.count == 1, let byte = data.first else {
             return failure("扩展回执长度异常（\(data.count) 字节），请检查主程序与扩展版本。")
@@ -424,6 +465,7 @@ enum NearProbeReceipt {
         case 3: return failure("扩展会话已结束，请重新测试。")
         case 4: return failure("当前会话未开启端口测试，请断开 Near VPN 后重试。")
         case 5: return failure("端口测试窗口已过期，请重新测试。")
+        case 6: return failure("当前扩展没有启动直连模式。")
         default: return failure("未知回执 \(byte)，请检查主程序与扩展版本。")
         }
     }
@@ -432,11 +474,11 @@ enum NearProbeReceipt {
 // The provider callback and the timeout can race. Only one may resume the caller.
 private final class NearTunnelReply: @unchecked Sendable {
     private let lock = NSLock()
-    private var pending: CheckedContinuation<Bool, Error>?
+    private var pending: CheckedContinuation<Data?, Error>?
 
-    init(_ value: CheckedContinuation<Bool, Error>) { pending = value }
+    init(_ value: CheckedContinuation<Data?, Error>) { pending = value }
 
-    func finish(_ result: Result<Bool, Error>) {
+    func finish(_ result: Result<Data?, Error>) {
         lock.lock()
         let value = pending
         pending = nil

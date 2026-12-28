@@ -101,8 +101,12 @@ impl Device {
         y: f64,
     ) -> Result<Vec<u8>> {
         match (op, state) {
-            (1, slot @ State::Idle) => {
-                let (offer, ad) = pair::prepare(data).await?;
+            (1 | 11, slot @ State::Idle) => {
+                let (offer, ad) = match op {
+                    1 => pair::prepare(data).await?,
+                    11 if data.is_empty() => pair::prepare_bonjour().await?,
+                    _ => return Err(Fault::Invalid),
+                };
                 *slot = State::Pair(offer);
                 Ok(ad)
             }
@@ -162,7 +166,7 @@ impl Device {
                 return work.await;
             }
             let limit = match op {
-                2 => 60, // Includes the 20s connection deadline and user confirmation.
+                2 => 60, // Includes connection, PIN entry and user confirmation.
                 3 | 4 => 12,
                 10 => 7,
                 6 => 6,

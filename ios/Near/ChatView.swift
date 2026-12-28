@@ -3026,7 +3026,14 @@ struct ChatView: View {
             //
             // 走 UserDefaults 而不是 `store.toggles`：这个 View 里读 `@Published`
             // 字典要跟 `AppStore` 在同一个隔离域，读 UserDefaults 更省事
-            if Self.statusBarOn { statusDock }
+            if let hint = ear.inputHint {
+                Label(hint, systemImage: "waveform")
+                    .font(.caption)
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(2)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 5)
+            } else if Self.statusBarOn { statusDock }
             connectionHint
             inputBar
                 .padding(.horizontal, studioTheme ? 5 : 12)
@@ -3391,16 +3398,34 @@ struct ChatView: View {
                 } else {
                     // 听到一半的字直接填进输入框（跟打字一样），说完再点一下发
                     let generation = store.sessionGeneration
+                    let draft = store.input
+                    var lastWritten = draft
                     ear.listen(onPartial: { t in
                         guard generation == store.sessionGeneration else { return }
+                        guard store.input == lastWritten else {
+                            ear.stop()
+                            pushToast("输入框已编辑，已停止听写并保留修改")
+                            return
+                        }
+                        let t = draft + t
+                        lastWritten = t
                         if store.input != t { store.input = t }
                     }, onDone: { text in
                         guard generation == store.sessionGeneration else { return }
+                        guard store.input == lastWritten else {
+                            pushToast("输入框已编辑，未覆盖或自动发送")
+                            return
+                        }
+                        let text = draft + text
                         store.input = text
                         let recording = ear.recordingID
                         DispatchQueue.main.async {
-                            guard recording == ear.recordingID, generation == store.sessionGeneration,
-                                  store.input == text else { return }
+                            guard recording == ear.recordingID, generation == store.sessionGeneration else { return }
+                            guard store.input == text else { pushToast("文字已修改，未自动发送"); return }
+                            guard !sendBlocked else {
+                                pushToast("已识别，连接暂不可用。文字已保留，请稍后发送")
+                                return
+                            }
                             sendWithAttachments()
                         }
                     })
@@ -3489,7 +3514,7 @@ struct ChatView: View {
         }
         // 语音那边出的错（没授权 / 开不了麦克风）弹一句 toast
         .onChange(of: ear.notice) { v in
-            if let v { toastText = v; ear.notice = nil }
+            if let v { pushToast(v); ear.notice = nil }
         }
     }
 

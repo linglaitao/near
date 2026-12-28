@@ -23,6 +23,21 @@ private final class NativeSpeechFeed {
     private var target: SpeechBuffers?
     private var paused = false
     private var lastFrame: TimeInterval?
+    private var audibleSeconds: TimeInterval = 0
+
+    // 麦克风持续交付静音帧也会使 receivedInput 为真。只用有声帧启动连发的无结果计时，
+    // 不用音量判定句尾或决定发送，轻声的 Speech 回包仍正常处理。
+    var heardSound: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return audibleSeconds >= 0.12
+    }
+
+    func resetSound() {
+        lock.lock()
+        audibleSeconds = 0
+        lock.unlock()
+    }
 
     var receivedInput: Bool {
         lock.lock()
@@ -42,6 +57,7 @@ private final class NativeSpeechFeed {
     func attach(_ request: SpeechBuffers?, generation: Int) {
         lock.lock()
         target = request
+        if self.generation != generation { audibleSeconds = 0 }
         self.generation = generation
         lock.unlock()
     }
@@ -57,6 +73,19 @@ private final class NativeSpeechFeed {
         defer { lock.unlock() }
         if buffer.frameLength > 0 { lastFrame = ProcessInfo.processInfo.systemUptime }
         guard !paused else { return (false, generation) }
+        if audibleSeconds < 0.12, buffer.frameLength > 0, buffer.format.sampleRate > 0 {
+            if let samples = buffer.floatChannelData?[0] {
+                for index in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
+                    if abs(samples[index * buffer.stride]) > 0.003 {
+                        audibleSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
+                        break
+                    }
+                }
+            } else {
+                // 非 Float32 路由不能靠静音检测免除超时。
+                audibleSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
+            }
+        }
         if let target, buffer.frameLength > 0 {
             // 不在持锁期间调用 Speech。服务卡住时主线程仍能摘 tap，积压也有上限。
             guard !stalled, pending < 64, let copy = buffer.mutableCopy() as? AVAudioPCMBuffer else {
@@ -127,6 +156,20 @@ final class NearEar: ObservableObject {
     private var silence: DispatchWorkItem?
     private var prefix = ""
     @Published private var paused = false
+    @Published private var heardSound = false
+    @Published private var quietInput = false
+    @Published private var hasTranscript = false
+    var inputHint: String? {
+        guard isListening else { return nil }
+        if paused { return continuousHint }
+        if finishing { return continuous ? "正在确认这句话…" : "正在收尾，再点麦克风取消发送" }
+        if continuous && hasTranscript { return continuousHint }
+        if !continuous && hasTranscript { return "已填入输入框，再点麦克风发送" }
+        guard tapped else { return "正在准备麦克风…" }
+        if quietInput && !heardSound { return "麦克风已打开，尚未检测到明显声音，请检查输入设备" }
+        let channel = cloud ? "伶鹊" : (systemMode ? "系统" : "端上")
+        return heardSound ? "已收到声音，\(channel)识别中…" : "正在听 · \(continuous ? "说完一句自动发送" : "说完再点麦克风发送")"
+    }
     var recognitionStatus: String? {
         guard isListening, !paused else { return nil }
         if finishing && !continuous { return "正在收尾，再点取消" }
@@ -221,7 +264,8 @@ final class NearEar: ObservableObject {
     private func begin() {
         let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
         // 只把伶鹊配置下的 Key 用于伶鹊，不能把别家模型的凭据发过去。
-        let key = NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
+        let configuredKey = NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
+        let key = configuredKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let available = service?.isAvailable == true
         let local = !cloud && !systemMode && available && service?.supportsOnDeviceRecognition == true
         let nativeAvailable = !cloud && available && (local || key.isEmpty || systemMode)
@@ -308,6 +352,15 @@ final class NearEar: ObservableObject {
                 self.fail("麦克风输入中断，请检查通话或录音占用后重试")
                 return
             }
+            if !self.paused, !self.finishing, !self.heardSound, self.feed.heardSound {
+                self.heardSound = true
+                self.quietInput = false
+                if self.continuous && self.partial.isEmpty {
+                    self.watchRecognition(key: self.backupKey)
+                }
+            } else if !self.paused, !self.finishing, !self.heardSound, !self.quietInput, self.partial.isEmpty {
+                self.quietInput = true
+            }
             // 连发模式可能长时间无人说话，不能无限缓存尚未启动的重试请求。
             if !self.finishing, let current = self.buffers, let retry = current.retry,
                ProcessInfo.processInfo.systemUptime - current.createdAt >= 60 {
@@ -319,7 +372,12 @@ final class NearEar: ObservableObject {
         }
         micCheck?.cancel()
         micCheck = check
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: check)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (feed.receivedInput ? 1 : 3), execute: check)
+    }
+
+    private var backupKey: String {
+        guard backup != nil, NearVoiceConfig.kind == "lingque" else { return "" }
+        return NearVoiceConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func recognize(_ service: SFSpeechRecognizer, input: SFSpeechAudioBufferRecognitionRequest, key: String) {
@@ -329,7 +387,9 @@ final class NearEar: ObservableObject {
             DispatchQueue.main.async {
                 // 同一句重试沿用录音和 generation，旧任务取消后的回包必须再核对请求。
                 guard let self, self.generation == token, self.buffers?.input === input else { return }
-                if let text = result?.bestTranscription.formattedString, !text.isEmpty { self.update(text) }
+                if let text = result?.bestTranscription.formattedString,
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.update(text) }
+                guard self.generation == token, self.buffers?.input === input else { return }
                 if let error {
                     let e = error as NSError
                     NearLog.log("asr", "\(e.domain) \(e.code) local=\(input.requiresOnDeviceRecognition)")
@@ -372,7 +432,7 @@ final class NearEar: ObservableObject {
         if finishing && !prefix.isEmpty && partial == prefix {
             // 上一段已拿到 final，用户在下一段尚未开口时点了确认。
             complete()
-        } else if continuous && partial.isEmpty {
+        } else if continuous && partial.isEmpty && !finishing && !heardSound && !feed.heardSound {
             // 连发允许停顿，但不能在系统立即返回空结果时无限重建任务。
             guard Date().timeIntervalSince(lastEmptyResult) >= 1 else {
                 fail("系统连续未识别到语音，请检查麦克风后重试")
@@ -380,10 +440,9 @@ final class NearEar: ObservableObject {
             }
             lastEmptyResult = Date()
             restart()
-        } else if !key.isEmpty && backup != nil {
-            useCloud(key, reason: "端上未识别出语音")
         } else {
-            fail("没有听清，请再试一次")
+            // 1110 和空 final 也可能是端上识别失败，不能丢掉已经录下的本句。
+            fallback(key: key, reason: "未识别出文字，请检查麦克风或系统听写后重试")
         }
     }
 
@@ -397,6 +456,7 @@ final class NearEar: ObservableObject {
         // 只放宽端上限制一次，是否联网由 iOS 决定。已点结束的录音不能重新开麦。
         let previous = buffers?.input
         systemMode = true
+        notice = "端上未完成，正在用系统识别重试本句"
         buffers = SpeechBuffers(input: retry)
         if !finishing {
             feed.attach(buffers, generation: generation)
@@ -411,11 +471,11 @@ final class NearEar: ObservableObject {
 
     private func watchRecognition(key: String) {
         deadline?.cancel()
-        guard finishing || !continuous else { return }
+        guard !paused, finishing || !continuous || heardSound || !partial.isEmpty else { return }
         let token = generation
-        let waitingForConfirmation = !finishing && !partial.isEmpty
+        let waitingForConfirmation = !continuous && !finishing && !partial.isEmpty
         let timer = DispatchWorkItem { [weak self] in
-            guard let self, self.generation == token else { return }
+            guard let self, self.generation == token, !self.paused else { return }
             if waitingForConfirmation {
                 self.fail("听写已停止，文字已保留在输入框")
             } else if self.cloud {
@@ -425,7 +485,7 @@ final class NearEar: ObservableObject {
             }
         }
         deadline = timer
-        let timeout: TimeInterval = finishing ? (systemMode ? 6 : 3) : (waitingForConfirmation ? 45 : 15)
+        let timeout: TimeInterval = finishing ? (systemMode ? 6 : 3) : (waitingForConfirmation ? 45 : (cloud ? 12 : 7))
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: timer)
     }
 
@@ -439,7 +499,7 @@ final class NearEar: ObservableObject {
         cancelRecognition()
         partial = prefix
         let token = generation
-        notice = nil
+        notice = "\(reason)，正在用伶鹊识别"
         backup.failed = { [weak self] message in
             guard let self, self.generation == token else { return }
             self.fail(message)
@@ -447,10 +507,15 @@ final class NearEar: ObservableObject {
         backup.sentence = { [weak self] text, final in
             guard let self, self.generation == token else { return }
             self.update(self.cloudText + text)
-            guard final else { return }
-            if self.continuous {
+            guard self.generation == token, final else { return }
+            // 已经收尾的本句等 task-finished 统一提交，避免先发出又把空缓冲报成失败。
+            if self.continuous && !self.finishing {
                 let value = self.partial
+                self.deadline?.cancel()
                 self.partial = ""
+                self.hasTranscript = false
+                self.heardSound = false
+                self.feed.resetSound()
                 self.continuousHint = "正在听，说完一句自动发送"
                 self.callback?(value)
             } else {
@@ -459,6 +524,10 @@ final class NearEar: ObservableObject {
         }
         backup.finished = { [weak self] in
             guard let self, self.generation == token else { return }
+            guard !self.partial.isEmpty else {
+                self.fail("伶鹊已结束，未返回文字，请重试")
+                return
+            }
             self.complete()
         }
         if !finishing { watchRecognition(key: key) }
@@ -469,13 +538,16 @@ final class NearEar: ObservableObject {
     private func update(_ text: String) {
         guard partial != prefix + text else { return }
         partial = prefix + text
+        if !hasTranscript { hasTranscript = true }
         if !finishing && !continuous { watchRecognition(key: "") }
+        if continuous && cloud && !finishing { watchRecognition(key: "") }
         if continuous, !paused, AppVisibility.isForeground, Date().timeIntervalSince(lastPreview) >= 0.25 {
             lastPreview = Date()
             continuousHint = String(partial.suffix(50))
         }
         onPartial?(partial)
         guard continuous, !finishing, !cloud else { return }
+        deadline?.cancel()
         // 系统可能一直返回中间结果，停顿后结束这一句，等待最终校正。
         silence?.cancel()
         let token = generation
@@ -489,7 +561,7 @@ final class NearEar: ObservableObject {
 
     func endUtterance() {
         guard isListening else { return }
-        guard !finishing, tapped else { stop(); return }
+        guard !finishing, tapped else { stop(); notice = "已取消语音输入，未发送"; return }
         finishing = true
         deadline?.cancel()
         if cloud, let backup {
@@ -497,10 +569,10 @@ final class NearEar: ObservableObject {
             backup.finish()
             return
         }
-        guard let request = buffers?.input else { stop(); return }
+        guard let request = buffers?.input else { fail("识别请求已中断，未发送，请重试"); return }
         if continuous { prepareNextSentence() } else { stopCapture() }
         feed.endAudio(request)
-        watchRecognition(key: backup != nil && NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : "")
+        watchRecognition(key: backupKey)
     }
 
     private func complete() {
@@ -515,6 +587,7 @@ final class NearEar: ObservableObject {
         let done = callback
         if continuous {
             partial = ""
+            hasTranscript = false
             restart()
         } else {
             stop()
@@ -534,6 +607,9 @@ final class NearEar: ObservableObject {
         if !isListening || paused { return true }
         guard continuous, partial.isEmpty, !finishing, authorized else { return false }
         paused = true
+        deadline?.cancel()
+        heardSound = false
+        feed.resetSound()
         feed.setPaused(true)
         continuousHint = "正在朗读，结束后继续听"
         Task { @MainActor [recordingID] in VoiceActivity.playback(true, recording: recordingID) }
@@ -562,6 +638,7 @@ final class NearEar: ObservableObject {
         cloud = false
         systemMode = false
         lastEmptyResult = .distantPast
+        hasTranscript = false
         partial = ""
         prefix = ""
         callback = nil
@@ -605,6 +682,8 @@ final class NearEar: ObservableObject {
 
     private func releaseInput(keepSession: Bool = false) {
         generation += 1
+        heardSound = false
+        quietInput = false
         deadline?.cancel()
         deadline = nil
         if keepSession {

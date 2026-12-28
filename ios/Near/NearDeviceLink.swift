@@ -3,7 +3,7 @@ import Foundation
 
 /// 每次配对或连接独占一个句柄。只有停止和读取配对进度可与请求并发。
 final class NearDeviceLink: @unchecked Sendable {
-    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm }
+    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm, prepareBonjour }
     private let queue = DispatchQueue(label: "near.direct.native", qos: .userInitiated)
     private let handle: OpaquePointer
     private let lock = NSLock()
@@ -86,7 +86,7 @@ final class NearDeviceLink: @unchecked Sendable {
         case 13: return CancellationError()
         case 14: return NearPhoneFailure("本机连接正忙。")
         case 15: return NearPhoneFailure("系统屏幕会话未建立或已中断，触控不可用。")
-        case 16: return NearPhoneFailure("系统未连接 Near，未生成配对码。本次配对已结束。若设置里只有开关，无需继续查找或等弹窗。")
+        case 16: return NearPhoneFailure("12 秒内未收到配对连接，已撤下本次服务。请检查本地网络权限，连接 Wi-Fi 并提前打开开发者模式页面，重新发起后点选新出现的 Near 设备。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }

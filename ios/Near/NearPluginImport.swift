@@ -5,7 +5,7 @@ import Darwin
 /// 选中的文件只在复制期间需要 security scope。JS 后端提交到 profile 后不再链接临时目录。
 enum PluginStaging {
     // 文件提供商可能需要先下载资源，整段协调读取都离开主线程。
-    static func copy(_ url: URL, home: String, folder: Bool) async throws -> URL {
+    static func copy(_ url: URL, home: String) async throws -> URL {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
@@ -37,9 +37,6 @@ enum PluginStaging {
             do {
                 // 等文件提供商交付后再判类型和大小，避免把云端占位文件当成空 ZIP。
                 let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-                guard directory == folder else {
-                    throw EngineStateFailure(folder ? "请选中插件文件夹本身" : "请选择 ZIP 文件或改用文件夹入口")
-                }
                 guard directory || url.pathExtension.lowercased() == "zip" else {
                     throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
                 }
@@ -135,6 +132,7 @@ final class NearPluginImport: ObservableObject {
     var busy: Bool { progress != nil || refreshing }
     // 下载依赖期间安装 RPC 可能长时间没有响应体。普通清单与聊天仍用原来的短超时。
     private let installClient = EngineHTTPClient(requestTimeout: 180, resourceTimeout: 240)
+    private let bundleClient = EngineHTTPClient(requestTimeout: 5, resourceTimeout: 6)
 
     @MainActor
     private func request(_ method: String, _ args: [String: Any] = [:]) async throws -> Any {
@@ -142,13 +140,14 @@ final class NearPluginImport: ObservableObject {
             throw EngineStateFailure("请先启动引擎")
         }
         let installing = method == "installBundle" || method == "waitForInstall"
-        let client = installing ? installClient : EngineState.shared.httpClient
+        let client = installing ? installClient : (method == "listBundles" ? bundleClient : EngineState.shared.httpClient)
         let reply: EngineHTTPClient.Reply
         do {
             reply = try await client.call(
                 base: base, token: token, endpoint: "pluginManager/" + method, args: args
             )
         } catch let error as URLError {
+            try Task.checkCancellation()
             NearEngine.shared.recheck()
             if method == "installBundle", (error.code == .timedOut || error.code == .networkConnectionLost) {
                 throw error
@@ -184,8 +183,10 @@ final class NearPluginImport: ObservableObject {
     private func readPackages() async throws -> [Package] {
         let base = NearEngine.shared.baseUrl
         let token = NearEngine.shared.token
-        let value = try await request("listBundles")
-        let rows = try await Self.packages(value)
+        let rows = try await PluginRead.bounded("安装包清单") {
+            let value = try await self.request("listBundles")
+            return try await Self.packages(value)
+        }
         try Task.checkCancellation()
         guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
             throw EngineStateFailure("引擎已重启，请刷新插件")
@@ -198,6 +199,7 @@ final class NearPluginImport: ObservableObject {
         let id = UUID()
         refreshID = id
         defer { if refreshID == id { refreshID = nil } }
+        async let plugins: Void = NearPluginList.shared.refresh()
         do {
             let rows = try await readPackages()
             guard !Task.isCancelled, refreshID == id else { return }
@@ -208,7 +210,7 @@ final class NearPluginImport: ObservableObject {
             if !bundles.isEmpty { bundles = [] }
             warning = "无法读取安装包 · " + error.localizedDescription
         }
-        await NearPluginList.shared.refresh()
+        await plugins
     }
 
     // 安装结果里的 bundle 是包名，不能用 ZIP 文件名或插件 entryId 代替。
@@ -233,7 +235,7 @@ final class NearPluginImport: ObservableObject {
         startedAt = Date()
         progress = "已复制，等待引擎解包、校验清单并安装依赖"
         refreshID = nil
-        defer { progress = nil; startedAt = nil }
+        NearPluginList.shared.invalidateRead()
         var stage = "引擎安装"
         do {
             guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
@@ -286,10 +288,11 @@ final class NearPluginImport: ObservableObject {
             if !Task.isCancelled {
                 report = stage + "失败 · " + error.localizedDescription
                 failed = true
-                progress = "正在刷新清单"
             }
         }
         await PluginStaging.remove(path)
+        progress = nil
+        startedAt = nil
         guard !Task.isCancelled else { return }
         if failed { await reload() }
     }
@@ -338,17 +341,17 @@ final class NearPluginImport: ObservableObject {
         bundleTarget = bundle.name
         report = nil
         progress = "正在\(action)「\(bundle.name)」"
-        defer { progress = nil }
         do {
             let change = try await changeEnabled(bundle, to: !bundle.enabled)
             let status = try await pluginStatus(change.bundle, restart: change.restart)
             report = "「\(bundle.name)」 · " + status
             failed = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { progress = nil; return }
             report = "「\(bundle.name)」\(action)未确认 · " + error.localizedDescription
             failed = true
         }
+        progress = nil
         if failed { await reload() }
     }
 
