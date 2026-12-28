@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import AVKit
 import SwiftMath
 
@@ -95,6 +96,10 @@ struct MessageBlocks: View {
             MessageMedia(url: url, label: label, video: video).id(url)
         case .card(let card):
             MessageCardView(card: card).id(card.title)
+        case .chart(let chart):
+            MessageChartView(chart: chart).id(chart)
+        case .timeline(let timeline):
+            MessageTimelineView(timeline: timeline)
         }
     }
 
@@ -196,6 +201,193 @@ private struct CodePanel: View {
             do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
             copied = false
         }
+    }
+}
+
+private struct VisualPanel: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let ink = dark ? Color.primary : Palette.ink
+        let surface = dark ? Color(uiColor: .secondarySystemBackground) : Palette.cardSoft
+        content
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(ink).tint(ink)
+            .background(surface, in: RoundedRectangle(cornerRadius: VisualTheme.isStudio ? 3 : 14))
+    }
+}
+
+private struct MessageChartView: View {
+    let chart: MessageChart
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let title = chart.title {
+                Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+            }
+            if chart.kind == .pie {
+                MessagePie(points: chart.points)
+            } else {
+                plot
+                DisclosureGroup("查看数据") {
+                    ForEach(chart.points) { point in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: point.label)
+                            Spacer()
+                            Text(verbatim: point.displayValue).monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .font(.footnote)
+                .frame(minHeight: 44)
+            }
+        }
+        .modifier(VisualPanel())
+    }
+
+    private var plot: some View {
+        let values = chart.points.map(\.value)
+        let low = min(0, values.min() ?? 0)
+        let high = max(0, values.max() ?? 0)
+        let domain = low...(low == high ? 1 : high)
+        return GeometryReader { viewport in
+            ScrollView(.horizontal) {
+                Chart(chart.points) { point in
+                    if chart.kind == .line {
+                        LineMark(x: .value("项目", point.label), y: .value("数值", point.value))
+                            .foregroundStyle(Color.blue)
+                        PointMark(x: .value("项目", point.label), y: .value("数值", point.value))
+                            .foregroundStyle(Color.blue)
+                    } else {
+                        BarMark(x: .value("项目", point.label), y: .value("数值", point.value))
+                            .foregroundStyle(Color.blue)
+                            .cornerRadius(3)
+                    }
+                }
+                .chartYScale(domain: domain)
+                .chartXAxis {
+                    AxisMarks(values: chart.points.map(\.label)) { tick in
+                        AxisValueLabel {
+                            if let label = tick.as(String.self) {
+                                Text(verbatim: label).lineLimit(1).frame(maxWidth: 56)
+                            }
+                        }
+                    }
+                }
+                .frame(width: max(viewport.size.width, CGFloat(chart.points.count) * 62 + 50), height: 180)
+                .padding(.vertical, 6)
+            }
+        }
+        .frame(height: 202)
+    }
+}
+
+private extension MessageChart.Point {
+    var displayValue: String {
+        let number = String(value)
+        return number.hasSuffix(".0") ? String(number.dropLast(2)) : number
+    }
+}
+
+private struct MessagePie: View {
+    struct Slice: Identifiable {
+        let point: MessageChart.Point
+        let color: Color
+        let share: Double
+        var id: String { point.label }
+    }
+    let slices: [Slice]
+
+    init(points: [MessageChart.Point]) {
+        let colors: [Color] = [.blue, .orange, .teal, .purple, .pink, .indigo, .green, .brown]
+        let total = points.reduce(0.0) { $0 + $1.value }
+        slices = zip(points, colors).map { point, color in
+            Slice(point: point, color: color, share: point.value / total)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            pie.frame(height: 164)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+            ForEach(slices) { slice in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().fill(slice.color).frame(width: 9, height: 9)
+                    Text(verbatim: slice.point.label)
+                    Spacer(minLength: 4)
+                    Text(verbatim: slice.point.displayValue).monospacedDigit()
+                    Text(slice.share, format: .percent.precision(.fractionLength(0...1)))
+                        .monospacedDigit().opacity(0.8)
+                }
+                .font(.footnote)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder private var pie: some View {
+        if #available(iOS 17.0, *) {
+            Chart(slices.filter { $0.share > 0 }) { slice in
+                SectorMark(angle: .value("占比", slice.share))
+                    .foregroundStyle(slice.color)
+            }
+            .chartLegend(.hidden)
+        } else {
+            // iOS 16 没有 SectorMark。使用同一套比例、顺序和图例，从正上方顺时针绘制。
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let radius = min(size.width, size.height) / 2
+                var start = -90.0
+                for slice in slices where slice.share > 0 {
+                    let end = start + 360 * slice.share
+                    var path = Path()
+                    path.move(to: center)
+                    path.addArc(center: center, radius: radius, startAngle: .degrees(start),
+                                endAngle: .degrees(end), clockwise: false)
+                    path.closeSubpath()
+                    context.fill(path, with: .color(slice.color))
+                    start = end
+                }
+            }
+        }
+    }
+}
+
+private struct MessageTimelineView: View {
+    let timeline: MessageTimeline
+    @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 10
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let title = timeline.title {
+                Text(verbatim: title).font(.headline).padding(.bottom, 14)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(timeline.events) { event in
+                let last = event.id == timeline.events.last?.id
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: event.time).font(.caption.bold()).monospacedDigit()
+                    Text(verbatim: event.text)
+                }
+                .padding(.leading, dot + 12)
+                .padding(.bottom, last ? 0 : 16)
+                .background(alignment: .topLeading) {
+                    ZStack(alignment: .top) {
+                        if !last {
+                            Rectangle().fill(Color.blue.opacity(0.3))
+                                .frame(width: 2).offset(y: dot / 2 + 3)
+                        }
+                        Circle().fill(Color.blue).frame(width: dot, height: dot).padding(.top, 3)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .modifier(VisualPanel())
     }
 }
 

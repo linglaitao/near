@@ -1746,7 +1746,7 @@ struct ChatView: View {
             // 她一条回复说了什么，本来就该完整摆在那儿 —— 读一半还得点一下，
             // 而且折叠之后复制/选择文本都对不上眼睛看到的。长就长，滚动就是了
             VStack(alignment: .leading, spacing: 0) {
-                RichText(text: m.text, role: m.role, font: studioTheme ? .studio(12, relativeTo: .callout) : nil)
+                ChatMessageText(text: m.text, role: m.role, font: studioTheme ? .studio(12, relativeTo: .callout) : nil)
             }
                 .lineSpacing(studioTheme ? 1 : 5.6)
                 .foregroundStyle(m.role == .me ? Palette.onMe : Palette.inkSoft)
@@ -1890,7 +1890,7 @@ struct ChatView: View {
                             .padding(.top, 24)
                     } else {
                         // 走项目现成的 RichText：跟正文一个解析器，markdown 不会露星号
-                        RichText(text: t.text, role: .her,
+                        RichText(text: t.text,
                                  font: .system(.callout),
                                  color: Palette.inkSoft)
                             .lineSpacing(5)
@@ -4948,10 +4948,28 @@ final class RichTextCache {
 }
 
 /// 所有模型、历史消息和流式增量共用同一套正文排版。
+// 主聊天页和直播间独立会话共用入口。用户粘贴的公式、链接和围栏也只显示原文。
+struct ChatMessageText: View {
+    let text: String
+    let role: ChatMessage.Role
+    let font: Font?
+
+    var body: some View {
+        if role == .me {
+            Text(verbatim: text)
+                .font(font ?? .body)
+                .foregroundStyle(Palette.onMe)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            RichText(text: text, font: font)
+        }
+    }
+}
+
 struct RichText: View {
     let text: String
-    var role: ChatMessage.Role = .her
-    /// 字号与颜色。给了就用，不给走正文那套（`.callout` + 跟角色走）。
+    /// 字号与颜色。默认使用回复正文的样式。
     ///
     /// 为什么要有这两个：思考正文要「小一号、淡一档」。以前外面挂
     /// `.font(.caption)` —— **不生效**，因为 `Text` 里自己写死了 `.callout`。
@@ -4984,7 +5002,7 @@ struct RichText: View {
         }
         return MessageBlocks(blocks: content,
                       font: font ?? .body,
-                      ink: color ?? (role == .me ? Palette.onMe : Palette.ink))
+                      ink: color ?? Palette.ink)
     }
 }
 

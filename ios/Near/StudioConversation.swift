@@ -25,8 +25,8 @@ struct StudioConversation: View {
                                     if !message.images.isEmpty { MessagePictures(message: message) }
                                     ForEach(message.replyFiles) { file in ReplyFileCard(file: file) }
                                     if !message.text.isEmpty {
-                                        RichText(text: message.text, role: message.role,
-                                                 font: .studio(12, relativeTo: .callout))
+                                        ChatMessageText(text: message.text, role: message.role,
+                                                        font: .studio(12, relativeTo: .callout))
                                             .textSelection(.enabled).padding(7)
                                             .background(StudioBubble(mine: message.role == .me))
                                     }

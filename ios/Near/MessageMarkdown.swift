@@ -85,6 +85,8 @@ enum MessageBlock {
     case formula(String)
     case media(URL, String, video: Bool)
     case card(MessageCard)
+    case chart(MessageChart)
+    case timeline(MessageTimeline)
 }
 
 struct MessageCard: Decodable {
@@ -151,6 +153,20 @@ enum MessageMarkdown {
         let formulas: [String]
         let hasHTML: Bool
 
+        // CommonMark 在 EOF 也会结束围栏。显式闭合时源码范围比正文多一行，
+        // 可防止流式 JSON 刚好完整但后面还要继续输出时提前切成图表。
+        private func visual(_ code: CodeBlock, language: String, raw: String) -> MessageBlock? {
+            guard language == "near-chart" || language == "near-timeline",
+                  raw.utf8.count <= 16_384, let range = code.range else { return nil }
+            let bodyLines = code.code.utf8.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+            guard range.upperBound.line - range.lowerBound.line == bodyLines + 1 else { return nil }
+            switch language {
+            case "near-chart": return MessageChart(raw).map(MessageBlock.chart)
+            case "near-timeline": return MessageTimeline(raw).map(MessageBlock.timeline)
+            default: return nil
+            }
+        }
+
         func fragments(_ value: String, emit: (String, Bool) -> Void) {
             guard !formulas.isEmpty, value.contains("\u{E000}") else { emit(value, false); return }
             let s = value as NSString
@@ -178,9 +194,12 @@ enum MessageMarkdown {
                 case let code as CodeBlock:
                     let language = code.language ?? ""
                     let raw = restore(code.code)
-                    if ["math", "latex", "tex"].contains(language.lowercased()) {
+                    let tag = language.lowercased()
+                    if ["math", "latex", "tex"].contains(tag) {
                         output.append(.formula(raw))
-                    } else if ["near-card", "card"].contains(language.lowercased()),
+                    } else if let block = visual(code, language: tag, raw: raw) {
+                        output.append(block)
+                    } else if ["near-card", "card"].contains(tag),
                               let card = try? JSONDecoder().decode(MessageCard.self, from: Data(raw.utf8)),
                               !card.title.isEmpty {
                         output.append(.card(card))

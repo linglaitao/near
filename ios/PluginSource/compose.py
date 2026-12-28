@@ -70,13 +70,24 @@ def ios_reply_format(archive, files):
     anchor = b"const renderedPrompt = renderPrompt(assembly);"
     if hashlib.sha256(data).hexdigest() != files[path]["sha256"] or data.count(anchor) != 1:
         raise ValueError("Review iOS reply format placement in agent loop")
-    rules = """Near replies: unless a different format is requested, use Markdown (## headings, lists, tasks, tables, code blocks, quotes, rules, bold, italics, strikethrough, links). Compare options in tables. Use $x$ inline and $$x$$ for display math. Put each direct HTTPS image (png/jpg/jpeg/gif/webp/heic) or video (mp4/mov/m4v/m3u8) URL on its own line to embed it.
-Use color sparingly for emphasis, warnings or status, e.g. <span style="color:#e11d48">Warning</span> (red). Keep body text in the default color.
-For actionable checklists, use a tappable card by default. Only title is required (nonempty). Omit unused fields and never invent URLs.
+    rules = """Markdown by default (## headings, lists, tasks, quotes, code, **bold**, links). Compare in tables. Math: $x$ or $$x$$. Embed direct HTTPS image (png/jpg/jpeg/gif/webp/heic) or video (mp4/mov/m4v/m3u8) URLs one per line. Rare emphasis: <span style="color:#e11d48">Warning</span>. Never invent URLs or data.
+Follow user format. Choose JSON fences as needed.
+Chart: line=trend, bar=amounts, pie=shares (max 8, >=0, sum>0). Unique labels, numeric values. Chart/timeline: title optional, max 32 rows.
+```near-chart
+{"type":"line","title":"Sales","data":[["Jan",3],["Feb",5]]}
+```
+Ordered milestones [time,event]:
+```near-timeline
+{"title":"Trip","events":[["09:00","Meet"],["10:00","Go"]]}
+```
+Tappable tasks (only title required):
 ```near-card
-{"title":"Trip","body":"Pack","items":["Keys","Passport"],"url":"https://example.org"}
+{"title":"Pack","body":"Trip","items":["Keys"],"url":"https://example.org"}
 ```"""
-    literal = json.dumps("\n\n" + rules).encode()
+    suffix = "\n\n" + rules
+    if len(suffix.encode("utf-8")) > 900:
+        raise ValueError("Near reply instructions exceed 900 bytes")
+    literal = json.dumps(suffix).encode()
     return path, data.replace(anchor, anchor[:-1] + b" + " + literal + b";")
 
 
