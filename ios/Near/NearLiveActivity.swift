@@ -3,6 +3,14 @@ import WidgetKit
 import ActivityKit
 import UIKit
 
+// iPadOS 16.2 已有 ActivityKit 的类型，但 iPad 从 17 起才支持实时活动。
+// 旧 iPad 仍可在前台录音和刷新普通小组件。
+@MainActor
+private var supportsLiveActivities: Bool {
+    if #available(iOS 17.0, *) { return true }
+    return UIDevice.current.userInterfaceIdiom != .pad
+}
+
 // 录音的生命周期独立于每一轮问答。结束一轮不能收掉录音指示。
 @MainActor
 enum VoiceActivity {
@@ -18,7 +26,7 @@ enum VoiceActivity {
                     NSLocalizedDescriptionKey: "后台启动录音需要 iOS 18，请先在 near 内开启连续语音。"])
             }
         }
-        guard #available(iOS 16.2, *) else { return }
+        guard #available(iOS 16.2, *), supportsLiveActivities else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             throw NSError(domain: "Near.Voice", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "请在系统设置中允许 near 显示实时活动，再开启后台录音。"])
@@ -42,7 +50,7 @@ enum VoiceActivity {
     }
 
     static func observeInput(_ ear: NearEar, name: String) {
-        guard #available(iOS 16.2, *) else { return }
+        guard #available(iOS 16.2, *), supportsLiveActivities else { return }
         inputTask?.cancel()
         let recording = ear.recordingID
         inputTask = Task {
@@ -151,7 +159,7 @@ final class NearLiveActivity {
             publishWidget(value)
             rendered = value
         }
-        guard #available(iOS 16.2, *) else { return }
+        guard #available(iOS 16.2, *), supportsLiveActivities else { return }
         typealias Live = Activity<NearActivityAttributes>
         if !restored {
             restored = true

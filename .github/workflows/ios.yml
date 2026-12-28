@@ -71,6 +71,13 @@ jobs:
             ios/Near/{NearPhoneBackend,NearPhoneControl,NearPhoneTimings,NearLog}.swift \
             scripts/TestNearPhone.swift -o "$RUNNER_TEMP/test-near-phone"
           "$RUNNER_TEMP/test-near-phone"
+
+      - name: 检查 iPad 分屏和横屏的聊天尺寸
+        run: |
+          swiftc -parse-as-library ios/Near/PadChatLayout.swift scripts/TestPadChatLayout.swift \
+            -o "$RUNNER_TEMP/test-pad-layout"
+          "$RUNNER_TEMP/test-pad-layout"
+
       - name: 生成工程
         run: |
           cd ios
@@ -88,6 +95,7 @@ jobs:
             -scheme Near \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -127,6 +135,7 @@ jobs:
           grep -q "Payload/Near.app/Info.plist" ipa-list.txt || { echo "FATAL: ipa 里没 Info.plist"; exit 1; }
           ls -lh Near-unsigned.ipa
           python3 ../tools/owner_ipa.py verify Near/Info.plist Near-unsigned.ipa
+          python3 ../scripts/check_ios_targets.py Near-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:

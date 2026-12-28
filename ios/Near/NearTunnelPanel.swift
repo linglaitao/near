@@ -6,9 +6,15 @@ import UIKit
 struct NearTunnelPanel: View {
     @ObservedObject private var tunnel = NearTunnelCheck.shared
 
+    private var deviceSymbol: String {
+        if UIDevice.current.userInterfaceIdiom == .pad { return "ipad" }
+        if #available(iOS 16.1, *) { return "iphone.gen3" }
+        return "iphone"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("本机直连", systemImage: "iphone.gen3").font(.headline)
+            Label("本机直连", systemImage: deviceSymbol).font(.headline)
             Text("\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)")
                 .font(.caption).foregroundStyle(.secondary)
             Text(tunnel.note).font(.subheadline)

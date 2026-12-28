@@ -587,7 +587,7 @@ private struct FieldEditorSheet: View {
     @State private var text: String = ""
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 Text(box.ns + "." + box.field)
                     .font(.system(.caption, design: .monospaced))
@@ -652,7 +652,7 @@ private struct RawJSONSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 Text(box.text)
                     .font(.system(size: 11, design: .monospaced))

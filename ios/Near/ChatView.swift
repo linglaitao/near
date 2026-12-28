@@ -38,6 +38,8 @@ enum Screen {
     }
 
     static var insets: UIEdgeInsets {
+        // iPad 分屏和浮动窗口的顶部可能只有 24pt，甚至为零。
+        if UIDevice.current.userInterfaceIdiom == .pad { return window?.safeAreaInsets ?? .zero }
         if let i = window?.safeAreaInsets, i.top >= 44 {
             return i
         }
@@ -56,7 +58,9 @@ struct ChatView: View {
     @ObservedObject var store: AppStore
     @Environment(\.displayScale) private var displayScale
     var openSettings: (String) -> Void
+    @Binding var chatZoom: Bool
     var expandProjection: () -> Void = {}
+    var padLayout: PadChatLayout? = nil
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
@@ -112,7 +116,9 @@ struct ChatView: View {
 
     @State private var expandModes = false
     @State private var kbHeight: CGFloat = 0
-    @State private var isLandscape = UIDevice.current.orientation.isLandscape
+    @State private var phoneLandscape = UIDevice.current.orientation.isLandscape
+    // 只有手机直播间的横屏才切换到纯桌面。iPad 始终按分配到的窗口排版。
+    private var isLandscape: Bool { padLayout == nil && phoneLandscape }
     // 只在跟随意图变化时更新视图，滚动增量留在引用里。
     @State private var following = true
     private final class ScrollYRef {
@@ -183,17 +189,42 @@ struct ChatView: View {
     @StateObject private var bridge = Live2DBridge()
     @FocusState private var inputFocused: Bool
 
-    private var H: CGFloat { Screen.height }
-    // 键盘只影响底边。折叠角色会移动列表原点，让历史消息整块跳动。
-    private var compactStage: Bool { chatZoom || isLandscape || !store.showCharacter }
-    private var stageH: CGFloat { min(232, max(128, H * 0.235)) }
-    private var stageTop: CGFloat { Screen.top + (store.faceMode ? max(10, CGFloat(store.role.faceTop)) : 8) }
-    private var stageBottom: CGFloat {
-        if compactStage { return Screen.top + 52 }
-        return stageTop + (store.faceMode ? CGFloat(store.role.faceSize) + 38 : stageH + 58)
+    private var chatLeading: CGFloat {
+        guard let padLayout, !chatZoom else { return 0 }
+        if studioTheme {
+            if jineHidden || jineMinimized { return 0 }
+        } else if !store.showCharacter { return 0 }
+        return padLayout.stageColumn
     }
-    // 只让第一条避开系统状态栏。这点间距随内容滚走，角色不参与列表布局。
-    private var topInset: CGFloat { studioTheme ? 5 : Screen.top + 4 }
+
+    private var pageWidth: CGFloat {
+        guard let padLayout else { return .infinity }
+        if chatLeading > 0 || (studioTheme && (jineHidden || jineMinimized)) { return padLayout.width }
+        return min(padLayout.width, 760)
+    }
+
+    private var compactStage: Bool { chatZoom || isLandscape || !store.showCharacter || stageH < 60 }
+    private var stageH: CGFloat {
+        padLayout?.stageHeight(inColumn: chatLeading > 0) ?? min(232, max(128, Screen.height * 0.235))
+    }
+    private var faceSize: CGFloat {
+        let preferred = CGFloat(store.role.faceSize)
+        return padLayout == nil ? preferred : min(preferred, stageH)
+    }
+    private var stageTop: CGFloat {
+        let offset = store.faceMode ? max(10, CGFloat(store.role.faceTop)) : 8
+        if padLayout != nil { return chatLeading > 0 ? min(42, offset) : 54 }
+        return Screen.top + offset
+    }
+    private var stageBottom: CGFloat {
+        if padLayout != nil {
+            if compactStage || chatLeading > 0 { return 54 }
+            return stageTop + (store.faceMode ? faceSize : stageH) + 12
+        }
+        if compactStage { return Screen.top + 52 }
+        return stageTop + (store.faceMode ? faceSize + 38 : stageH + 58)
+    }
+    private var topInset: CGFloat { studioTheme ? 5 : (padLayout == nil ? Screen.top + 4 : 4) }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -228,7 +259,7 @@ struct ChatView: View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
         pageContent
-            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.container, edges: padLayout == nil ? .top : [])
             // 面板在输入条和消息列表外面，遮罩才能覆盖两者。
             .overlay {
                 ZStack {
@@ -276,8 +307,12 @@ struct ChatView: View {
                 if store.faceMode || studioTheme || chatZoom { return }
                 // 全身模式下 WebView 不接触摸（`allowsHitTesting(isFace)`），
                 // 摸她这条只能由原生补 —— 判据跟网页 `stampPart` 保持一致
-                guard p.y > Screen.top + 56, p.y < stageH * 0.62 else { return }
-                let head = p.y < stageH * 0.30
+                // 用当前角色视图换算坐标，分屏缩放后点右栏消息不会触发摸头。
+                guard let web = bridge.web, let window = web.window else { return }
+                let hit = web.convert(p, from: window)
+                guard web.bounds.contains(hit), hit.y < web.bounds.height * 0.62 else { return }
+                if padLayout == nil && p.y <= Screen.top + 56 { return }
+                let head = hit.y < web.bounds.height * 0.30
                 bridge.send("window.dshNear && dshNear.pat('\(head ? "head" : "body")')")
             }
         }
@@ -467,8 +502,11 @@ struct ChatView: View {
         // 通知只切换输入条装饰间隙。失焦、键盘帧和安全区不再各发一次滚动。
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let bounds = ((note.object as? UIScreen) ?? UIScreen.main).bounds
-            let overlap = frame.maxY >= bounds.maxY ? bounds.intersection(frame).height : 0
+            guard let window = Screen.window else { return }
+            let screen = (note.object as? UIScreen) ?? window.screen
+            guard screen === window.screen else { return }
+            let local = window.convert(frame, from: screen.coordinateSpace)
+            let overlap = local.maxY >= window.bounds.maxY ? window.bounds.intersection(local).height : 0
             if (kbHeight > 0) != (overlap > 0) { kbHeight = overlap }
         }
     }
@@ -505,24 +543,36 @@ struct ChatView: View {
     private var pageContent: some View {
         VStack(spacing: 0) {
             if studioTheme { studioPageContent } else { standardPageContent }
-            StopReadingButton()
-            if !isLandscape || !studioTheme { composer }
+            VStack(spacing: 0) {
+                StopReadingButton()
+                if !isLandscape || !studioTheme { composer }
+            }
+            .padding(.leading, chatLeading)
+            .layoutPriority(1)
         }
+        .frame(maxWidth: pageWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { AppBackground() }
     }
 
     @State private var jineHidden = false
     @State private var jineMinimized = false
-    @State private var chatZoom = false
 
     private var studioPageContent: some View {
         GeometryReader { desktop in
             let desktopOnly = isLandscape && studioTheme
-            let available = max(0, desktop.size.height - Screen.top)
+            let top: CGFloat = padLayout == nil ? Screen.top : 0
+            let available = max(0, desktop.size.height - top)
             let fill = desktopOnly || jineHidden || jineMinimized
-            let normal = min(desktop.size.width * 3 / 5, max(0, available - 75))
+            let normal = padLayout == nil
+                ? min(desktop.size.width * 3 / 5, max(0, available - 75))
+                : min(400, available * 0.46)
+            let layout = chatLeading > 0
+                ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            let desktopHeight = desktopOnly || chatLeading > 0 ? available :
+                fill ? max(0, available - 32) : chatZoom ? 0 : normal
             ZStack {
-                VStack(spacing: 0) {
+                layout {
                     StudioDesktop(store: store, showTasks: Binding(
                         get: { store.showJobsSheet },
                         set: { value in
@@ -533,7 +583,7 @@ struct ChatView: View {
                                   browse: expandProjection) { id in
                         studioTasks(id)
                     }
-                    .frame(height: desktopOnly ? available : fill ? max(0, available - 32) : chatZoom ? 0 : normal)
+                    .frame(width: chatLeading > 0 ? chatLeading : nil, height: desktopHeight)
                     .clipped()
                     if desktopOnly {
                         Spacer(minLength: 0)
@@ -546,11 +596,13 @@ struct ChatView: View {
                         if jineMinimized { Spacer(minLength: 0) }
                     }
                 }
-                .padding(.top, Screen.top)
+                .padding(.top, top)
                 if !desktopOnly {
-                    if showJumpBottom && !jineHidden && !jineMinimized && !showPlus { jumpBottomButton.zIndex(9) }
-                    approvalLayer.zIndex(30)
-                    questionLayer.zIndex(31)
+                    if showJumpBottom && !jineHidden && !jineMinimized && !showPlus {
+                        jumpBottomButton.padding(.leading, chatLeading).zIndex(9)
+                    }
+                    approvalLayer.padding(.leading, chatLeading).zIndex(30)
+                    questionLayer.padding(.leading, chatLeading).zIndex(31)
                 }
             }
         }
@@ -558,12 +610,13 @@ struct ChatView: View {
             if focused { jineHidden = false; jineMinimized = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            guard padLayout == nil else { return }
             let orientation = UIDevice.current.orientation
             guard orientation.isPortrait || orientation.isLandscape else { return }
             let landscape = orientation.isLandscape
             guard landscape != isLandscape else { return }
             Screen.refresh()
-            isLandscape = landscape
+            phoneLandscape = landscape
             if landscape && studioTheme {
                 inputFocused = false
                 showPlus = false
@@ -623,12 +676,15 @@ struct ChatView: View {
 
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
-            // 圆脸、卡片和放大模式共用同一块从屏幕顶边开始的滚动视口。
+            // iPad 的消息视口避开工具栏和角色。切换宽窄窗时复用同一个滚动视图。
             messageLayer
+                .padding(.leading, chatLeading)
+                .padding(.top, padLayout == nil ? 0 : stageBottom)
                 .zIndex(2)
 
             if store.isEmptySession && kbHeight == 0 && !isLandscape {
                 emptyHero
+                    .padding(.leading, chatLeading)
                     .padding(.top, stageBottom + 26)
                     .zIndex(2)
             }
@@ -636,16 +692,18 @@ struct ChatView: View {
             if store.showCharacter {
                 // 全屏沿用同一份 Live2D，取景铺满聊天区，不占用列表高度。
                 characterLayer
-                    .opacity(isLandscape && !chatZoom ? 0 : 1)
+                    .padding(.trailing, chatLeading > 0 ? pageWidth - chatLeading : 0)
+                    .opacity(compactStage && !chatZoom ? 0 : 1)
                     .allowsHitTesting(!compactStage)
                     .accessibilityHidden(compactStage)
                     .zIndex(3)
             }
 
             roleStatus
-                .frame(minHeight: compactStage ? 48 : 54)
+                .frame(minHeight: compactStage || padLayout != nil ? 48 : 54)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, compactStage ? Screen.top : stageBottom - 54)
+                .padding(.leading, chatLeading)
+                .padding(.top, padLayout != nil ? 0 : compactStage ? Screen.top : stageBottom - 54)
                 .zIndex(4)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
@@ -677,12 +735,14 @@ struct ChatView: View {
                 .padding(18)
                 .contentCard(radius: 18)
                 .padding(.horizontal, 44)
-                .padding(.top, Screen.top + 52)
+                .padding(.top, padLayout == nil ? Screen.top + 52 : stageTop)
+                .padding(.trailing, chatLeading > 0 ? pageWidth - chatLeading : 0)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .zIndex(5)
             }
 
             topBar
+                .padding(.leading, chatLeading)
                 .zIndex(10)
 
             // **浏览器小窗（右下角，照鱼袋的 BrowserThumbnail）。**
@@ -710,21 +770,24 @@ struct ChatView: View {
             if showJumpBottom {
                 if !showPlus {
                     jumpBottomButton
+                        .padding(.leading, chatLeading)
                         .zIndex(9)
                 }
             }
 
             // 引擎在等一句「行不行」。不弹出来它就永远卡着，界面上看着像死机
             approvalLayer
+                .padding(.leading, chatLeading)
                 .zIndex(30)
 
             // 引擎的 `ask_user_question` 在等人答。优先级比审批再高一点：
             // 不答它，引擎连审批都走不到
             questionLayer
+                .padding(.leading, chatLeading)
                 .zIndex(31)
 
         }
-        .toolbar(chatZoom ? .hidden : .visible, for: .tabBar)
+        .toolbar(padLayout != nil || chatZoom ? .hidden : .visible, for: .tabBar)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
     }
@@ -751,9 +814,10 @@ struct ChatView: View {
     private var characterLayer: some View {
         // 全屏临时用全身取景，还原时保留原来的圆脸或卡片偏好。
         let isFace = store.faceMode && !chatZoom
-        let faceSide = CGFloat(store.role.faceSize)
+        let faceSide = faceSize
         // **大形态 = 上半屏一张圆角方块卡片**（主人 12-21：照 Muse 那种，跟苹果半屏 sheet 一样）
-        let cardW: CGFloat = min(Screen.width - 24, stageH * 1.75)
+        let space = chatLeading > 0 ? chatLeading : (padLayout?.width ?? Screen.width)
+        let cardW: CGFloat = min(max(0, space - 24), stageH * 1.75)
         let cardH: CGFloat = stageH
         let cardRadius: CGFloat = 22
         let side = isFace ? faceSide : cardW
@@ -825,13 +889,13 @@ struct ChatView: View {
             .allowsHitTesting(isFace)
 
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom ? .center : .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom || chatLeading > 0 ? .center : .top)
         .padding(.top, chatZoom ? 0 : stageTop)
     }
 
     @ViewBuilder
     private var roleStatus: some View {
-        if compactStage || store.faceMode {
+        if padLayout != nil || compactStage || store.faceMode {
             Button {
                 renameDraft = store.sessionName
                 showRename = true
@@ -842,8 +906,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("重命名会话")
-            .padding(.leading, compactStage ? 114 : 20)
-            .padding(.trailing, compactStage ? 114 : 20)
+            .padding(.horizontal, padLayout != nil || compactStage ? 114 : 20)
         } else {
             VStack(spacing: 3) {
                 HStack(spacing: 6) {
@@ -1320,6 +1383,12 @@ struct ChatView: View {
                 guard height > 0, height < old, followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            .onChange(of: viewport.size.width) { width in
+                // 16 没有 defaultScrollAnchor。分屏仅改变宽度也会让文字重新换行。
+                if #available(iOS 17, *) { return }
+                guard padLayout != nil, width > 0, followBottom else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
             .onTapGesture {
                 inputFocused = false
             }
@@ -1567,11 +1636,11 @@ struct ChatView: View {
 
     /// 气泡最大宽度。
     /// 以前是「屏宽减 48」：一句长回答直接顶到屏幕两边，一屏塞不下两条。
-    /// 现在是屏宽的 82%（封顶 360）：右侧留得出一指宽，一行又能多搁几个字
     private var bubbleMaxWidth: CGFloat {
+        if let padLayout { return padLayout.bubbleWidth(leading: chatLeading) }
         // 70% 太窄：一行只放得下十来个字，看着一直在断行。放到 82%，
         // 长回答仍然留得出一指宽的空，短回答照样按内容收
-        min(Screen.width * 0.82, 360)
+        return min(Screen.width * 0.82, 360)
     }
 
     /// 旧系统没有尺寸锚点，同一帧条数与正文同时变化时只触发一次跟随。
@@ -2860,7 +2929,7 @@ struct ChatView: View {
         }
         .font(.system(size: 18, weight: .medium))
         .buttonStyle(GlassPressStyle()).foregroundStyle(Palette.ink)
-        .padding(.horizontal, 14).padding(.top, Screen.top + 4)
+        .padding(.horizontal, 14).padding(.top, padLayout == nil ? Screen.top + 4 : 4)
     }
 
     // MARK: - 输入条
@@ -3636,7 +3705,11 @@ struct ChatView: View {
                     }
                     sheetTile(icon: Icon.camera, name: "相机") {
                         showPlus = false
-                        showCamera = true
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            showCamera = true
+                        } else {
+                            showPhotoPicker = true
+                        }
                     }
                     sheetTile(icon: Icon.photo, name: "照片") {
                         showPlus = false
@@ -3974,6 +4047,7 @@ struct ChatView: View {
                              glassID: "plusMorph", glassNS: plusNS)
             )
             .glassMorph()
+            .frame(maxWidth: padLayout == nil ? .infinity : 600)
             .offset(y: Motion.reduceMotion || !Motion.animEnabled ? 0 : sheetPull)
             .accessibilityAction(.escape) { dismissOptions() }
             .transition(studioTheme || Motion.reduceMotion || !Motion.animEnabled
@@ -4661,8 +4735,7 @@ struct NativeSelectableText: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let w = proposal.width ?? (UIScreen.main.bounds.width - 32)
-        guard w > 0 else { return nil }
+        guard let w = proposal.width, w.isFinite, w > 0 else { return nil }
         let size = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
         return CGSize(width: w, height: ceil(size.height))
     }

@@ -101,7 +101,7 @@ targets:
         # App Group：自签时如果描述文件里没勾，重签会把它剥掉（不报错）。
         # 装上后「设置 → 能力 → 系统权限」底部那行会如实说有没有
         CODE_SIGN_ENTITLEMENTS: Near/Near.entitlements
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_BITCODE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: NO
@@ -119,7 +119,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.near.app.NearWidget
         INFOPLIST_FILE: NearWidget/Info.plist
         CODE_SIGN_ENTITLEMENTS: NearWidget/NearWidget.entitlements
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_EMIT_LOC_STRINGS: NO
@@ -139,7 +139,7 @@ targets:
         INFOPLIST_FILE: NearTunnel/Info.plist
         CODE_SIGN_ENTITLEMENTS: NearTunnel/NearTunnel.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
         GENERATE_INFOPLIST_FILE: NO
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"

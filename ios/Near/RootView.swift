@@ -2,13 +2,13 @@ import SwiftUI
 import Combine
 import UIKit
 
-/// 页面骨架。底栏交给系统的 TabView —— iOS 26 会给它铺成浮动胶囊，
-/// 按下变成玻璃透镜、能把下面的图标放大，扔着滑也能跟手，松手才换页；
-/// 往下滚还会自己收起来。这些都不用我们画。
+/// iPhone 用系统底栏，iPad 复用 TabView 的页面状态，单独约束底栏的位置和宽度。
 struct RootView: View {
 
     @StateObject private var store = AppStore.shared ?? AppStore()
     @State private var tab: AppTab = .chat
+    @State private var chatZoom = false
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     @State private var projectionExpanded = false
     @State private var showStudioBoot = VisualTheme.isStudio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -47,6 +47,7 @@ struct RootView: View {
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
         .preferredColorScheme(.light)
+        .onChange(of: visualTheme) { _ in chatZoom = false }
         .alert("已保留当前会话", isPresented: $newSessionBlocked) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -487,10 +488,80 @@ extension RootView {
         Group {
             if visualTheme == VisualTheme.studio.rawValue {
                 studioTabs
+            } else if isPad {
+                VStack(spacing: 0) {
+                    baseTabs
+                    if tab != .chat || !chatZoom {
+                        padTabBar
+                    }
+                }
+                .background { AppBackground() }
             } else {
                 baseTabs
             }
         }
+    }
+
+    @ViewBuilder
+    private var chatPage: some View {
+        if isPad {
+            GeometryReader { window in
+                ChatView(store: store, openSettings: openSettings, chatZoom: $chatZoom,
+                         expandProjection: { projectionExpanded = true },
+                         padLayout: PadChatLayout(size: window.size))
+            }
+        } else {
+            ChatView(store: store, openSettings: openSettings, chatZoom: $chatZoom,
+                     expandProjection: { projectionExpanded = true })
+        }
+    }
+
+    // iPadOS 18 的系统标签栏会移到顶部，与聊天工具栏争用同一位置。
+    private var padTabBar: some View {
+        HStack(spacing: 0) {
+            padTab(.chat, "会话", "bubble.left")
+            padTab(.look, "角色", "slider.horizontal.3")
+            padTab(.more, "设置", "gearshape")
+            padTab(.her, "形态", store.faceMode
+                   ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        }
+        .padding(4)
+        .glassCapsule()
+        .frame(maxWidth: 480)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
+    private func padTab(_ target: AppTab, _ title: String, _ symbol: String) -> some View {
+        Button {
+            if target == .her {
+                store.toggleFaceMode()
+                tab = .chat
+            } else {
+                tab = target
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.body)
+                Text(title).font(.caption2).lineLimit(1)
+            }
+            .foregroundStyle(tab == target ? Palette.ink : Palette.dim)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background {
+                if tab == target { Capsule().fill(Palette.ink.opacity(0.09)) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(tab == target ? .isSelected : [])
+    }
+
+    private func settingsPage(_ target: AppTab) -> some View {
+        SettingsView(store: store, entry: store.settingsEntry[target] ?? (target == .look ? "character" : "home"),
+                     close: { tab = .chat })
+            .id(store.settingsNonce[target, default: 0])
+            .frame(maxWidth: isPad ? 820 : .infinity)
+            .toolbar(isPad ? .hidden : .automatic, for: .tabBar)
     }
 
     private var studioTabs: some View {
@@ -498,8 +569,7 @@ extension RootView {
             Group {
                 switch tab {
                 case .chat, .her:
-                    ChatView(store: store, openSettings: openSettings,
-                             expandProjection: { projectionExpanded = true })
+                    chatPage
                 case .look:
                     SettingsView(store: store, entry: store.settingsEntry[.look] ?? "character",
                                  close: { tab = .chat })
@@ -523,23 +593,15 @@ extension RootView {
     private var baseTabs: some View {
         Group {
             if #available(iOS 18.0, *) {
-                // 用新版 Tab 语法：给形态键一个 search role，系统会把它单独摆成右边一颗圆，
-                // 主胶囊自动靠左 —— 就是抖音那种「左胶囊 + 右圆」的排法
                 TabView(selection: $tab) {
                     Tab("会话", systemImage: "bubble.left", value: AppTab.chat) {
-                        ChatView(store: store, openSettings: openSettings)
+                        chatPage
                     }
                     Tab("角色", systemImage: "slider.horizontal.3", value: AppTab.look) {
-                        SettingsView(store: store,
-                                     entry: store.settingsEntry[.look] ?? "character",
-                                     close: { tab = .chat })
-                            .id(store.settingsNonce[.look] ?? 0)
+                        settingsPage(.look)
                     }
                     Tab("设置", systemImage: "gearshape", value: AppTab.more) {
-                        SettingsView(store: store,
-                                     entry: store.settingsEntry[.more] ?? "home",
-                                     close: { tab = .chat })
-                            .id(store.settingsNonce[.more] ?? 0)
+                        settingsPage(.more)
                     }
                     Tab("形态",
                         systemImage: store.faceMode
@@ -552,21 +614,15 @@ extension RootView {
                 }
             } else {
                 TabView(selection: $tab) {
-                    ChatView(store: store, openSettings: openSettings)
+                    chatPage
                         .tabItem { Label("会话", systemImage: "bubble.left") }
                         .tag(AppTab.chat)
 
-                    SettingsView(store: store,
-                                 entry: store.settingsEntry[.look] ?? "character",
-                                 close: { tab = .chat })
-                        .id(store.settingsNonce[.look] ?? 0)
+                    settingsPage(.look)
                         .tabItem { Label("角色", systemImage: "slider.horizontal.3") }
                         .tag(AppTab.look)
 
-                    SettingsView(store: store,
-                                 entry: store.settingsEntry[.more] ?? "home",
-                                 close: { tab = .chat })
-                        .id(store.settingsNonce[.more] ?? 0)
+                    settingsPage(.more)
                         .tabItem { Label("设置", systemImage: "gearshape") }
                         .tag(AppTab.more)
 
