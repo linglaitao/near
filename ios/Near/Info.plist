@@ -104,7 +104,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save pictures you select in Near messages to your photo library.</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Let Near search and play your music, and add Apple Music songs to your library when you ask.</string>
+	<string>Let Near search and play your music, add Apple Music songs to your library and create or update playlists when you ask.</string>
 	<key>DSKey</key>
 	<string>__DS_KEY__</string>
 	<key>NearBuildCommit</key>

@@ -3,11 +3,6 @@ import Darwin
 import CryptoKit
 import AVFoundation
 
-struct MusicFailure: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
 /// 只接受工作区文件。逐级打开，拒绝链接、设备和管道；移动也只针对原目录里的同一份文件。
 private final class WorkspaceAudio {
     let directory: FileHandle

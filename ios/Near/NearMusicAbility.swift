@@ -1,6 +1,5 @@
 import Foundation
 import MediaPlayer
-import StoreKit
 
 // MARK: - 苹果音乐（系统音乐 App 的本地资料库）
 //
@@ -15,33 +14,19 @@ import StoreKit
 enum NearMusicLibrary {
 
     @MainActor
-    static func addToAppleMusic(_ id: String, reply: NearReply) async throws -> String {
-        guard id.allSatisfy({ $0.isASCII && $0.isNumber }), let number = UInt64(id), number > 0 else {
-            throw MusicFailure("请给出真实的 Apple Music 歌曲商店 ID（纯数字），不能用文件或 Near track_id")
+    static func ensureWriteAccess() async throws {
+        guard MPMediaLibrary.authorizationStatus() != .restricted else {
+            throw MusicFailure("系统限制访问媒体与 Apple Music，请检查屏幕使用时间或设备管理限制")
         }
         guard await ensureAccess() else { throw MusicFailure("请在设置 → 隐私与安全性 → 媒体与 Apple Music 授权 Near") }
-        try NearMusicImport.check(reply)
-        let capabilities: SKCloudServiceCapability
-        do {
-            capabilities = try await SKCloudServiceController().requestCapabilities()
-        } catch {
-            throw MusicFailure("无法确认 Apple Music 权限，请检查网络和账号。\(error.localizedDescription)")
+        try Task.checkCancellation()
+        let access = try await AppleMusicSearch.access()
+        guard access.playback else {
+            throw MusicFailure("当前账号没有 Apple Music 曲库播放权限，请确认已登录、订阅有效且当前地区可用")
         }
-        guard capabilities.contains(.musicCatalogPlayback) else {
-            throw MusicFailure("当前账号没有 Apple Music 曲库播放权限，请检查登录、地区和订阅")
+        guard access.cloud else {
+            throw MusicFailure("当前设备没有云资料库写入权限，请检查「设置 → App → 音乐 → 同步资料库」是否开启及账号限制")
         }
-        guard capabilities.contains(.addToCloudMusicLibrary) else {
-            throw MusicFailure("设备未开放云资料库写入，请检查 Apple Music 订阅和「同步资料库」")
-        }
-        try NearMusicImport.check(reply)
-        let items: [MPMediaEntity]
-        do {
-            items = try await MPMediaLibrary.default().addItem(withProductID: id)
-        } catch {
-            throw MusicFailure("Apple Music 添加失败，请核对歌曲 ID、地区和订阅。\(error.localizedDescription)")
-        }
-        guard !items.isEmpty else { throw MusicFailure("系统没有返回新增曲目，无法确认添加，请在「音乐」中核对") }
-        return NearSupport.jsonText(["source": "apple_music", "store_id": id, "added_count": items.count])
     }
 
     /// 资料库权限。读本地/云曲目元数据都要它
@@ -191,7 +176,7 @@ enum NearMusicAbilities {
 
     static var all: [NearAbility] {
         [musicAdd, localList, localPlay, playlistCreate, playlistAdd, playlistList, playlistRemove,
-         musicSearch, musicPlay, musicControl, musicNowPlaying, appleAdd]
+         musicSearch, musicPlay, musicControl, musicNowPlaying, appleAdd, importStatus]
     }
 
     private static func run(_ done: NearReply, _ operation: @escaping @MainActor () async throws -> String) {
@@ -205,17 +190,36 @@ enum NearMusicAbilities {
 
     static let musicAdd = NearAbility(
         name: "music_add",
-        summary: "加歌到 Near 本地库。传用户有权使用的工作区 path 或 HTTPS 音频直链 url，二选一。支持 mp3/m4a/aac/wav/flac，单首 ≤128 MiB。可传 playlist 自动建歌单并加入。默认复制，明确要求移走原件才传 move=true。返回 track_id，不写系统音乐。",
+        summary: "用户要在苹果音乐听、往 Apple Music 资料库加歌或迁移歌单时用它。传 title+artist、text（每行「歌名 - 歌手」或分享文本）、url（网易云完整歌单/单曲或 Apple Music 单曲链接）之一。批量默认创建或复用 Near 维护的系统播放列表，playlist 可指定名称，library_only=true 仅入库。需媒体授权、订阅和同步资料库。有 next_offset 用 music_import_status 续查，按 results 区分入库和歌单。另支持 Near 本地库：path 或有权使用的 HTTPS 音频直链 url（mp3/m4a/aac/wav/flac ≤128 MiB），可传本地 playlist，只有明确移走原件才用 move=true。",
         params: [
+            NearParam("source", summary: "默认按输入识别。指定 apple_music 时不会导入 Near 本地", values: ["apple_music", "near"]),
+            NearParam("text", summary: "歌名 - 歌手，每行一首，或网易云/Apple Music 分享文本"),
             NearParam("path", summary: "工作区相对路径或 /root/workspace/ 下的文件"),
-            NearParam("url", summary: "HTTPS 音频直链，不能传分享页"),
-            NearParam("title", summary: "曲名，默认取文件名"),
+            NearParam("url", summary: "网易云歌单/单曲、Apple Music 歌曲链接，或 Near 本地用的 HTTPS 音频直链"),
+            NearParam("title", summary: "Apple Music 搜索曲名，传本地文件时作为文件曲名"),
             NearParam("artist", summary: "歌手"),
-            NearParam("playlist", summary: "Near 歌单名，不存在就创建"),
+            NearParam("isrc", summary: "有真实 ISRC 时配合 title 使用"),
+            NearParam("store_id", summary: "已知的 Apple Music 歌曲商店数字 ID 字符串，不得猜测"),
+            NearParam("playlist", summary: "指定目标播放列表名称；批量默认沿用原歌单名或「Near 导入」"),
+            NearParam("library_only", kind: .boolean, summary: "Apple Music 只加资料库，不建歌单"),
             NearParam("move", kind: .boolean, summary: "仅 path，入库成功后移除源文件，默认 false")
         ]
     ) { a, done in
-        run(done) { try await NearMusicStore.shared.add(a, reply: done) }
+        let source = a.str("source")
+        let share = a.str("url").map(MusicSource.isShare) ?? false
+        let file = a.str("path") != nil || (a.str("url") != nil && !share)
+        let catalog = share || a.str("text") != nil || a.str("store_id") != nil
+        guard source == nil || source == "apple_music" || source == "near" else {
+            done("source 只能是 apple_music 或 near", true); return
+        }
+        if source == "near" || (source == nil && file) {
+            guard !catalog, a.raw["library_only"] == nil, a.str("isrc") == nil else {
+                done("不能混用本地文件和 Apple Music 参数", true); return
+            }
+            run(done) { try await NearMusicStore.shared.add(a, reply: done) }
+        } else {
+            runImport(a, done)
+        }
     }
 
     private static let paging = [
@@ -295,11 +299,33 @@ enum NearMusicAbilities {
 
     static let appleAdd = NearAbility(
         name: "music_apple_add",
-        summary: "仅当用户明确要求添加到 Apple Music 系统资料库时使用。store_id 是已知歌曲商店数字 ID（歌曲链接的 i 参数），禁止猜测或用 persistent_id。需授权、订阅和云资料库写权限，不上传音频、不写系统歌单。",
-        params: [NearParam("store_id", summary: "Apple Music 歌曲商店 ID 字符串", required: true)]
+        summary: "按已知 Apple Music 单曲 store_id 加入系统资料库，可传 playlist。禁止猜测 ID 或用 persistent_id。按歌名、分享链接、歌单导入请用 music_add。",
+        params: [NearParam("store_id", summary: "Apple Music 歌曲商店 ID 字符串", required: true),
+                 NearParam("playlist", summary: "系统播放列表名")]
     ) { a, done in
-        guard let id = a.str("store_id") else { done("请传歌曲 store_id 字符串", true); return }
-        run(done) { try await NearMusicLibrary.addToAppleMusic(id, reply: done) }
+        guard a.str("store_id") != nil else { done("请传歌曲 store_id 字符串", true); return }
+        runImport(a, done)
+    }
+
+    static let importStatus = NearAbility(
+        name: "music_import_status",
+        summary: "查 Apple Music 导入进度和逐首回执，传 import_id 和上次 next_offset 作为 offset，直到没有 next_offset。added 新增，existing 已有，verified 仅确认在库，unconfirmed 未回读，failed 失败，duplicate 重复。歌单另看 playlist_status。仅用户要求停止才传 cancel=true。",
+        params: [NearParam("import_id", summary: "music_add 返回的任务 ID", required: true),
+                 NearParam("offset", kind: .integer, summary: "上次 next_offset，默认从头查"),
+                 NearParam("cancel", kind: .boolean, summary: "停止后续写入，不撤销已完成的操作")]
+    ) { a, done in
+        guard let id = a.str("import_id") else { done("请传 music_add 回执中的 import_id", true); return }
+        runImport(a, done, statusID: id)
+    }
+
+    private static func runImport(_ args: NearArgs, _ reply: NearReply, statusID: String? = nil) {
+        Task { @MainActor in
+            do {
+                try NearMusicImport.check(reply)
+                if let statusID { try await AppleMusicJob.status(statusID, args: args, reply: reply) }
+                else { try await AppleMusicJob.start(args, reply: reply) }
+            } catch { reply(error.localizedDescription, true) }
+        }
     }
 
     // MARK: 系统音乐

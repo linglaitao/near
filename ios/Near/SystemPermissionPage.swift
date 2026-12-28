@@ -58,7 +58,7 @@ struct SystemPermissionPage: View {
                      detail: "photo_latest 要读最近那张",
                      state: photoState),
                 Item(key: "music", title: "媒体与 Apple Music",
-                     detail: "查询、播放系统音乐及按商店 ID 加歌需要授权。Near 本地曲库无需此权限",
+                     detail: "查询、播放系统音乐，往 Apple Music 资料库加歌和创建播放列表需要授权。Near 本地曲库无需此权限",
                      state: musicState)
             ])
 
