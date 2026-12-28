@@ -16,15 +16,18 @@ final class NearSelfPair {
     private var pairing: NearDeviceLink?
     private var stopped = false
 
+    var policyDenied: Bool { services.policyDenied }
+
     private func checkService() throws {
         try Task.checkCancellation()
-        guard !stopped else { throw CancellationError() }
-        if services.policyDenied {
-            throw NearPhoneFailure("系统拒绝本机服务发现，请在设置 → 隐私与安全性 → 本地网络检查 Near 权限。")
+        // 轮询发现服务错误时会先停止监听，仍要把具体原因带回页面。
+        if policyDenied {
+            throw NearPhoneFailure("系统限制了本机服务。请在系统「设置 → 隐私与安全性 → 本地网络」检查 Near 权限，再回本页重试。")
         }
         if services.failure != 0 {
-            throw NearPhoneFailure("本机 Bonjour 服务失败（\(services.failure)），请检查开发者模式和系统权限。")
+            throw NearPhoneFailure("本机服务出错（\(services.failure)）。请在 Near 本页重试。")
         }
+        guard !stopped else { throw CancellationError() }
     }
 
     func stop() {
@@ -63,10 +66,17 @@ final class NearSelfPair {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         try checkService()
-        guard services.published, pairing === link else { throw NearPhoneFailure("本机配对服务发布超时，请检查开发者模式。") }
+        guard services.published, pairing === link else {
+            throw NearPhoneFailure("配对服务未发布成功，无需切换到设置。请在 Near 本页重试。")
+        }
         finishStage()
         finishStage = timings.start("等待系统连接配对服务")
-        progress("服务已发布。请在 20 秒内响应系统邀请。iOS 27 及以上可到开发者模式页查看「与 Near 配对」。", nil)
+        // LocalOnly 注册成功只说明本机服务就绪，无法得知「设置」是否发现或展示了它。
+        progress("""
+        本机服务已发布。打开系统「设置 → 隐私与安全性 → 开发者模式」。
+        只有开关就回 Near 点「停止配对」，不用等弹窗。
+        若有标明 Near 的临时配对项，点它。若提示输码，切回 Near 本页取码。
+        """, nil)
         var connected = false
         var showingCode = false
         let poll = Task { @MainActor in
@@ -79,13 +89,13 @@ final class NearSelfPair {
                     connected = true
                     finishStage()
                     finishStage = timings.start("配对握手")
-                    progress("系统已连接，正在等待配对请求…", nil)
+                    progress("已收到本机连接，正在协商配对，尚未生成配对码。", nil)
                 }
                 if !showingCode, let pin = link.pin {
                     showingCode = true
                     finishStage()
                     finishStage = timings.start("等待输码和系统确认")
-                    progress("请将此码输入系统配对界面。如弹出「信任」或「允许」，核对后再确认。", pin)
+                    progress("切回系统「设置」，仅在刚才选择的 Near 配对请求中输入下方 6 位码。", pin)
                 }
                 do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
             }
@@ -94,11 +104,11 @@ final class NearSelfPair {
         var record: Data
         do { record = try await link.request(.accept) }
         catch {
-            if services.failure != 0 { throw NearPhoneFailure("本机配对服务中断（\(services.failure)）。") }
             if Task.isCancelled { throw CancellationError() }
             if !app.isProtectedDataAvailable { throw NearPhoneFailure("设备已锁定，请解锁后重新配对。") }
-            if showingCode { throw NearPhoneFailure("输码或系统确认未完成 · " + error.localizedDescription) }
-            if link.pairConnected { throw NearPhoneFailure("系统已连接，配对握手失败 · " + error.localizedDescription) }
+            try checkService()
+            if showingCode { throw NearPhoneFailure("输码或系统确认未完成，本次配对码已失效。") }
+            if link.pairConnected { throw NearPhoneFailure("已收到连接，但配对协商失败。请在 Near 本页重新发起配对。") }
             throw error
         }
         poll.cancel()

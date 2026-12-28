@@ -12,6 +12,10 @@ struct NearTunnelPanel: View {
         return "iphone"
     }
 
+    private var supportsWirelessPairing: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("本机直连", systemImage: deviceSymbol).font(.headline)
@@ -27,46 +31,51 @@ struct NearTunnelPanel: View {
                 }.font(.caption)
             }
             if let pin = tunnel.pin {
-                Text("系统配对码 \(pin)").font(.headline).privacySensitive()
+                Text("Near 配对码 \(pin)").font(.headline).privacySensitive()
             }
             if tunnel.testing {
-                Button(tunnel.connected ? "断开本机" : "取消并断开", role: .destructive) { tunnel.cancel() }
+                let stopTitle = tunnel.connected ? "断开本机" : "取消并断开"
+                Button(tunnel.pairStarted == nil ? stopTitle : "停止配对", role: .destructive) { tunnel.cancel() }
                     .buttonStyle(.bordered)
             } else {
-                Button(tunnel.paired ? "连接本机并开启屏幕会话" : "配对这台 iPhone") {
-                    if tunnel.paired { tunnel.toggle(direct: true) } else { tunnel.pair() }
+                // 公开 URL 只打开本应用的设置，不能跳到开发者模式或代替系统配对。
+                if tunnel.showNetworkSettings, let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("打开 Near 的系统设置", destination: url)
                 }
-                .buttonStyle(.borderedProminent)
                 if tunnel.paired {
+                    Button("连接本机并开启屏幕会话") { tunnel.toggle(direct: true) }
+                        .buttonStyle(.borderedProminent)
                     Button("删除本机配对记录", role: .destructive) { tunnel.confirmForget = true }
                         .confirmationDialog("仅从本机钥匙串删除直连记录？", isPresented: $tunnel.confirmForget) {
                             Button("删除记录", role: .destructive) { tunnel.forget() }
                         }
+                } else if supportsWirelessPairing {
+                    let title = UIDevice.current.userInterfaceIdiom == .pad ? "配对这台 iPad" : "配对这台 iPhone"
+                    Button(title) { tunnel.pair() }
+                        .buttonStyle(.borderedProminent)
+                    Text("在 Near 本页点「\(title)」，按本页提示切换到系统设置。若询问本地网络权限，点「允许」。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("本机无线首配需要 iOS 或 iPadOS 27 及以上版本。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if !tunnel.paired {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("1. 在「设置 → 隐私与安全性 → 开发者模式」打开开关，按提示重启并确认。")
-                    Text("2. 解锁后回到 Near，点「配对这台 iPhone」。配对邀请只在服务发布期间出现。")
-                    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
-                        Text("3. 查看系统邀请，或打开开发者模式页向下找「与 Near 配对」。需要验证码时回 Near 查看，在系统界面输入。")
-                    } else {
-                        Text("3. 此版本可能只有开关。Near 使用 iOS 27 起的无线配对流程，旧系统可能无法本机首配。")
-                    }
-                    Text("若弹出「信任」或「允许」，请核对设备后确认。开发者模式开关本身不会批准配对。")
-                }.font(.caption).foregroundStyle(.secondary)
+            if tunnel.paired {
+                Text("直连需要开发者支持镜像。若系统询问是否添加 VPN 配置，确认由 Near 发起后再允许。启动时可能断开其他 VPN。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("触控期间屏幕画面仅在本机传输，用后即丢弃，不录音。仅主动截图时保存图片。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("连接后回到 Near 聊天即可操控。仅限解锁且 Near 在前台，切后台或满 15 分钟自动断开。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if supportsWirelessPairing {
+                Text("开发者模式开关本身不会批准配对。首配无需启动 VPN。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text("配对和直连走本机。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("触控期间系统会在本机传输屏幕画面。视频包随收随弃，不录音。仅在主动截图时保存图片。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("连接后可返回聊天，支持截图、点击、长按、滑动和普通文本框输入。仅限解锁且 Near 在前台，切后台或满 15 分钟自动断开。")
-                .font(.caption).foregroundStyle(.secondary)
             #else
             Text("当前构建不支持本机直连，请使用真机版本。")
             #endif
             DisclosureGroup("高级诊断") {
-                Text("仅检查本机配对端口，结束后断开。临时 VPN 可能断开其他 VPN。")
+                Text("端口测试不会发起配对。临时 VPN 可能断开其他 VPN，测试结束后会断开。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("测试 VPN 端口") { tunnel.toggle() }.disabled(tunnel.testing)
                 #if !NEAR_DIRECT
@@ -117,6 +126,7 @@ final class NearTunnelCheck: ObservableObject {
     #if NEAR_DIRECT
     @Published private(set) var pin: String?
     @Published private(set) var pairStarted: Date?
+    @Published private(set) var showNetworkSettings = false
     @Published var confirmForget = false
     private var discovery: NearSelfPair?
     private var link: NearDeviceLink?
@@ -124,6 +134,7 @@ final class NearTunnelCheck: ObservableObject {
 
     func forget() {
         guard !testing else { return }
+        showNetworkSettings = false
         do {
             try NearPairStore.forget()
             refreshPairing()
@@ -133,7 +144,7 @@ final class NearTunnelCheck: ObservableObject {
 
     func pair() {
         guard !testing else { return }
-        guard UIApplication.shared.isProtectedDataAvailable else { note = "请先解锁这台 iPhone。"; return }
+        guard UIApplication.shared.isProtectedDataAvailable else { note = "请先解锁设备。"; return }
         testing = true
         pairStarted = Date()
         note = "正在准备配对…"
@@ -151,8 +162,8 @@ final class NearTunnelCheck: ObservableObject {
                     self?.note = message
                 }
                 refreshPairing()
-                note = "配对记录已保存，后续可直接连接。"
-            } catch is CancellationError { note = "已停止配对" }
+                note = "配对记录已保存。点「连接本机并开启屏幕会话」继续。"
+            } catch is CancellationError { note = "已停止配对，本次服务已关闭。" }
             catch { note = error.localizedDescription }
         }
     }
@@ -209,6 +220,7 @@ final class NearTunnelCheck: ObservableObject {
         active = nil
         link?.stop()
         link = nil
+        showNetworkSettings = discovery?.policyDenied == true && work?.isCancelled == false
         discovery?.stop()
         discovery = nil
         pin = nil

@@ -72,7 +72,7 @@ final class NearDeviceLink: @unchecked Sendable {
 
     static func error(_ code: Int32) -> Error {
         switch code {
-        case 2: return NearPhoneFailure("系统配对未完成，请核对开发者模式和批准请求。")
+        case 2: return NearPhoneFailure("未完成本机配对。请回 Near「设置 → 操控手机」重新发起。")
         case 3: return NearPhoneFailure("本机配对记录无效。")
         case 4: return NearPhoneFailure("已有配对验证未通过，请检查系统配对状态。")
         case 5: return NearPhoneFailure("本机 TCP 或 TLS-PSK 隧道建立失败。")
@@ -86,7 +86,7 @@ final class NearDeviceLink: @unchecked Sendable {
         case 13: return CancellationError()
         case 14: return NearPhoneFailure("本机连接正忙。")
         case 15: return NearPhoneFailure("系统屏幕会话未建立或已中断，触控不可用。")
-        case 16: return NearPhoneFailure("20 秒内系统没有连接 Near，尚未进入验证码确认。请检查 iOS 版本和开发者模式，保持解锁后重试。")
+        case 16: return NearPhoneFailure("系统未连接 Near，未生成配对码。本次配对已结束。若设置里只有开关，无需继续查找或等弹窗。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }
