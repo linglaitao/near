@@ -255,10 +255,40 @@ struct ChatView: View {
         max(AgentMode.all.count, 1)
     }
 
-    var body: some View {
+    // 首次打开时，外层修饰符的临时值还在栈上，内层又要实例化整棵视图的
+    // 泛型元数据。这里让 SwiftUI 分开求各层的 body。只用于固定的页面层，
+    // 不包消息行，保留 LazyVStack 的身份与复用。
+    // 闭包只捕获当前快照，不把整份 ChatView 内联到每一层修饰符的值里。
+    private struct ChatPanels: View {
+        let owner: () -> ChatView
+        var body: some View { owner().chatPanels }
+    }
+
+    private struct ChatPage: View {
+        let owner: () -> ChatView
+        var body: some View {
+            let chat = owner()
+            if chat.padLayout == nil { chat.phoneContent } else { chat.padContent }
+        }
+    }
+
+    private struct ChatStage: View {
+        let owner: () -> ChatView
+        var body: some View {
+            let chat = owner()
+            if chat.studioTheme { chat.studioPageContent } else { chat.standardPageContent }
+        }
+    }
+
+    private struct StageControls: View {
+        let owner: () -> ChatView
+        var body: some View { owner().stageControls }
+    }
+
+    private var chatPanels: some View {
         // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
         // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
-        pageContent
+        ChatPage { self }
             .ignoresSafeArea(.container, edges: padLayout == nil ? .top : [])
             // 面板在输入条和消息列表外面，遮罩才能覆盖两者。
             .overlay {
@@ -396,6 +426,10 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    var body: some View {
+        ChatPanels { self }
         .onChange(of: store.sessionGeneration) { _ in
             // 旧会话停在历史中间时，新会话仍应从最新消息开始。
             scrollYRef = ScrollYRef()
@@ -540,12 +574,21 @@ struct ChatView: View {
     // MARK: - 聊天布局
 
     // 输入条作为同级布局。列表的实际高度就是可见高度，安全区和键盘只由系统扣一次。
-    private var pageContent: some View {
+    private var phoneContent: some View {
         VStack(spacing: 0) {
-            if studioTheme { studioPageContent } else { standardPageContent }
+            ChatStage { self }
+            StopReadingButton()
+            if !isLandscape || !studioTheme { composer }
+        }
+        .background { AppBackground() }
+    }
+
+    private var padContent: some View {
+        VStack(spacing: 0) {
+            ChatStage { self }
             VStack(spacing: 0) {
                 StopReadingButton()
-                if !isLandscape || !studioTheme { composer }
+                composer
             }
             .padding(.leading, chatLeading)
             .layoutPriority(1)
@@ -741,6 +784,16 @@ struct ChatView: View {
                 .zIndex(5)
             }
 
+            StageControls { self }
+                .zIndex(6)
+        }
+        .toolbar(padLayout != nil || chatZoom ? .hidden : .visible, for: .tabBar)
+        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
+        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
+    }
+
+    private var stageControls: some View {
+        ZStack(alignment: .top) {
             topBar
                 .padding(.leading, chatLeading)
                 .zIndex(10)
@@ -785,11 +838,8 @@ struct ChatView: View {
             questionLayer
                 .padding(.leading, chatLeading)
                 .zIndex(31)
-
         }
-        .toolbar(padLayout != nil || chatZoom ? .hidden : .visible, for: .tabBar)
-        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
-        .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: - 浏览器小窗（右下角）

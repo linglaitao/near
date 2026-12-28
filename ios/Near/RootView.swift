@@ -7,7 +7,7 @@ struct RootView: View {
 
     @StateObject private var store = AppStore.shared ?? AppStore()
     @State private var tab: AppTab = .chat
-    @State private var chatZoom = false
+    @State private var padChatZoom = false
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     @State private var projectionExpanded = false
     @State private var showStudioBoot = VisualTheme.isStudio
@@ -47,7 +47,6 @@ struct RootView: View {
         }
         .animation(Motion.spring(response: 0.26, dampingFraction: 0.82), value: store.showSessions)
         .preferredColorScheme(.light)
-        .onChange(of: visualTheme) { _ in chatZoom = false }
         .alert("已保留当前会话", isPresented: $newSessionBlocked) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -484,35 +483,53 @@ final class ShortcutEntry {
 
 extension RootView {
 
-    private var tabs: some View {
+    // 设备类型在窗口生命周期内不变。不要把两份 TabView、平板底栏和
+    // GeometryReader 一起编进手机首屏的 _ConditionalContent 类型。
+    private var tabs: AnyView {
+        if isPad { return AnyView(padTabs) }
+        if visualTheme == VisualTheme.studio.rawValue { return AnyView(studioTabs) }
+        return AnyView(baseTabs)
+    }
+
+    private var padTabs: some View {
         Group {
             if visualTheme == VisualTheme.studio.rawValue {
                 studioTabs
-            } else if isPad {
+            } else {
                 VStack(spacing: 0) {
                     baseTabs
-                    if tab != .chat || !chatZoom {
+                    if tab != .chat || !padChatZoom {
                         padTabBar
                     }
                 }
                 .background { AppBackground() }
-            } else {
-                baseTabs
             }
         }
+        .onChange(of: visualTheme) { _ in padChatZoom = false }
     }
 
-    @ViewBuilder
-    private var chatPage: some View {
-        if isPad {
-            GeometryReader { window in
-                ChatView(store: store, openSettings: openSettings, chatZoom: $chatZoom,
-                         expandProjection: { projectionExpanded = true },
-                         padLayout: PadChatLayout(size: window.size))
-            }
-        } else {
-            ChatView(store: store, openSettings: openSettings, chatZoom: $chatZoom,
-                     expandProjection: { projectionExpanded = true })
+    private var chatPage: AnyView {
+        if !isPad {
+            return AnyView(PhoneChat(store: store, openSettings: openSettings,
+                                     expandProjection: { projectionExpanded = true }))
+        }
+        return AnyView(GeometryReader { window in
+            ChatView(store: store, openSettings: openSettings, chatZoom: $padChatZoom,
+                     expandProjection: { projectionExpanded = true },
+                     padLayout: PadChatLayout(size: window.size))
+        })
+    }
+
+    // 手机的最大化状态只影响聊天页，不重算根视图和底栏。
+    private struct PhoneChat: View {
+        let store: AppStore
+        let openSettings: (String) -> Void
+        let expandProjection: () -> Void
+        @State private var zoom = false
+
+        var body: some View {
+            ChatView(store: store, openSettings: openSettings, chatZoom: $zoom,
+                     expandProjection: expandProjection)
         }
     }
 
@@ -556,12 +573,12 @@ extension RootView {
         .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 
-    private func settingsPage(_ target: AppTab) -> some View {
-        SettingsView(store: store, entry: store.settingsEntry[target] ?? (target == .look ? "character" : "home"),
-                     close: { tab = .chat })
-            .id(store.settingsNonce[target, default: 0])
-            .frame(maxWidth: isPad ? 820 : .infinity)
-            .toolbar(isPad ? .hidden : .automatic, for: .tabBar)
+    private func settingsPage(_ target: AppTab) -> AnyView {
+        let page = SettingsView(store: store, entry: store.settingsEntry[target] ?? (target == .look ? "character" : "home"),
+                                close: { tab = .chat })
+            .id(store.settingsNonce[target] ?? 0)
+        guard isPad else { return AnyView(page) }
+        return AnyView(page.frame(maxWidth: 820).toolbar(.hidden, for: .tabBar))
     }
 
     private var studioTabs: some View {
