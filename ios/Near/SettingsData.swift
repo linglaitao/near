@@ -600,7 +600,7 @@ enum SettingsData {
     static let sttPage = SettingPage(title: "语音输入", groups: [
         SettingGroup(rows: [
             SettingRow(label: "语音输入", kind: .readonly(value: "端上优先"),
-                       desc: "需允许麦克风和语音识别。在「语音模型」选伶鹊并保存 Key 后，iPhone 端上识别不可用或出错时，当前录音会自动转交伶鹊云端识别。",
+                       desc: "需允许麦克风和语音识别。端上识别失败时，系统可能将录音发给 Apple，无需 Key。若已选伶鹊并保存 Key，改用伶鹊云端识别。请在设置 → 通用 → 键盘中打开「启用听写」。",
                        value: "端上优先"),
             SettingRow(label: "发送方式", kind: .readonly(value: "单发 / 连发"),
                        desc: "点麦克风开始，再点麦克风确认发送。附件菜单里可开启连发，停顿后逐句发送，再点麦克风停止。", value: "单发 / 连发")

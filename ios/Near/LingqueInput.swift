@@ -56,7 +56,10 @@ final class LingqueInput {
 
     func open(key: String) {
         guard !overflow else { failed?("无法保留完整录音，请重新说"); return }
-        guard let url = URL(string: "wss://convai-platform.aliyuncs.com/api-ws/v1/convai-asr/inference") else { return }
+        guard let url = URL(string: "wss://convai-platform.aliyuncs.com/api-ws/v1/convai-asr/inference") else {
+            failed?("伶鹊识别地址无效")
+            return
+        }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let ws = URLSession.shared.webSocketTask(with: request)
@@ -142,6 +145,9 @@ final class LingqueInput {
     }
 
     func close() {
+        failed = nil
+        sentence = nil
+        finished = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         pending.removeAll()

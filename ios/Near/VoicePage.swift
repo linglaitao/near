@@ -171,7 +171,7 @@ struct VoicePage: View {
                 .font(.caption)
                 .foregroundStyle(Palette.dim)
             Text("OpenAI 兼容可填域名、/v1 或完整合成地址，留空使用系统音色。MiniMax 和伶鹊留空使用各自默认地址，需提供 Key 和音色 ID。各服务的 Key 分开存入钥匙串。"
-                 + "自动朗读和试听使用相同的服务，失败时不会切换为系统音色。选择伶鹊并保存 Key 后，如果 iPhone 端上识别失败，当前录音会发给伶鹊云端识别。")
+                 + "自动朗读和试听使用相同的服务，失败时不会切换为系统音色。\n语音输入优先在本机识别。端上不可用或出错时，若已选择伶鹊并保存 Key，当前录音会发给伶鹊。否则交给系统识别，录音可能发送给 Apple。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)

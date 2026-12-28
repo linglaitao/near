@@ -88,7 +88,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Voice input: tap the mic and speak; Near turns it into text.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Voice input: turn what you say into text for Near.</string>
+	<string>Near transcribes speech on this device first. If that fails, iOS may send audio to Apple, or Near uses Lingque if you selected it and saved a key.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pick a photo to send to Near</string>
 	<key>NSCalendarsUsageDescription</key>

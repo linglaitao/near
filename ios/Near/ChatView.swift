@@ -437,6 +437,7 @@ struct ChatView: View {
     var body: some View {
         ChatPanels { self }
         .onChange(of: store.sessionGeneration) { _ in
+            if ear.isListening && !ear.continuous { ear.stop() }
             // 旧会话停在历史中间时，新会话仍应从最新消息开始。
             scrollYRef = ScrollYRef()
             following = true
@@ -491,6 +492,7 @@ struct ChatView: View {
         // 离开聊天页就把 window 上那两条手势摘掉：不摘的话在设置页、会话列表
         // 点一下还会往 Live2D 发 pat，闭包也把 bridge / store 钉在内存里
         .onDisappear {
+            if ear.isListening && !ear.continuous { ear.stop() }
             GazeTracker.shared.uninstall()
         }
         .fullScreenCover(isPresented: $showEngineUI) {
@@ -1007,7 +1009,7 @@ struct ChatView: View {
     }
 
     private var faceStatus: String {
-        if ear.recognizingOnDevice && !store.busy { return "iPhone 端上识别中" }
+        if !store.busy, let status = ear.recognitionStatus { return status }
         if store.stateKey == "waiting" || store.stateKey == "fail" { return store.stateText }
         guard store.busy else { return "" }
         let head: String
@@ -3395,21 +3397,23 @@ struct ChatView: View {
                     }, onDone: { text in
                         guard generation == store.sessionGeneration else { return }
                         store.input = text
+                        let recording = ear.recordingID
                         DispatchQueue.main.async {
-                            guard generation == store.sessionGeneration, store.input == text else { return }
+                            guard recording == ear.recordingID, generation == store.sessionGeneration,
+                                  store.input == text else { return }
                             sendWithAttachments()
                         }
                     })
                 }
             } label: {
-                Image(systemName: ear.isListening ? "mic.fill" : "mic")
+                Image(systemName: ear.finishing && !ear.continuous ? "xmark.circle.fill" : (ear.isListening ? "mic.fill" : "mic"))
                     .font(.system(.callout, weight: .medium))
                     .foregroundStyle(ear.isListening ? Palette.fail : Palette.iconGray)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle(feedback: false))
-            .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.isListening ? "说完了，发送" : "语音输入"))
+            .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.finishing ? "取消发送" : (ear.isListening ? "说完了，发送" : "语音输入")))
 
             TaskPiPButton(busy: store.busy) { store.approvalNotice = $0 }
 
@@ -3581,6 +3585,7 @@ struct ChatView: View {
     }
 
     private func sendWithAttachments() {
+        if ear.isListening && !ear.continuous { ear.stop() }
         prepareAttachments()
         store.send()
     }
