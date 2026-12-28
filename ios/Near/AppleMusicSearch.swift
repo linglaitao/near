@@ -49,9 +49,14 @@ actor AppleMusicSearch {
     static func netease(id: String, playlist: Bool) async throws -> MusicBatch {
         let path = playlist ? "playlist/detail" : "song/detail/"
         let params = playlist ? ["id": id] : ["id": id, "ids": "[\(id)]"]
-        let data = try await metadata("https://music.163.com/api/" + path, params)
+        let data: Data
+        do { data = try await metadata("https://music.163.com/api/" + path, params) }
+        catch {
+            try Task.checkCancellation()
+            throw MusicFailure("网易云公开接口读取失败（\(error.localizedDescription)），请改贴每行「歌名 - 歌手」的文本")
+        }
         do { return try MusicBatch.netease(data, playlist: playlist) }
-        catch is DecodingError { throw MusicFailure("网易云公开接口未返回可读曲目，请改传歌名和歌手") }
+        catch is DecodingError { throw MusicFailure("网易云公开接口未返回可读曲目，请改贴每行「歌名 - 歌手」的文本") }
     }
 
     // Apple 公布的 Search API 额度约 20 次/分钟，多批任务共用同一个节流器。
@@ -69,7 +74,6 @@ actor AppleMusicSearch {
     private var storefront: String?
     private var catalogAvailable = true
     private var hits: [String: CatalogSong] = [:]
-    private var emptyCN = false
 
     private func itunes(_ key: MusicSearchKey, country: String) async throws -> [CatalogSong] {
         try await Self.throttle.wait()
@@ -93,12 +97,9 @@ actor AppleMusicSearch {
         try Task.checkCancellation()
         var results: [CatalogSong] = []
         var failure: Error?
-        if !emptyCN {
-            do {
-                results = try await itunes(key, country: country)
-                if country == "CN" && results.isEmpty { emptyCN = true }
-            } catch { failure = error }
-        }
+        // 某首歌没有结果并不代表整个商店为空。下一首仍应优先查询用户所在地区。
+        do { results = try await itunes(key, country: country) }
+        catch { failure = error }
         // Search 通常没有 ISRC，有编号时先尝试可验证编号的本区目录。
         if key.isrc == nil, let hit = try? key.match(results) { hits[lookup] = hit; return hit }
 
@@ -115,6 +116,10 @@ actor AppleMusicSearch {
                                 album: $0.albumTitle ?? "", market: country, isrc: $0.isrc)
                 }
                 if let hit = try? key.match(songs) { hits[lookup] = hit; return hit }
+                // 本区目录已给出录音编号时，不能退回无编号的同名结果覆盖版本冲突。
+                if let isrc = key.isrc, !isrc.isEmpty, songs.contains(where: {
+                    $0.isrc != nil && MusicSearchKey.key($0.title) == MusicSearchKey.key(key.title)
+                }) { results = songs }
                 if results.isEmpty { results = songs }
             } catch { catalogAvailable = false }
         }

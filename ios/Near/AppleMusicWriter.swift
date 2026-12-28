@@ -136,7 +136,7 @@ actor AppleMusicWriter {
             let song: CatalogSong
             switch request {
             case .song(let key):
-                row.input = key.term
+                row.input = key.artist.isEmpty ? key.title : "\(key.title) - \(key.artist)"
                 song = try await search.resolve(key)
             case .store(let id):
                 row.input = id
@@ -172,6 +172,9 @@ actor AppleMusicWriter {
                     row.playlistError = error.localizedDescription
                 }
             }
+        } catch let issue as MusicMatchIssue {
+            row.status = issue.status
+            row.reason = issue.localizedDescription
         } catch { row.reason = error.localizedDescription }
         return row
     }

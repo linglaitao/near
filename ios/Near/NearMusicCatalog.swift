@@ -21,6 +21,32 @@ enum MusicSource {
                 options: .regularExpression) != nil || s.contains("的单曲《")
     }
 
+    /// 歌单分享卡的标题可能也是「A - B」。先从整段消息找链接，不把文案当成曲目。
+    static func parsePlaylist(_ text: String) throws -> [MusicSource] {
+        guard text.utf8.count <= 512 * 1024 else { throw MusicFailure("分享文本过长，请分批导入") }
+        let links = try NSRegularExpression(
+            pattern: #"(?i)(?:https?://|(?<![a-z0-9._@/-])(?:y\.)?music\.163\.com/)[^\s<>「」『』，。；！【】（）《》]+"#)
+        let matches = links.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        if !matches.isEmpty {
+            var found: String?
+            for match in matches {
+                guard let range = Range(match.range, in: text),
+                      case let .netease(id, true) = parseLine(String(text[range])) else { continue }
+                if let found, found != id { throw MusicFailure("一次请只发一张网易云歌单，尚未写入") }
+                found = id
+            }
+            guard let found else {
+                throw MusicFailure("没有识别到网易云歌单，请贴完整歌单链接或每行「歌名 - 歌手」的文本")
+            }
+            return [.netease(found, playlist: true)]
+        }
+        let rows = try parse(text)
+        guard rows.contains(where: { if case .song = $0 { return true }; return false }) else {
+            throw MusicFailure("没读到曲目，请贴网易云完整歌单链接或每行「歌名 - 歌手」的文本")
+        }
+        return rows
+    }
+
     static func parse(_ text: String) throws -> [MusicSource] {
         guard text.utf8.count <= 512 * 1024 else { throw MusicFailure("分享文本过长，请分批导入") }
         let rows = text.components(separatedBy: .newlines)
@@ -83,6 +109,25 @@ enum MusicSource {
     }
 }
 
+enum MusicMatchIssue: LocalizedError {
+    case notFound
+    case uncertain(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notFound: return "搜不到同名歌曲或指定版本"
+        case .uncertain(let reason): return reason
+        }
+    }
+
+    var status: String {
+        switch self {
+        case .notFound: return "not_found"
+        case .uncertain: return "uncertain"
+        }
+    }
+}
+
 struct MusicSearchKey {
     let title: String
     let artist: String
@@ -101,22 +146,26 @@ struct MusicSearchKey {
            let exact = candidates.first(where: { $0.isrc?.uppercased() == isrc.uppercased() }) { return exact }
         let name = Self.key(title)
         let singer = Self.key(artist)
-        let names = candidates.filter {
-            Self.key($0.title) == name && (isrc == nil || $0.isrc == nil || $0.isrc?.uppercased() == isrc?.uppercased())
-        }
-        guard !names.isEmpty else { throw MusicFailure("搜不到同名歌曲或指定版本") }
+        let names = candidates.filter { Self.key($0.title) == name }
+        guard !names.isEmpty else { throw MusicMatchIssue.notFound }
+        let matches: [CatalogSong]
         if singer.isEmpty {
             guard Set(names.map { Self.key($0.artist) }).count == 1 else {
-                throw MusicFailure("有同名歌曲，请补充歌手或指定 Apple Music 单曲链接")
+                throw MusicMatchIssue.uncertain("有同名歌曲，请补充歌手或指定 Apple Music 单曲链接")
             }
-            return names[0]
+            matches = names
+        } else {
+            // 只对齐分隔符和顺序，不能用包含原歌手的合唱版本替代独唱。
+            let requested = Self.artists(artist)
+            matches = names.filter { Self.key($0.artist) == singer ||
+                (!requested.isEmpty && requested == Self.artists($0.artist)) }
         }
-        if let exact = names.first(where: { Self.key($0.artist) == singer }) { return exact }
-        let requested = Self.artists(artist)
-        if !requested.isEmpty, let duet = names.first(where: { requested.isSubset(of: Self.artists($0.artist)) }) {
-            return duet
+        guard let hit = matches.first else { throw MusicMatchIssue.uncertain("搜到同名歌曲，但歌手不匹配") }
+        let recordings = Set(matches.compactMap { $0.isrc?.uppercased() }.filter { !$0.isEmpty })
+        guard recordings.count <= 1, recordings.isEmpty || (isrc ?? "").isEmpty else {
+            throw MusicMatchIssue.uncertain("同名歌曲存在不同的录音编号，无法确认版本")
         }
-        throw MusicFailure("搜到同名歌曲，但歌手不匹配")
+        return hit
     }
 
     private static func artists(_ text: String) -> Set<String> {
@@ -168,21 +217,25 @@ struct MusicBatch {
                 let tracks: [Track?]?
             }
             let code: Int?
-            let result: List?
+            let result, playlist: List?
             let songs: [Track?]?
         }
         let detail = try JSONDecoder().decode(Detail.self, from: data)
-        let list = playlist ? detail.result : nil
+        let list = playlist ? (detail.result ?? detail.playlist) : nil
         guard detail.code == 200, let tracks = playlist ? list?.tracks : detail.songs, !tracks.isEmpty else {
-            throw MusicFailure("网易云没有返回公开曲目（\(detail.code ?? 0)），请检查链接、歌单隐私或改传逐行歌名")
+            throw MusicFailure("网易云没有返回公开曲目（\(detail.code ?? 0)），请改贴每行「歌名 - 歌手」的文本")
         }
         guard tracks.count <= 5000 else { throw MusicFailure("歌单超过 5000 首，请分批导入") }
         let rows: [MusicSource] = tracks.map { track in
-            let artists = (track?.artists ?? track?.ar ?? []).compactMap(\.name).joined(separator: "/")
-            guard let name = track?.name, !name.isEmpty, !artists.isEmpty else {
+            let artists = (track?.artists ?? track?.ar ?? []).compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let name = track?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+                  !artists.isEmpty, !artists.contains("") else {
                 return .invalid(track?.name ?? "未知曲目", "网易云缺少曲名或歌手")
             }
-            return .song(MusicSearchKey(title: name, artist: artists, isrc: track?.isrc))
+            return .song(MusicSearchKey(title: name, artist: artists.joined(separator: "/"), isrc: track?.isrc))
+        }
+        guard rows.contains(where: { if case .song = $0 { return true }; return false }) else {
+            throw MusicFailure("网易云没有公开完整的曲名和歌手，请改贴每行「歌名 - 歌手」的文本")
         }
         let reported = max(list?.trackCount ?? 0, rows.count)
         return MusicBatch(sources: rows, name: list?.name, missing: reported - rows.count)

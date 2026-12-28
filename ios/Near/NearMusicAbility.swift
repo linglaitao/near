@@ -175,7 +175,7 @@ enum NearMusicLibrary {
 enum NearMusicAbilities {
 
     static var all: [NearAbility] {
-        [musicAdd, localList, localPlay, playlistCreate, playlistAdd, playlistList, playlistRemove,
+        [importPlaylist, musicAdd, localList, localPlay, playlistCreate, playlistAdd, playlistList, playlistRemove,
          musicSearch, musicPlay, musicControl, musicNowPlaying, appleAdd, importStatus]
     }
 
@@ -188,9 +188,28 @@ enum NearMusicAbilities {
         }
     }
 
+    static let importPlaylist = NearAbility(
+        name: "music_import_playlist",
+        summary: "收到网易云歌单链接、分享文案或逐行「歌名 - 歌手」就直接导入 Apple Music，无需二次确认。text 传整段原文或 url 传完整链接，一次提交整批。自动读取公开曲目、匹配、写入资料库并尝试建同名系统歌单。读不到请用户贴逐行文本，不要 Cookie。有 next_offset 就用 music_import_status 续查，汇报新增、已有及未找到或存疑的歌名和原因。",
+        params: [
+            NearParam("text", summary: "含网易云歌单链接的整段原文，或每行「歌名 - 歌手」"),
+            NearParam("url", summary: "网易云歌单完整链接，和 text 二选一"),
+            NearParam("playlist", summary: "自定义系统歌单名，默认沿用原名或「Near 导入」"),
+            NearParam("library_only", kind: .boolean, summary: "只加资料库，不建歌单")
+        ]
+    ) { a, done in
+        guard (a.str("text") != nil) != (a.str("url") != nil),
+              a.str("path") == nil, a.str("title") == nil, a.str("store_id") == nil,
+              a.str("source") != "near", a.flag("move") != true else {
+            done("请用 text 传分享原文或逐行「歌名 - 歌手」，也可只用 url 传网易云歌单链接", true)
+            return
+        }
+        runImport(a, done, playlistImport: true)
+    }
+
     static let musicAdd = NearAbility(
         name: "music_add",
-        summary: "用户要在苹果音乐听、往 Apple Music 资料库加歌或迁移歌单时用它。传 title+artist、text（每行「歌名 - 歌手」或分享文本）、url（网易云完整歌单/单曲或 Apple Music 单曲链接）之一。批量默认创建或复用 Near 维护的系统播放列表，playlist 可指定名称，library_only=true 仅入库。需媒体授权、订阅和同步资料库。有 next_offset 用 music_import_status 续查，按 results 区分入库和歌单。另支持 Near 本地库：path 或有权使用的 HTTPS 音频直链 url（mp3/m4a/aac/wav/flac ≤128 MiB），可传本地 playlist，只有明确移走原件才用 move=true。",
+        summary: "往 Apple Music 资料库加单曲，传 title+artist、text（分享文本）、url（网易云或 Apple Music 单曲链接）之一。需媒体授权、订阅和同步资料库。网易云歌单或逐行歌名直接用 music_import_playlist。有 next_offset 用 music_import_status 续查。另支持 Near 本地库：path 或有权使用的 HTTPS 音频直链 url（mp3/m4a/aac/wav/flac ≤128 MiB），可传本地 playlist，只有明确移走原件才用 move=true。",
         params: [
             NearParam("source", summary: "默认按输入识别。指定 apple_music 时不会导入 Near 本地", values: ["apple_music", "near"]),
             NearParam("text", summary: "歌名 - 歌手，每行一首，或网易云/Apple Music 分享文本"),
@@ -299,7 +318,7 @@ enum NearMusicAbilities {
 
     static let appleAdd = NearAbility(
         name: "music_apple_add",
-        summary: "按已知 Apple Music 单曲 store_id 加入系统资料库，可传 playlist。禁止猜测 ID 或用 persistent_id。按歌名、分享链接、歌单导入请用 music_add。",
+        summary: "按已知 Apple Music 单曲 store_id 加入系统资料库，可传 playlist。禁止猜测 ID 或用 persistent_id。按歌名用 music_add，歌单用 music_import_playlist。",
         params: [NearParam("store_id", summary: "Apple Music 歌曲商店 ID 字符串", required: true),
                  NearParam("playlist", summary: "系统播放列表名")]
     ) { a, done in
@@ -309,21 +328,22 @@ enum NearMusicAbilities {
 
     static let importStatus = NearAbility(
         name: "music_import_status",
-        summary: "查 Apple Music 导入进度和逐首回执，传 import_id 和上次 next_offset 作为 offset，直到没有 next_offset。added 新增，existing 已有，verified 仅确认在库，unconfirmed 未回读，failed 失败，duplicate 重复。歌单另看 playlist_status。仅用户要求停止才传 cancel=true。",
-        params: [NearParam("import_id", summary: "music_add 返回的任务 ID", required: true),
+        summary: "查 Apple Music 导入进度和逐首回执，传 import_id 和上次 next_offset 作为 offset，直到没有 next_offset。added 新增，existing 已有，verified 仅确认在库，not_found 未找到，uncertain 存疑跳过，unconfirmed 未回读，failed 失败，duplicate 重复。歌单另看 playlist_status。仅用户要求停止才传 cancel=true。",
+        params: [NearParam("import_id", summary: "music_import_playlist 或单曲加歌返回的任务 ID", required: true),
                  NearParam("offset", kind: .integer, summary: "上次 next_offset，默认从头查"),
                  NearParam("cancel", kind: .boolean, summary: "停止后续写入，不撤销已完成的操作")]
     ) { a, done in
-        guard let id = a.str("import_id") else { done("请传 music_add 回执中的 import_id", true); return }
+        guard let id = a.str("import_id") else { done("请传导入回执中的 import_id", true); return }
         runImport(a, done, statusID: id)
     }
 
-    private static func runImport(_ args: NearArgs, _ reply: NearReply, statusID: String? = nil) {
+    private static func runImport(_ args: NearArgs, _ reply: NearReply, statusID: String? = nil,
+                                  playlistImport: Bool = false) {
         Task { @MainActor in
             do {
                 try NearMusicImport.check(reply)
                 if let statusID { try await AppleMusicJob.status(statusID, args: args, reply: reply) }
-                else { try await AppleMusicJob.start(args, reply: reply) }
+                else { try await AppleMusicJob.start(args, reply: reply, playlistImport: playlistImport) }
             } catch { reply(error.localizedDescription, true) }
         }
     }

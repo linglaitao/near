@@ -5,6 +5,30 @@ import Foundation
 @main
 enum TestMusicCatalog {
     static func main() throws {
+        for message in [
+            "https://music.163.com/#/playlist?id=123456",
+            "https://music.163.com/playlist?id=123456&userid=456",
+            "分享歌单「通勤 - 周五」\nhttps://music.163.com/#/playlist?id=123456&userid=789（来自网易云音乐）",
+            "🎧 分享：music.163.com/playlist?userid=789&id=123456。",
+            "https://example.com/ 这是歌单 https://y.music.163.com/m/playlist?id=123456",
+            "[播放列表](https://music.163.com/playlist?id=123456)",
+            "https://music.163.com/playlist?id=123456\nhttps://music.163.com/#/playlist?id=123456"
+        ] {
+            let parsed = try MusicSource.parsePlaylist(message)
+            guard parsed.count == 1, case .netease("123456", true) = parsed[0] else { fatalError(message) }
+        }
+        for message in [
+            "https://music.163.com/playlist?id=123\nhttps://music.163.com/playlist?id=456",
+            "https://music.163.com/playlist?userid=456", "https://music.163.com/playlist?id=0",
+            "https://music.163.com/playlist?id=123x", "https://music.163.com/song?id=123",
+            "https://music.163.com.fake/playlist?id=123", "https://fake.music.163.com/playlist?id=123",
+            "https://music.163.com@elsewhere.com/playlist?id=123", "分享歌单 - 无效 https://163cn.tv/abc",
+            "https://example.com/?url=https://music.163.com/playlist?id=123", "没有可导入的行"
+        ] {
+            precondition((try? MusicSource.parsePlaylist(message)) == nil, message)
+        }
+        let list = try MusicSource.parsePlaylist("晴天 - 周杰伦\n测试曲 — 甲/乙")
+        guard list.count == 2, case .song(let line) = list[1], line.artist == "甲/乙" else { fatalError("歌单文本") }
         for url in ["https://music.163.com/playlist?id=123&userid=45", "music.163.com/playlist?id=123",
                     "分享歌单「测试」\nhttps://music.163.com/#/playlist?id=123",
                     "http://y.music.163.com/m/playlist?id=123"] {
@@ -44,6 +68,21 @@ enum TestMusicCatalog {
         precondition(byID.id == "5")
         precondition((try? MusicSearchKey(title: "晴天", artist: "").match(hits)) == nil)
         precondition((try? key.match(Array(hits.prefix(2)))) == nil)
+        func checkIssue(_ request: MusicSearchKey, _ candidates: [CatalogSong], _ expected: String) throws {
+            do {
+                _ = try request.match(candidates)
+                fatalError("不应写入：\(request.term)")
+            } catch let issue as MusicMatchIssue {
+                precondition(issue.status == expected)
+            }
+        }
+        try checkIssue(key, [], "not_found")
+        try checkIssue(key, [hits[0]], "not_found")
+        try checkIssue(key, [hits[1]], "uncertain")
+        try checkIssue(MusicSearchKey(title: "测试曲", artist: "甲"), hits, "uncertain")
+        try checkIssue(MusicSearchKey(title: "测试曲", artist: "甲/乙", isrc: "BB1234567890"), hits, "uncertain")
+        let alternate = CatalogSong(id: "7", title: "测试曲", artist: "乙/甲", album: "", market: "TW", isrc: "CC1234567890")
+        try checkIssue(duet, hits + [alternate], "uncertain")
         let detail = """
         {"code":200,"result":{"name":"合集","trackCount":5,"tracks":[
           {"name":"测试曲","artists":[{"name":"甲"},{"name":"乙"}]},null,{"name":"无歌手"}]}}
@@ -53,6 +92,13 @@ enum TestMusicCatalog {
         guard case .song(let first) = batch.sources[0], case .invalid = batch.sources[1],
               case .invalid = batch.sources[2] else { fatalError("网易云缺项") }
         precondition(first.artist == "甲/乙")
+        let shareDetail = #"{"code":200,"playlist":{"name":"通勤","tracks":[{"name":"测试曲","ar":[{"name":"甲"},{"name":"乙"}]}]}}"#
+        let viaLink = try MusicBatch.netease(Data(shareDetail.utf8), playlist: true)
+        guard viaLink.name == "通勤", case .song(let requested) = viaLink.sources.first else { fatalError("分享歌单") }
+        let match = try requested.match(hits)
+        precondition(match.id == "5")
+        let unavailable = #"{"code":200,"result":{"tracks":[null,{"name":"歌曲","artists":[{"name":" "}]}]}}"#
+        precondition((try? MusicBatch.netease(Data(unavailable.utf8), playlist: true)) == nil)
         precondition((try? MusicBatch.netease(Data(#"{"code":403}"#.utf8), playlist: true)) == nil)
         print("Music catalog checks passed")
     }

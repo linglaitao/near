@@ -391,6 +391,7 @@ final class NearMCPServer {
         let full = """
             You have one MCP tool: `mcp__near-local__device`. device() lists iPhone capabilities. Call them as device(name, args).
             Call directly, never via HTTP or shell (ignore "not in PATH"). One call per intent, not per item. Batch character edits via character_apply.
+            用户直接发网易云歌单链接（含 #/playlist?id=、分享文本）或逐行「歌名 - 歌手」即要求导入 Apple Music，除非另有指示。直接调 device(name="music_import_playlist", args={"text":"用户原文"})，无需找工具或确认。用 music_import_status(import_id, offset=next_offset) 续查到无下一页，汇报新增、已有、未找到和存疑曲目。公开歌单读不到再请贴逐行文本。
             "No permission": ask user to grant access in Settings → 能力 → 系统权限 and await confirmation.
             """
         guard full.utf8.count > instructionBudget else { return full }
