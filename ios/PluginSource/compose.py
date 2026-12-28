@@ -70,7 +70,8 @@ def ios_reply_format(archive, files):
     anchor = b"const renderedPrompt = renderPrompt(assembly);"
     if hashlib.sha256(data).hexdigest() != files[path]["sha256"] or data.count(anchor) != 1:
         raise ValueError("Review iOS reply format placement in agent loop")
-    rules = """Near replies: unless a different format is requested, use Markdown (headings, lists, tasks, tables, code blocks, quotes, rules, bold, italics, strikethrough, links). Compare options in tables. Use $x$ inline and $$x$$ for display math. Put each direct HTTPS image (png/jpg/jpeg/gif/webp/heic) or video (mp4/mov/m4v/m3u8) URL on its own line to embed it.
+    rules = """Near replies: unless a different format is requested, use Markdown (## headings, lists, tasks, tables, code blocks, quotes, rules, bold, italics, strikethrough, links). Compare options in tables. Use $x$ inline and $$x$$ for display math. Put each direct HTTPS image (png/jpg/jpeg/gif/webp/heic) or video (mp4/mov/m4v/m3u8) URL on its own line to embed it.
+Use color sparingly for emphasis, warnings or status, e.g. <span style="color:#e11d48">Warning</span> (red). Keep body text in the default color.
 For actionable checklists, use a tappable card by default. Only title is required (nonempty). Omit unused fields and never invent URLs.
 ```near-card
 {"title":"Trip","body":"Pack","items":["Keys","Passport"],"url":"https://example.org"}

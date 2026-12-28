@@ -3,6 +3,7 @@ import AVKit
 import SwiftMath
 
 struct MessageBlocks: View {
+    @Environment(\.colorScheme) private var colorScheme
     let blocks: [MessageBlock]
     let font: Font
     let ink: Color
@@ -39,7 +40,11 @@ struct MessageBlocks: View {
         case let .paragraph(parts, level):
             let line = parts.reduce(Text(verbatim: "")) { line, part in
                 switch part {
-                case .text(var value):
+                case .text(var value, let color):
+                    if let color {
+                        value.foregroundColor = Color(hex: color.readableRGB(dark: colorScheme == .dark),
+                                                      alpha: color.alpha)
+                    }
                     if value.inlinePresentationIntent?.contains(.code) == true {
                         value.backgroundColor = Color.gray.opacity(0.13)
                         value.font = Font.system(.callout, design: .monospaced)
@@ -47,7 +52,7 @@ struct MessageBlocks: View {
                     if value.link != nil { value.underlineStyle = .single }
                     return line + Text(value)
                 case .math(let tex):
-                    if let image = Equation.image(tex, display: false), image.size.width < 235 {
+                    if let image = Equation.image(tex, display: false, dark: colorScheme == .dark), image.size.width < 235 {
                         return line + Text(Image(uiImage: image)).baselineOffset(-3)
                     }
                     return line + Text(verbatim: tex).font(.system(.body, design: .monospaced))
@@ -76,7 +81,7 @@ struct MessageBlocks: View {
         case .formula(let tex):
             ScrollView(.horizontal, showsIndicators: false) {
                 Group {
-                    if let image = Equation.image(tex, display: true) {
+                    if let image = Equation.image(tex, display: true, dark: colorScheme == .dark) {
                         Image(uiImage: image).accessibilityLabel(Text(verbatim: tex))
                     } else {
                         Text(verbatim: tex)
@@ -105,6 +110,28 @@ struct MessageBlocks: View {
     }
 }
 
+private extension MessageColor {
+    // 仅在背景与文字太接近时，逐步向白或黑混合，尽量保留原色。
+    func readableRGB(dark: Bool) -> UInt32 {
+        func linear(_ c: Double) -> Double {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        var r = Double(rgb >> 16) / 255
+        var g = Double((rgb >> 8) & 255) / 255
+        var b = Double(rgb & 255) / 255
+        for _ in 0..<8 {
+            let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            if dark ? luminance >= 0.23 : luminance <= 0.22 { break }
+            let offset = dark ? 0.1 : 0.0
+            r = 0.9 * r + offset
+            g = 0.9 * g + offset
+            b = 0.9 * b + offset
+        }
+        func byte(_ component: Double) -> UInt32 { UInt32((component * 255).rounded()) }
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    }
+}
+
 private enum Equation {
     static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -112,12 +139,23 @@ private enum Equation {
         return cache
     }()
 
-    static func image(_ tex: String, display: Bool) -> UIImage? {
+    static func image(_ tex: String, display: Bool, dark: Bool) -> UIImage? {
         guard !tex.isEmpty, tex.count <= 512 else { return nil }
-        let key = "\(display):\(tex)" as NSString
+        let key = "\(dark):\(display):\(tex)" as NSString
         if let image = cache.object(forKey: key) { return image }
-        var math = MathImage(latex: tex, fontSize: display ? 20 : 16,
-                             textColor: .black, labelMode: display ? .display : .text)
+        // SwiftMath 1.8.1 的绘制层只读 #RRGGBB。只改颜色参数，保留公式正文和原文回退。
+        var valid = true
+        let latex = tex.replacing(#/\\textcolor\s*\{([^{}]*)\}/#) { match in
+            guard let color = MessageColor(String(match.1)) else {
+                valid = false
+                return String(match.0)
+            }
+            let hex = String(format: "#%06X", color.readableRGB(dark: dark))
+            return "\\textcolor{\(hex)}"
+        }
+        guard valid else { return nil }
+        var math = MathImage(latex: latex, fontSize: display ? 20 : 16,
+                             textColor: dark ? .white : .black, labelMode: display ? .display : .text)
         let (error, image, _) = math.asImage()
         guard error == nil, let image else { return nil }
         cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))

@@ -2,8 +2,77 @@ import Foundation
 import Markdown
 
 enum MessagePart {
-    case text(AttributedString)
+    case text(AttributedString, color: MessageColor? = nil)
     case math(String)
+}
+
+// 缓存原始色值，等显示时再按当前外观调整。八位色遵循 CSS 的 #RRGGBBAA。
+struct MessageColor {
+    let rgb: UInt32
+    let alpha: Double
+
+    private static let names: [String: UInt32] = [
+        "red": 0xff0000, "orange": 0xffa500, "yellow": 0xffff00, "green": 0x008000,
+        "blue": 0x0000ff, "purple": 0x800080, "pink": 0xffc0cb, "gray": 0x808080,
+        "grey": 0x808080, "black": 0x000000, "white": 0xffffff, "teal": 0x008080,
+        "cyan": 0x00ffff, "magenta": 0xff00ff, "brown": 0xa52a2a, "navy": 0x000080
+    ]
+
+    init?(_ string: String) {
+        let value = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let named = Self.names[value] {
+            rgb = named
+        } else if value.hasPrefix("#") {
+            let digits = value.dropFirst()
+            guard [3, 6, 8].contains(digits.count),
+                  digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+            let hex = digits.count == 3 ? String(digits.flatMap { [$0, $0] }) : String(digits)
+            guard let number = UInt32(hex, radix: 16) else { return nil }
+            if hex.count == 8 {
+                rgb = number >> 8
+                alpha = Double(number & 0xff) / 255
+                return
+            }
+            rgb = number
+        } else if let m = value.wholeMatch(of: #/rgb\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*\)/#),
+                  let r = UInt8(m.1), let g = UInt8(m.2), let b = UInt8(m.3) {
+            rgb = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+        } else {
+            return nil
+        }
+        alpha = 1
+    }
+
+    typealias Span = (end: Int, color: MessageColor)
+
+    // 只配对同一层的行内节点。无效样式也占一层，避免它的闭标签提前结束外层颜色。
+    // 未闭合（含流式半截）或交叉的标签仍由 walk 按原文输出。
+    static func spans(in parent: Markup) -> [Int: Span] {
+        var stack: [(name: Substring, start: Int, color: MessageColor?)] = []
+        var spans: [Int: Span] = [:]
+        for (index, child) in parent.children.enumerated() {
+            guard let html = child as? InlineHTML else { continue }
+            let raw = html.rawHTML.lowercased()
+            if let close = raw.wholeMatch(of: #/<\/(span|font)\s*>/#) {
+                guard let open = stack.popLast(), open.name == close.1 else {
+                    stack.removeAll()
+                    continue
+                }
+                if let color = open.color { spans[open.start] = (index, color) }
+            } else if !raw.hasSuffix("/>"), let tag = raw.prefixMatch(of: #/<(span|font)[\s>]/#) {
+                let color: MessageColor?
+                if let m = raw.wholeMatch(of: #/<span\s+style\s*=\s*(["'])\s*color\s*:([^"';]+)(?:;\s*)?\1\s*>/#) {
+                    color = MessageColor(String(m.2))
+                } else if let m = raw.wholeMatch(of: #/<font\s+color\s*=\s*(["'])([^"']+)\1\s*>/#) {
+                    color = MessageColor(String(m.2))
+                } else {
+                    color = nil
+                }
+                stack.append((tag.1, index, color))
+            }
+        }
+        return spans
+    }
 }
 
 enum MessageBlock {
@@ -69,7 +138,8 @@ enum MessageMarkdown {
             }
             source = buffer as String
         }
-        let blocks = Parser(formulas: formulas).blocks(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        let parser = Parser(formulas: formulas, hasHTML: source.contains("<"))
+        let blocks = parser.blocks(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
         // 只有引用定义等不产生可见节点的输入，仍应能读到原文。
         if blocks.isEmpty, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return [.paragraph([.text(AttributedString(input))], level: 0)]
@@ -79,6 +149,7 @@ enum MessageMarkdown {
 
     private struct Parser {
         let formulas: [String]
+        let hasHTML: Bool
 
         func fragments(_ value: String, emit: (String, Bool) -> Void) {
             guard !formulas.isEmpty, value.contains("\u{E000}") else { emit(value, false); return }
@@ -160,17 +231,20 @@ enum MessageMarkdown {
                 result.append(.paragraph(parts, level: level))
                 parts.removeAll(keepingCapacity: true)
             }
-            func walk(_ node: Markup, style: InlinePresentationIntent = [], link: URL? = nil) {
-                func append(_ string: String) {
+            func walk(_ node: Markup, style: InlinePresentationIntent = [], link: URL? = nil,
+                      color: MessageColor? = nil) {
+                func append(_ string: String, code: Bool = false) {
                     guard !string.isEmpty else { return }
                     var a = AttributedString(string)
-                    a.inlinePresentationIntent = style
+                    a.inlinePresentationIntent = code ? style.union(.code) : style
                     a.link = link
-                    parts.append(.text(a))
+                    parts.append(.text(a, color: color))
                 }
                 var next = style
                 var target = link
                 switch node {
+                case is Paragraph, is Heading: break
+                case let html as InlineHTML: append(restore(html.rawHTML)); return
                 case let text as Markdown.Text:
                     if link == nil, text.string.hasPrefix("https://"),
                        !text.string.contains(where: { $0.isWhitespace }),
@@ -185,12 +259,7 @@ enum MessageMarkdown {
                     }
                     return
                 case is LineBreak, is SoftBreak: append("\n"); return
-                case let code as InlineCode:
-                    var a = AttributedString(restore(code.code))
-                    a.inlinePresentationIntent = style.union(.code)
-                    a.link = link
-                    parts.append(.text(a))
-                    return
+                case let code as InlineCode: append(restore(code.code), code: true); return
                 case is Strong: next.insert(.stronglyEmphasized)
                 case is Emphasis: next.insert(.emphasized)
                 case is Strikethrough: next.insert(.strikethrough)
@@ -205,9 +274,19 @@ enum MessageMarkdown {
                     }
                 default: append(restore(node.format())); return
                 }
-                for child in node.children { walk(child, style: next, link: target) }
+                let spans = hasHTML ? MessageColor.spans(in: node) : [:]
+                var active: [MessageColor.Span] = []
+                for (index, child) in node.children.enumerated() {
+                    if let span = spans[index] {
+                        active.append(span)
+                    } else if active.last?.end == index {
+                        active.removeLast()
+                    } else {
+                        walk(child, style: next, link: target, color: active.last?.color ?? color)
+                    }
+                }
             }
-            for child in parent.children { walk(child) }
+            walk(parent)
             flush()
             return result
         }
