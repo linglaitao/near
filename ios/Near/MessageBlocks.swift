@@ -181,19 +181,16 @@ private struct MessageMedia: View {
                         next.play()
                     } label: {
                         Label("播放视频", systemImage: "play.circle.fill")
-                            .frame(maxWidth: .infinity).padding(.vertical, 30)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Palette.cardSoft, in: RoundedRectangle(cornerRadius: 12))
                     }.buttonStyle(.plain)
+                        .aspectRatio(16/9, contentMode: .fit)
                 }
             } else {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        ChatPicture(image: image, label: label)
-                    case .failure: Text("图片未能加载").font(.caption)
-                    default: ProgressView().padding(18)
-                    }
-                }
+                RemoteChatPicture(url: url, label: label)
+            }
+            if video {
+                ChatVideoExport(url: url)
             }
             Link(destination: url) {
                 Text(verbatim: label.isEmpty || label == url.absoluteString ? (url.host ?? "打开原文件") : label)

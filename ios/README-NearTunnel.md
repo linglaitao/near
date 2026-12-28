@@ -46,7 +46,7 @@ xcodegen generate
 
 ### 连接与操控
 
-1. 在设置 → 操控手机点「配对这台 iPhone」。`NearLocalServices` 通过 [DNS-SD LocalOnly](https://github.com/apple-oss-distributions/mDNSResponder/blob/main/mDNSShared/dns_sd.h) 向本机发布 `_remotepairing-pairable-host._tcp`，目标为 `localhost.`。`Native/Pair.rs` 仅监听 127.0.0.1 并核对连接双方。到开发者模式界面批准 Near，按提示回到 Near 查看六位码。授权最长 75 秒，切换到设置期间 iOS 可能提前挂起 App。只有有效的对端记录可写入解锁时可读、本机专用的钥匙串。取消、锁屏或超时停止发布。删除本地记录不会撤销系统授权。
+1. 在「设置 → 隐私与安全性 → 开发者模式」打开开关，按系统提示重启并确认。回 Near 的「设置 → 操控手机」点「配对这台 iPhone」。`NearLocalServices` 通过 [DNS-SD LocalOnly](https://github.com/apple-oss-distributions/mDNSResponder/blob/main/mDNSShared/dns_sd.h) 向本机发布 `_remotepairing-pairable-host._tcp`，目标为 `localhost.`。`Native/Pair.rs` 仅监听 127.0.0.1 并核对连接双方。服务发布后查看系统邀请，iOS 27 及以上可打开开发者模式页查看临时的「与 Near 配对」入口。旧系统可能只有开关。需要验证码时回 Near 查看六位码，在系统界面输入。如有信任提示请核对后确认。发布最多等 3 秒，等待系统连接最多 20 秒，包含连接、握手和批准的原生请求上限为 60 秒。切换到设置期间 iOS 可能提前挂起 App。只有有效的对端记录可写入解锁时可读、本机专用的钥匙串。取消、锁屏或超时停止发布。删除本地记录不会撤销系统授权。
 2. 点「连接本机并开启屏幕会话」。本机查找 `_remotepairing._tcp`，有多个候选或权限被拒时停止。无公告时只尝试本机诊断端口 49152。`Native/Reach.rs` 绑定隧道 10.7.0.2，仅连接 10.7.0.1。必须验证配对记录，再协商第二端口并由扩展放行。建立 TLS-PSK 隧道后按返回的 MTU 设置 MSS，通过 server_rsd_port 完成 RSD 握手。只读检查开发者支持镜像，缺失或无法确认则停止。系统是否会显示本机配对邀请、是否提供服务以及无 Wi-Fi 的全流程仍需真机验证。
 3. 通过 com.apple.coredevice.deviceinfo 的 getdisplayinfo 校验唯一活动内屏、uniqueId、原生像素和方向。Native/Input.rs 预热 Universal HID，按屏幕 ID 匹配触摸面，复用同一连接串行发送按下和抬起。Native/Capture.rs 经 com.apple.coredevice.screencaptureservice 获取该屏幕的 PNG。NearDirectControl 核对 UIKit 点尺寸与原生比例并处理方向。字段未知或匹配不唯一时拒绝操作。
 4. 只允许解锁且 Near 是唯一活动前台。返回聊天保留连接，离开活动前台、手动断开或满 15 分钟结束。本机验证、显示器、截图服务和 HID 在连接内复用。触控所需视频仅在本机接收并丢弃，预热失败时仍可截图和输入。截图前后校验屏幕，合并重叠请求，原向 PNG 直接落盘。点击、长按、滑动和普通文本框输入各消耗一个 30 秒内的一次性帧。整段滑动一次交给原生层，整段文字一次插入，不重放未知结果。

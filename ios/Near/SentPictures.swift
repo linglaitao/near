@@ -37,16 +37,14 @@ struct CachedSentPicture: View {
     let request: String?
     let index: Int
     @State private var image: UIImage?
+    @State private var original: Data?
     @State private var missing = false
 
     var body: some View {
         Group {
-            if let image {
-                ChatPicture(image: Image(uiImage: image))
+            if let image, let original {
+                ChatPicture(image: Image(uiImage: image), original: .data(original), copy: image)
                     .frame(maxWidth: 210, maxHeight: 250)
-                    .studioContext {
-                        Button("复制图片") { UIPasteboard.general.image = image }
-                    }
             } else if missing {
                 Label("本机没有这张历史图片", systemImage: "photo").font(.caption)
             } else {
@@ -55,9 +53,11 @@ struct CachedSentPicture: View {
         }
         .task(id: request) {
             image = nil
+            original = nil
             missing = false
             let bytes = await SentPictures.load(request, index)
             guard !Task.isCancelled else { return }
+            original = bytes
             image = bytes.flatMap { UIImage(data: $0) }
             missing = image == nil
         }

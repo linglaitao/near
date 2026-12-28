@@ -38,6 +38,7 @@ enum Fault {
     Stopped,
     Busy,
     Video,
+    NoPairPeer,
 }
 type Result<T> = std::result::Result<T, Fault>;
 enum State {
@@ -50,6 +51,7 @@ pub struct Device {
     state: Mutex<State>,
     stop: AtomicBool,
     code: AtomicU32,
+    pair_connected: AtomicBool,
     runtime: Runtime,
 }
 
@@ -75,6 +77,7 @@ pub extern "C" fn near_device_new() -> *mut Device {
         runtime,
         stop: AtomicBool::new(false),
         code: AtomicU32::new(0),
+        pair_connected: AtomicBool::new(false),
     }))
 }
 
@@ -107,7 +110,8 @@ impl Device {
                 let State::Pair(offer) = std::mem::replace(slot, State::Idle) else {
                     return Err(Fault::Pair);
                 };
-                offer.accept(&self.code).await
+                self.pair_connected.store(false, Ordering::Release);
+                offer.accept(&self.pair_connected, &self.code).await
             }
             (3, slot @ State::Idle) => {
                 let verified = reach::verify(data, port).await?;
@@ -158,7 +162,7 @@ impl Device {
                 return work.await;
             }
             let limit = match op {
-                2 => 75,
+                2 => 60, // Includes the 20s connection deadline and user confirmation.
                 3 | 4 => 12,
                 10 => 7,
                 6 => 6,
@@ -233,6 +237,13 @@ pub unsafe extern "C" fn near_reply_free(reply: Reply) {
 #[no_mangle]
 pub unsafe extern "C" fn near_pair_code(device: &Device) -> u32 {
     device.code.load(Ordering::Acquire)
+}
+
+/// # Safety
+/// Live device, including during the blocking pair request. Contains no PIN.
+#[no_mangle]
+pub unsafe extern "C" fn near_pair_connected(device: &Device) -> u8 {
+    u8::from(device.pair_connected.load(Ordering::Acquire))
 }
 
 /// # Safety

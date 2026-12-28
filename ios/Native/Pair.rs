@@ -2,7 +2,8 @@ use super::{Fault, Result};
 use idevice::remote_pairing::{PairableHost, PairableHostInfo, RpPairingFile, RpPairingSocket};
 use std::{
     net::{IpAddr, Ipv4Addr},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    time::Duration,
 };
 use tokio::net::TcpListener;
 
@@ -48,9 +49,13 @@ pub async fn prepare(ip: &[u8]) -> Result<(Offer, Vec<u8>)> {
 }
 
 impl Offer {
-    pub async fn accept(mut self, code: &AtomicU32) -> Result<Vec<u8>> {
+    pub async fn accept(mut self, connected: &AtomicBool, code: &AtomicU32) -> Result<Vec<u8>> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let socket = loop {
-            let (socket, peer) = self.listener.accept().await.map_err(|_| Fault::Pair)?;
+            let (socket, peer) = tokio::time::timeout_at(deadline, self.listener.accept())
+                .await
+                .map_err(|_| Fault::NoPairPeer)?
+                .map_err(|_| Fault::Pair)?;
             if peer.ip() == self.address
                 && socket.local_addr().map(|a| a.ip()).ok() == Some(self.address)
             {
@@ -58,6 +63,7 @@ impl Offer {
             }
         };
         drop(self.listener);
+        connected.store(true, Ordering::Release);
         let mut responder = PairableHost::new(RpPairingSocket::new_device(socket), self.host);
         responder
             .accept(&mut self.file, |pin| async move {

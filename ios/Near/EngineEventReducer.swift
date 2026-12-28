@@ -188,6 +188,18 @@ final class EngineEventReducer {
     private var committedTextSteps: Set<String> = []
     /// callId → 工具行在 items 里的下标
     private var toolAt: [String: Int] = [:]
+    // 翻页会重放整本日志。保留同一会话的行身份，否则懒列表会把已读气泡全部拆掉重建。
+    private enum RowKey: Hashable {
+        case event(Int), reply(String), tool(String)
+    }
+    private var rowIDs: [RowKey: UUID] = [:]
+
+    private func rowID(_ key: RowKey) -> UUID {
+        if let id = rowIDs[key] { return id }
+        let id = UUID()
+        rowIDs[key] = id
+        return id
+    }
     /// 这一轮 `turn/start` 的时间（毫秒）
     private var turnStartMs: Double?
     /// 见过的最大事件时间（毫秒）。elapsed 拿它减 turnStartMs
@@ -195,6 +207,7 @@ final class EngineEventReducer {
 
 
     func reset() {
+        rowIDs = [:]
         taskStep = nil
         taskTool = nil
         taskOutcome = nil
@@ -260,9 +273,26 @@ final class EngineEventReducer {
         let ordered = order.map { allEvents[$0.index] }
 
         // ③ 整段重放（先抄一份，reset 会清空账本）
+        let previousIDs = rowIDs
+        var attachments: [UUID: [ReplyFile]] = [:]
+        for case .msg(let message) in items where !message.replyFiles.isEmpty {
+            attachments[message.id] = message.replyFiles
+        }
         reset()
+        rowIDs = previousIDs
         allEvents.reserveCapacity(ordered.count)
         for e in ordered { _ = feed(e) }
+        // 同一条消息中内容未变的附件保留原 ID，避免重新加载预览或重建临时文件。
+        if !attachments.isEmpty {
+            for index in items.indices {
+                guard case .msg(var message) = items[index], let files = attachments[message.id] else { continue }
+                message.replyFiles = message.replyFiles.map { next in
+                    files.first { $0.name == next.name && $0.image == next.image &&
+                        $0.location == next.location && $0.encoded == next.encoded } ?? next
+                }
+                items[index] = .msg(message)
+            }
+        }
     }
 
     private func remember(_ event: EngineSessionEvent) {
@@ -329,7 +359,8 @@ final class EngineEventReducer {
             case "blocked": taskOutcome = "受阻"
             case "max-tokens":
                 taskOutcome = "已截断"
-                let note = ChatNote(text: "回复达到模型输出上限，已停止生成。可发送「继续」接着写。")
+                var note = ChatNote(text: "回复达到模型输出上限，已停止生成。可发送「继续」接着写。")
+                if let seq = event.seq { note.id = rowID(.event(seq)) }
                 items.append(.note(note))
                 delta.upserts.append(.note(note))
             case "aborted", "interrupted": taskOutcome = "已停止"
@@ -353,7 +384,8 @@ final class EngineEventReducer {
             break
 
         case "user/message":
-            if let msg = Self.userMessage(event) {
+            if var msg = Self.userMessage(event) {
+                if let seq = event.seq { msg.id = rowID(.event(seq)) }
                 // **`items` 也要记一笔。**
                 // `appendAttempt` / `appendWholeMessage` / `startTool` 三处都往
                 // `self.items` 里追加了，唯独这条漏了 —— 于是启动自检拿 real.json
@@ -699,6 +731,7 @@ final class EngineEventReducer {
         }
 
         var msg = ChatMessage(role: .her, text: text, thinking: thinking, origin: .history)
+        msg.id = rowID(.reply(key))
         msg.addReplyFiles(files)
         if let seq = event.seq { msg.engineSeq = seq }
         assistantAt[key] = items.count
@@ -801,7 +834,7 @@ final class EngineEventReducer {
             items[idx] = .tool(line)
             return line
         }
-        let line = ToolLine(text: label,
+        let line = ToolLine(id: rowID(.tool(callId)), text: label,
                             style: .running,
                             command: Self.prettyArguments(arguments))
         toolAt[callId] = items.count
@@ -1293,12 +1326,14 @@ enum EngineEventReducerSelfCheck {
         }
         reducer.feed(first)
         reducer.feed(live)
+        let liveRow = reducer.items.last?.id
         var page = [older]
         #if DEBUG
         // 长历史仅在调试版跑，避免拖慢后台快捷指令冷启动。
         page += (2...2010).compactMap { EngineSessionEvent(record: ["type": "request/context", "seq": $0]) }
         #endif
         reducer.rebuild(inserting: page)
+        guard liveRow != nil, liveRow == reducer.items.last?.id else { return ["翻页改变了正在阅读的消息 ID"] }
         guard textItems(reducer.items).map({ $0.1 }) == ["前一条", "甲乙"] else {
             return ["翻页时丢失旧消息或正在生成的正文"]
         }

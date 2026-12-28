@@ -1,9 +1,124 @@
 import SwiftUI
+import Photos
+import ImageIO
+
+enum ChatPhoto {
+    case data(Data)
+    case file(URL)
+
+    func save() async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw EngineStateFailure("无法添加照片。请在「设置 → Near → 照片」允许添加照片。")
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            let asset = PHAssetCreationRequest.forAsset()
+            switch self {
+            case .data(let data): asset.addResource(with: .photo, data: data, options: nil)
+            case .file(let url): asset.addResource(with: .photo, fileURL: url, options: nil)
+            }
+        }
+    }
+}
+
+struct ChatPhotoActions: ViewModifier {
+    let original: ChatPhoto
+    var copy: UIImage?
+    var showButton = false
+    @State private var saving = false
+    @State private var result: String?
+
+    private var saveButton: some View {
+        Button {
+            guard !saving else { return }
+            saving = true
+            Task { @MainActor in
+                defer { saving = false }
+                do {
+                    try await original.save()
+                    result = "已保存到相册"
+                } catch {
+                    result = "保存失败 · " + error.localizedDescription
+                }
+            }
+        } label: {
+            Label(saving ? "正在保存" : "保存图片", systemImage: "square.and.arrow.down")
+        }.disabled(saving)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .studioContext {
+                saveButton
+                if let copy {
+                    Button { UIPasteboard.general.image = copy } label: {
+                        Label("复制图片", systemImage: "doc.on.doc")
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if showButton {
+                    saveButton.font(.callout).foregroundStyle(.white)
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .background(.black.opacity(0.65), in: Capsule()).padding()
+                }
+            }
+            .alert(result ?? "", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
+                Button("好", role: .cancel) {}
+            }
+    }
+}
+
+/// 缩略图和保存共用同一份响应。固定占位高度，加载完成不再把正在阅读的消息推走。
+struct RemoteChatPicture: View {
+    let url: URL
+    let label: String
+    @State private var loaded: (data: Data, image: UIImage)?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let loaded {
+                ChatPicture(image: Image(uiImage: loaded.image), label: label, original: .data(loaded.data))
+            } else if failed {
+                Text("图片未能加载，请打开原链接").font(.caption)
+            } else { ProgressView() }
+        }
+        .frame(maxWidth: .infinity).frame(height: 220)
+        .task(id: url) {
+            guard loaded == nil else { return }
+            failed = false
+            do {
+                let result = try await Self.fetch(url)
+                try Task.checkCancellation()
+                loaded = result
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+
+    private nonisolated static func fetch(_ url: URL) async throws -> (Data, UIImage) {
+        let (data, response) = try await URLSession.shared.data(from: url)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw URLError(.badServerResponse) }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                       kCGImageSourceCreateThumbnailWithTransform: true,
+                                       kCGImageSourceThumbnailMaxPixelSize: 2048]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return (data, UIImage(cgImage: cg))
+    }
+}
 
 /// 各入口复用已经解码的图，预览网络图时无需再次请求。
 struct ChatPicture: View {
     let image: Image
     var label = "图片"
+    let original: ChatPhoto
+    var copy: UIImage?
     @State private var showing = false
 
     var body: some View {
@@ -14,7 +129,11 @@ struct ChatPicture: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label.isEmpty ? "查看大图" : "查看大图，\(label)")
-        .fullScreenCover(isPresented: $showing) { PictureViewer(image: image) }
+        .modifier(ChatPhotoActions(original: original, copy: copy))
+        .fullScreenCover(isPresented: $showing) {
+            PictureViewer(image: image)
+                .modifier(ChatPhotoActions(original: original, copy: copy, showButton: true))
+        }
     }
 }
 
@@ -97,13 +216,8 @@ struct MessagePictures: View {
                 if data.isEmpty {
                     CachedSentPicture(request: message.rpcId, index: index)
                 } else if let ui = UIImage(data: data) {
-                    ChatPicture(image: Image(uiImage: ui))
+                    ChatPicture(image: Image(uiImage: ui), original: .data(data), copy: ui)
                         .frame(maxWidth: 210, maxHeight: 250)
-                        .studioContext {
-                            Button { UIPasteboard.general.image = ui } label: {
-                                Label("复制图片", systemImage: "doc.on.doc")
-                            }
-                        }
                 } else {
                     Text("这张图读不出来").font(.caption).foregroundStyle(Palette.failSoft)
                 }

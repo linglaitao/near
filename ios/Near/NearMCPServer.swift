@@ -386,20 +386,12 @@ final class NearMCPServer {
     /// 找 `phone_info` 可执行文件，PATH 里没有就回主人「命令不存在、工具列表无此项」，
     /// 还顺手猜是不是鸿蒙 ArkTS 的 deviceInfo 模块 —— 全错。**它手上就有这个工具。**
     ///
-    /// 仅注入连接 near-local 的会话。每轮都会带上，保留 device 调用规则和回复格式，
-    /// 具体能力按需用 device() 查询。预检按源码计入缩进，要求提示词小于 900 字节。
+    /// 仅注入连接 near-local 的会话。回复格式由内置引擎在每次请求时统一提供。
     static var instructions: String {
         let full = """
             You have one MCP tool: `mcp__near-local__device`. device() lists iPhone capabilities. Call them as device(name, args).
             Call directly, never via HTTP or shell (ignore "not in PATH"). One call per intent, not per item. Batch character edits via character_apply.
             "No permission": ask user to grant access in Settings → 能力 → 系统权限 and await confirmation.
-
-            Near Markdown: headings, lists, task lists, tables, code blocks, quotes, rules, bold, italic, strikethrough, links. Math: $x$ inline, $$x$$ block.
-            Standalone HTTPS URLs embed images (png/jpg/jpeg/gif/webp/heic) or videos (mp4/mov/m4v/m3u8).
-            For interactive checklists use JSON (only nonempty title required, url HTTPS):
-            ```near-card
-            {"title":"Trip","body":"Pack","items":["Keys"],"url":"https://example.org"}
-            ```
             """
         guard full.utf8.count > instructionBudget else { return full }
         // **按字节截，不是按字符。** `prefix(n)` 数的是 Character ——

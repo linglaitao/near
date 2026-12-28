@@ -63,6 +63,22 @@ function isNearImport(spec) {
 """).encode()
 
 
+def ios_reply_format(archive, files):
+    # 每次模型请求组装系统提示的公共路径。保留用户消息原文，也不依赖 MCP 在线。
+    path = "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js"
+    data = archive.read("files/" + path)
+    anchor = b"const renderedPrompt = renderPrompt(assembly);"
+    if hashlib.sha256(data).hexdigest() != files[path]["sha256"] or data.count(anchor) != 1:
+        raise ValueError("Review iOS reply format placement in agent loop")
+    rules = """Near replies: unless a different format is requested, use Markdown (headings, lists, tasks, tables, code blocks, quotes, rules, bold, italics, strikethrough, links). Compare options in tables. Use $x$ inline and $$x$$ for display math. Put each direct HTTPS image (png/jpg/jpeg/gif/webp/heic) or video (mp4/mov/m4v/m3u8) URL on its own line to embed it.
+For actionable checklists, use a tappable card by default. Only title is required (nonempty). Omit unused fields and never invent URLs.
+```near-card
+{"title":"Trip","body":"Pack","items":["Keys","Passport"],"url":"https://example.org"}
+```"""
+    literal = json.dumps("\n\n" + rules).encode()
+    return path, data.replace(anchor, anchor[:-1] + b" + " + literal + b";")
+
+
 def ios_plugin_modules(archive, files):
     # 只给 iOS 包接通已有的纯 JS 安装器和 profile 解析器。
     # 不改全局 process.platform，不放开 pnpm、构建脚本或原生模块。
@@ -104,6 +120,8 @@ def compose(src, dst, *, guest_migration=False, ios_plugins=False):
         files = {f["path"]: f for f in manifest["files"]}
         if ios_plugins:
             additions.update(ios_plugin_modules(original, files))
+            path, data = ios_reply_format(original, files)
+            additions[path] = data
         if guest_migration:
             additions[PROCESS + "near-shell.mjs"] = Path(__file__).with_name("shell-migration.mjs").read_bytes()
             for prefix in ("", "runtime/ios/guest/overrides/"):

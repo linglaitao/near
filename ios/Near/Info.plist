@@ -95,7 +95,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Let Near know where it is when you ask</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save a photo you made in Near back to your library</string>
+	<string>Save pictures you select in Near messages to your photo library.</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Let Near search and play songs from your music library when you ask</string>
 	<key>DSKey</key>

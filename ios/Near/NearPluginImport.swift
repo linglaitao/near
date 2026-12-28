@@ -5,7 +5,7 @@ import Darwin
 /// 选中的文件只在复制期间需要 security scope。JS 后端提交到 profile 后不再链接临时目录。
 enum PluginStaging {
     // 文件提供商可能需要先下载资源，整段协调读取都离开主线程。
-    static func copy(_ url: URL, home: String) async throws -> URL {
+    static func copy(_ url: URL, home: String, folder: Bool) async throws -> URL {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
@@ -37,6 +37,9 @@ enum PluginStaging {
             do {
                 // 等文件提供商交付后再判类型和大小，避免把云端占位文件当成空 ZIP。
                 let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                guard directory == folder else {
+                    throw EngineStateFailure(folder ? "请选中插件文件夹本身" : "请选择 ZIP 文件或改用文件夹入口")
+                }
                 guard directory || url.pathExtension.lowercased() == "zip" else {
                     throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
                 }
@@ -122,6 +125,7 @@ final class NearPluginImport: ObservableObject {
     static let shared = NearPluginImport()
     @Published private(set) var bundles: [Package] = []
     @Published private(set) var progress: String?
+    @Published private(set) var startedAt: Date?
     @Published private(set) var bundleTarget: String?
     @Published private(set) var report: String?
     @Published private(set) var warning: String?
@@ -226,10 +230,11 @@ final class NearPluginImport: ObservableObject {
         }
         bundleTarget = nil
         report = nil
-        progress = "引擎正在校验插件、解包并安装依赖"
+        startedAt = Date()
+        progress = "已复制，等待引擎解包、校验清单并安装依赖"
         refreshID = nil
-        defer { progress = nil }
-        var stage = "安装"
+        defer { progress = nil; startedAt = nil }
+        var stage = "引擎安装"
         do {
             guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
                 throw EngineStateFailure("请先启动引擎")
@@ -258,8 +263,8 @@ final class NearPluginImport: ObservableObject {
             guard let receipt = answer as? [String: Any], let name = receipt["bundle"] as? String,
                   !name.isEmpty else { throw EngineStateFailure("引擎未返回安装包名，请刷新清单确认") }
             bundleTarget = name
-            stage = "核对安装包「\(name)」"
-            progress = "正在" + stage
+            stage = "引擎已接收「\(name)」，回读安装包清单"
+            progress = "已安装「\(name)」，正在回读安装包清单"
             let installed = try await readBack(name, version: receipt["version"] as? String)
             var current = installed
             if let problem = installed.problem { throw EngineStateFailure(problem) }
@@ -281,6 +286,7 @@ final class NearPluginImport: ObservableObject {
             if !Task.isCancelled {
                 report = stage + "失败 · " + error.localizedDescription
                 failed = true
+                progress = "正在刷新清单"
             }
         }
         await PluginStaging.remove(path)
@@ -351,7 +357,12 @@ final class NearPluginImport: ObservableObject {
         let detail = (error["diagnostic"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let detail, !detail.isEmpty {
             if detail.contains("installation script is unsupported") { return "此插件依赖安装脚本，手机只支持纯 JS 插件" }
-            if detail.contains("ERR_PNPM_META_FETCH_FAIL") { return "下载依赖失败，请检查网络或依赖源" }
+            if detail.contains("ERR_PNPM_META_FETCH_FAIL") { return "下载依赖失败，请检查网络或依赖源 · " + detail }
+            if detail.contains("OHOS_PLUGIN_UNSUPPORTED") { return "引擎没有接受本机插件路径，请检查运行时是否已更新并重启引擎" }
+            if detail.contains("OHOS_PLUGIN_STORE") { return "写入或发布插件目录失败 · " + detail }
+            if detail.contains("OHOS_PLUGIN_RESOLUTION") { return "注册插件模块失败 · " + detail }
+            if detail.contains("package.json") || detail.contains("dsh.bundle") { return "校验插件清单失败 · " + detail }
+            if detail.contains("Package operation failed") { return "安装依赖或写入插件目录失败 · " + detail }
             return detail
         }
         if let packages = error["incompatible"] as? [[String: Any]], let first = packages.first,

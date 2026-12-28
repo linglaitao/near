@@ -14,21 +14,35 @@ struct ReplyFileCard: View {
             if let url = file.webURL {
                 VStack(alignment: .leading, spacing: 5) {
                     if file.image {
-                        AsyncImage(url: url) { phase in
-                            if let image = phase.image {
-                                ChatPicture(image: image, label: file.name)
-                                    .frame(maxWidth: 235, maxHeight: 260)
-                            } else if phase.error == nil { ProgressView() }
-                        }
+                        RemoteChatPicture(url: url, label: file.name).id(url)
+                            .frame(maxWidth: 235)
                     }
                     Link(destination: url) { label("打开链接") }
+                    if ["mp4", "mov", "m4v", "m3u8"].contains(url.pathExtension.lowercased()) {
+                        ChatVideoExport(url: url).id(url)
+                    } else {
+                        ShareLink(item: url) { Label("分享链接", systemImage: "square.and.arrow.up") }
+                            .font(.caption)
+                    }
                 }
             } else {
                 Button {
                     preview = local
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        if let thumbnail { picture(Image(uiImage: thumbnail)) }
+                        if file.image {
+                            Group {
+                                if let thumbnail, let local {
+                                    picture(Image(uiImage: thumbnail))
+                                        .modifier(ChatPhotoActions(original: .file(local)))
+                                } else if local == nil && !failed {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "photo").foregroundStyle(Palette.dim)
+                                }
+                            }
+                            .frame(height: 220)
+                        }
                         label(failed ? "附件已失效或无法读取" : local == nil ? "正在读取…" : "点按预览")
                     }
                 }

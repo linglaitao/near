@@ -53,9 +53,20 @@ struct BottomDistanceObserver: ViewModifier {
     }
 }
 
-// 给系统一次布局一个锚点。翻历史时保持顶部坐标，贴底时由滚动容器自己跟随底边。
+// 翻页时由系统保持正在阅读的行可见，不把每次几何变化换成一次 scrollTo。
+struct ChatRowTargets: ViewModifier {
+    let reading: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17, *) {
+            content.scrollTargetLayout(isEnabled: reading)
+        } else { content }
+    }
+}
+
 struct ChatResizeAnchor: ViewModifier {
     let following: Bool
+    @State private var visibleID: String?
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -64,8 +75,10 @@ struct ChatResizeAnchor: ViewModifier {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
                 .defaultScrollAnchor(.bottom, for: .alignment)
+                .scrollPosition(id: $visibleID)
         } else if #available(iOS 17.0, *) {
             content.defaultScrollAnchor(following ? .bottom : .top)
+                .scrollPosition(id: $visibleID)
         } else {
             content
         }

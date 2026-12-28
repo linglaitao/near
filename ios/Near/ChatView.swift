@@ -120,6 +120,7 @@ struct ChatView: View {
         var viewportHeight: CGFloat = 0
         /// 18+ 读滚动阶段，旧系统用拖动手势。
         var userDriving = false
+        var atBottom = true
         /// 点了「一键到底」、程序正在滚：中途那一串距离不许把 followBottom 反写掉
         var jumpingToBottom = false
     }
@@ -949,10 +950,12 @@ struct ChatView: View {
     // 只有手势可改变跟随意图。收键盘使历史页面恰好触底也不能重新开启跟随。
     private func handleBottomDistance(_ distance: CGFloat, legacyFallback _: Bool = false) {
         let atBottom = (distance * displayScale).rounded() <= 0
+        scrollYRef.atBottom = atBottom
         if scrollYRef.jumpingToBottom {
             if atBottom { scrollYRef.jumpingToBottom = false }
         } else if scrollYRef.userDriving {
-            if following != atBottom { following = atBottom }
+            // 减速、回弹期间短暂碰到底边不能抢回控制权。松手停稳后再恢复跟随。
+            if !atBottom && following { following = atBottom }
         }
         updateJumpButton(distance)
     }
@@ -1323,6 +1326,7 @@ struct ChatView: View {
             // **一键到底的按钮在外层了**（pageContent 的 ZStack / zIndex 9）——
             // 它点一下把 `jumpBottomTick` +1，这边接着滚
             .onChange(of: jumpBottomTick) { _ in
+                guard followBottom || scrollYRef.jumpingToBottom else { return }
                 print("[JumpBottom] scroll requested")
                 withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
@@ -1388,7 +1392,9 @@ struct ChatView: View {
             case .user:
                 scrollYRef.jumpingToBottom = false
                 scrollYRef.userDriving = true
+                if following { following = false }
             case .idle:
+                if scrollYRef.userDriving && scrollYRef.atBottom { following = true }
                 scrollYRef.userDriving = false
                 scrollYRef.jumpingToBottom = false
             case .animating, .other:
@@ -1406,8 +1412,6 @@ struct ChatView: View {
 
     private var messageRows: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: 1).id("top")
-
             // 滚到最顶上就自动往更早翻一页。
             // 挂在 LazyVStack 里是为了"出现才加载"：一页不够铺满屏幕时
             // 它会连着再出现几次，直到填满或引擎说没有更早的了
@@ -1460,12 +1464,10 @@ struct ChatView: View {
 
             Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
         }
-        // LazyVStack 里光给 transition 不一定会动，得挂个值盯着。
-        //
-        // **但只盯「条数」，不盯「字数」** —— 这是对的：新气泡出现才需要
-        // 那一下弹，流式涨字不该触发整块的入场动画。
-        // 稳住这个值不动，等于整个列表在流式期间不做布局动画
-        .animation(Motion.spring(response: 0.38, dampingFraction: 0.86), value: store.items.count)
+        .modifier(ChatRowTargets(reading: !following))
+        // 插入旧页、查看历史或减速期间禁用整列弹簧，避免把高度变化也做成位移动画。
+        .animation(followBottom && !store.viewingEngineHistory
+                   ? Motion.spring(response: 0.38, dampingFraction: 0.86) : nil, value: store.items.count)
         .padding(.horizontal, 18)
         .padding(.top, topInset)
     }

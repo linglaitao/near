@@ -13,6 +13,13 @@ struct NearTunnelPanel: View {
                 .font(.caption).foregroundStyle(.secondary)
             Text(tunnel.note).font(.subheadline)
             #if NEAR_DIRECT
+            if let started = tunnel.pairStarted {
+                HStack {
+                    ProgressView()
+                    Text("配对已用时")
+                    Text(started, style: .timer).monospacedDigit().fixedSize()
+                }.font(.caption)
+            }
             if let pin = tunnel.pin {
                 Text("系统配对码 \(pin)").font(.headline).privacySensitive()
             }
@@ -31,7 +38,19 @@ struct NearTunnelPanel: View {
                         }
                 }
             }
-            Text("配对和直连走本机，无需连接 Wi-Fi。请开启开发者模式并批准配对。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
+            if !tunnel.paired {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. 在「设置 → 隐私与安全性 → 开发者模式」打开开关，按提示重启并确认。")
+                    Text("2. 解锁后回到 Near，点「配对这台 iPhone」。配对邀请只在服务发布期间出现。")
+                    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+                        Text("3. 查看系统邀请，或打开开发者模式页向下找「与 Near 配对」。需要验证码时回 Near 查看，在系统界面输入。")
+                    } else {
+                        Text("3. 此版本可能只有开关。Near 使用 iOS 27 起的无线配对流程，旧系统可能无法本机首配。")
+                    }
+                    Text("若弹出「信任」或「允许」，请核对设备后确认。开发者模式开关本身不会批准配对。")
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            Text("配对和直连走本机。直连需要开发者支持镜像，启动本机 VPN 可能断开其他 VPN。")
                 .font(.caption).foregroundStyle(.secondary)
             Text("触控期间系统会在本机传输屏幕画面。视频包随收随弃，不录音。仅在主动截图时保存图片。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -91,6 +110,7 @@ final class NearTunnelCheck: ObservableObject {
 
     #if NEAR_DIRECT
     @Published private(set) var pin: String?
+    @Published private(set) var pairStarted: Date?
     @Published var confirmForget = false
     private var discovery: NearSelfPair?
     private var link: NearDeviceLink?
@@ -101,14 +121,16 @@ final class NearTunnelCheck: ObservableObject {
         do {
             try NearPairStore.forget()
             refreshPairing()
-            note = "已删除本机直连记录，系统侧授权请在开发者模式中管理。"
+            note = "已删除 Near 的本机配对记录，系统侧授权未更改。"
         } catch { note = error.localizedDescription }
     }
 
     func pair() {
-        guard !testing, UIApplication.shared.isProtectedDataAvailable else { return }
+        guard !testing else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else { note = "请先解锁这台 iPhone。"; return }
         testing = true
-        note = "正在发布本机配对服务…"
+        pairStarted = Date()
+        note = "正在准备配对…"
         work = Task {
             defer { finish() }
             do {
@@ -118,11 +140,9 @@ final class NearTunnelCheck: ObservableObject {
                 discovery = service
                 let elapsed = NearPhoneTimings.shared.start("首次配对（含等待批准）")
                 defer { elapsed() }
-                try await service.pair(on: device) { [weak self] code in
+                try await service.pair(on: device) { [weak self] message, code in
                     self?.pin = code
-                    self?.note = code == nil
-                        ? "请到设置 → 隐私与安全性 → 开发者模式批准 Near。如系统要求验证码，请返回此页查看。"
-                        : "请在系统配对界面输入此码，不要分享。"
+                    self?.note = message
                 }
                 refreshPairing()
                 note = "配对记录已保存，后续可直接连接。"
@@ -186,6 +206,7 @@ final class NearTunnelCheck: ObservableObject {
         discovery?.stop()
         discovery = nil
         pin = nil
+        pairStarted = nil
         #endif
         manager?.connection.stopVPNTunnel()
         manager = nil

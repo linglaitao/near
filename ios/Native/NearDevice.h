@@ -17,5 +17,6 @@ NearDeviceReply near_device_request(const NearDeviceHandle *, uint8_t operation,
     uint16_t port, const uint8_t *bytes, size_t count, double x, double y);
 void near_reply_free(NearDeviceReply);
 uint32_t near_pair_code(const NearDeviceHandle *);
+uint8_t near_pair_connected(const NearDeviceHandle *);
 void near_device_stop(const NearDeviceHandle *);
 void near_device_free(NearDeviceHandle *);

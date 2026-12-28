@@ -1,7 +1,7 @@
 #if NEAR_DIRECT
 import Foundation
 
-/// 每次配对或连接独占一个句柄。只有停止和读取临时验证码可与请求并发。
+/// 每次配对或连接独占一个句柄。只有停止和读取配对进度可与请求并发。
 final class NearDeviceLink: @unchecked Sendable {
     enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm }
     private let queue = DispatchQueue(label: "near.direct.native", qos: .userInitiated)
@@ -22,6 +22,7 @@ final class NearDeviceLink: @unchecked Sendable {
     }
 
     func stop() { near_device_stop(handle) }
+    var pairConnected: Bool { near_pair_connected(handle) != 0 }
 
     var pin: String? {
         let code = near_pair_code(handle)
@@ -85,6 +86,7 @@ final class NearDeviceLink: @unchecked Sendable {
         case 13: return CancellationError()
         case 14: return NearPhoneFailure("本机连接正忙。")
         case 15: return NearPhoneFailure("系统屏幕会话未建立或已中断，触控不可用。")
+        case 16: return NearPhoneFailure("20 秒内系统没有连接 Near，尚未进入验证码确认。请检查 iOS 版本和开发者模式，保持解锁后重试。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }

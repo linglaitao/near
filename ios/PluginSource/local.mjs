@@ -69,7 +69,8 @@ async function filesAt(path, signal) {
     const key = name.normalize('NFC').toLowerCase();
     requireValid(!names.has(key), '插件含重复文件名');
     names.add(key);
-    if (name.endsWith('/') || parts[0] === '__MACOSX' || parts.at(-1) === '.DS_Store') return;
+    if (name.endsWith('/') || parts.includes('__MACOSX') || parts.at(-1) === '.DS_Store' ||
+        parts.at(-1).startsWith('._')) return;
     files.set(name, data);
   };
   let count = 0, bytes = 0;
@@ -94,15 +95,27 @@ async function filesAt(path, signal) {
   requireValid(await realpath(path) === path, '导入目录不在引擎沙盒内');
   await visit(path, '', 0);
   if (files.has('package.json')) return files;
-  const roots = new Set([...files.keys()].map(name => name.split('/')[0]));
-  const prefix = [...roots][0] + '/';
-  requireValid(roots.size === 1 && files.has(prefix + 'package.json'), '请选择含 package.json 的单个插件');
-  return new Map([...files].map(([name, data]) => [name.slice(prefix.length), data]));
+  // 文件提供商、GitHub 等可能带多层外壳或同级说明文件。只发布唯一包根下的文件。
+  const roots = [...files.keys()]
+    .filter(name => name.endsWith('/package.json') && !name.split('/').includes('node_modules'))
+    .map(name => name.slice(0, -'package.json'.length))
+    .sort((a, b) => a.length - b.length);
+  requireValid(roots.length, '未找到 package.json，请选解压后包含插件清单的目录');
+  const prefix = roots[0];
+  requireValid(roots.every(root => root.startsWith(prefix)), '有多个插件目录，请解压后单独选择一个插件文件夹');
+  return new Map([...files].filter(([name]) => name.startsWith(prefix))
+    .map(([name, data]) => [name.slice(prefix.length), data]));
 }
 
 export async function localSource(profile, args, fetchImpl, signal) {
   const [action, path, ...flags] = args;
-  const files = await filesAt(path, signal);
+  let files;
+  try { files = await filesAt(path, signal); }
+  catch (error) {
+    signal?.throwIfAborted();
+    throw registryError((path.endsWith('.zip') ? '读取或解压 ZIP 失败' : '读取插件文件夹失败') +
+      ' · ' + (error.syscall ? error.code : error.message));
+  }
   const json = files.get('package.json');
   requireValid(json.length <= 1024 * 1024, 'package.json 过大');
   let manifest;
@@ -124,7 +137,9 @@ export async function localSource(profile, args, fetchImpl, signal) {
   const spec = name + '@' + version;
   requireValid(parseRegistrySpec(spec).name === name && /^\d+\.\d+\.\d+([-+][\w.+-]+)?$/.test(version),
     '插件名称或版本号无效');
-  const current = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8'));
+  let current;
+  try { current = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8')); }
+  catch (error) { throw registryError('读取引擎插件清单失败 · ' + (error.code ?? 'JSON 无效')); }
   requireValid(!Object.hasOwn(current.dependencies ?? {}, name), name + ' 已安装，无法覆盖现有插件');
   const entries = Array.from(files, ([file, data]) => ({
     header: { name: 'package/' + file, size: data.length, type: 'file' }, data,
