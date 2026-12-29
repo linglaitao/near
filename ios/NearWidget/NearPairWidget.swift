@@ -25,7 +25,9 @@ struct NearPairWidget: Widget {
                         Text(verbatim: pin).font(.system(size: 32, weight: .bold, design: .monospaced))
                             .tracking(4).privacySensitive()
                         Text("仅在刚刚点选的 Near 系统配对窗中输入").font(.caption)
-                    } else if !context.isStale {
+                    } else if phase == "准备中" {
+                        Text("请留在 Near，等待配对服务就绪").font(.caption)
+                    } else if phase == "等连接" {
                         Text("在「设置 → 开发者模式」点选 Near").font(.caption)
                     }
                 }

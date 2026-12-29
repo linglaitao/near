@@ -33,15 +33,19 @@ struct NearTunnelPanel: View {
             if let pin = tunnel.pin {
                 Text("Near 配对码 \(pin)").font(.headline).privacySensitive()
             }
+            if supportsWirelessPairing, !tunnel.paired, let status = tunnel.pairActivityStatus {
+                pairActivityHint(status)
+            }
+            if (tunnel.showNetworkSettings && !tunnel.testing) ||
+                (supportsWirelessPairing && !tunnel.paired && tunnel.pairActivityStatus == .disabled),
+               let url = URL(string: UIApplication.openSettingsURLString) {
+                Link("打开 Near 的系统设置", destination: url)
+            }
             if tunnel.testing {
                 let stopTitle = tunnel.connected ? "断开本机" : "取消并断开"
                 Button(tunnel.pairStarted == nil ? stopTitle : "停止配对", role: .destructive) { tunnel.cancel() }
                     .buttonStyle(.bordered)
             } else {
-                // 公开 URL 只打开本应用的设置，不能跳到开发者模式或代替系统配对。
-                if tunnel.showNetworkSettings, let url = URL(string: UIApplication.openSettingsURLString) {
-                    Link("打开 Near 的系统设置", destination: url)
-                }
                 if tunnel.paired {
                     Button("连接本机并开启屏幕会话") { tunnel.toggle(direct: true) }
                         .buttonStyle(.borderedProminent)
@@ -61,7 +65,7 @@ struct NearTunnelPanel: View {
                 }
             }
             if tunnel.paired {
-                Text("直连需要开发者支持镜像。若系统询问是否添加 VPN 配置，确认由 Near 发起后再允许。启动时可能断开其他 VPN。")
+                Text("已配对，连接时无需再输码。直连需要开发者支持镜像。若系统询问是否添加 VPN 配置，确认由 Near 发起后再允许。启动时可能断开其他 VPN。")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("触控期间屏幕画面仅在本机传输，用后即丢弃，不录音。仅主动截图时保存图片。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -95,7 +99,33 @@ struct NearTunnelPanel: View {
         .contentCard(radius: 16, material: .thinMaterial)
         .padding(.horizontal, 18)
         .onAppear { tunnel.refreshPairing() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if !tunnel.testing { tunnel.refreshPairing() }
+        }
     }
+
+    #if NEAR_DIRECT
+    @MainActor
+    private func pairActivityHint(_ status: NearPairActivity.Status) -> some View {
+        Group {
+            switch status {
+            case .disabled:
+                Text("没开实时活动。请到系统设置里打开 Near 的「实时活动」，也可以切回 Near 查看配对码。")
+            case .waitingForForeground:
+                Text("回到 Near 前台后会尝试开启实时活动。")
+            case .unavailable:
+                Text("当前安装的 Near 缺少可用的实时活动扩展。请切回 Near 查看配对码。")
+            case .failed:
+                Text("系统未能启动实时活动。请切回 Near 查看配对码。")
+            case .dismissed:
+                Text("实时活动已收起。请切回 Near 查看配对码。")
+            case .live:
+                Text("可切回 Near 查看配对码。支持灵动岛的机型也可长按灵动岛查看。")
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    #endif
 }
 
 // 生命周期归 App 持有，离开设置返回聊天不会切断连接。
@@ -116,6 +146,9 @@ final class NearTunnelCheck: ObservableObject {
     func refreshPairing() {
         #if NEAR_DIRECT
         paired = NearPairStore.hasRecord
+        if pairStarted == nil {
+            pairActivityStatus = paired ? nil : NearPairActivity.availabilityIssue
+        }
         #endif
     }
 
@@ -137,6 +170,7 @@ final class NearTunnelCheck: ObservableObject {
     #if NEAR_DIRECT
     @Published private(set) var pin: String?
     @Published private(set) var pairStarted: Date?
+    @Published private(set) var pairActivityStatus: NearPairActivity.Status?
     @Published private(set) var showNetworkSettings = false
     @Published var confirmForget = false
     private var discovery: NearSelfPair?
@@ -168,7 +202,9 @@ final class NearTunnelCheck: ObservableObject {
                 discovery = service
                 let elapsed = NearPhoneTimings.shared.start("首次配对（含等待批准）")
                 defer { elapsed() }
-                try await service.pair(on: device) { [weak self] message, code in
+                try await service.pair(on: device, activityStatus: { [weak self] status in
+                    self?.pairActivityStatus = status
+                }) { [weak self] message, code in
                     guard !Task.isCancelled else { return }
                     self?.pin = code
                     self?.note = message
@@ -236,6 +272,9 @@ final class NearTunnelCheck: ObservableObject {
         discovery?.stop()
         discovery = nil
         pin = nil
+        if pairStarted != nil {
+            pairActivityStatus = paired ? nil : NearPairActivity.availabilityIssue
+        }
         pairStarted = nil
         #endif
         manager?.connection.stopVPNTunnel()

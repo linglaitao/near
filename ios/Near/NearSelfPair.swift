@@ -61,7 +61,8 @@ final class NearSelfPair {
         }
     }
 
-    func pair(on link: NearDeviceLink, progress: @escaping @MainActor (String, String?) -> Void) async throws {
+    func pair(on link: NearDeviceLink, activityStatus: @escaping @MainActor (NearPairActivity.Status) -> Void,
+              progress: @escaping @MainActor (String, String?) -> Void) async throws {
         try checkService()
         pairing = link
         let app = UIApplication.shared
@@ -78,6 +79,8 @@ final class NearSelfPair {
         var finishStage = timings.start("准备本机配对")
         defer { finishStage() }
         progress("正在准备本机配对…", nil)
+        // 先在前台申请，不能等 Bonjour 回查完才启动。届时可能正在弹权限窗或已切到设置。
+        activity.start(report: activityStatus)
         let data = try await link.request(.prepareBonjour)
         let ad = try JSONDecoder().decode(Advertisement.self, from: data)
         guard pairing === link, app.isProtectedDataAvailable else { throw CancellationError() }
@@ -90,6 +93,7 @@ final class NearSelfPair {
         var activeTicks = 0
         for _ in 0..<1200 {
             try checkService()
+            activity.refresh()
             if services.published && services.discovered { break }
             // 权限弹窗会让应用变为 inactive，不占用正常发现的 4 秒额度。
             if app.applicationState == .active { activeTicks += 1 }
@@ -104,13 +108,12 @@ final class NearSelfPair {
         finishStage()
         finishStage = timings.start("等待系统连接配对服务")
         BackgroundKeeper.shared.setPairing(true)
-        let live = activity.start()
-        let hint = live ? "可在灵动岛查看配对码，也可切回 Near 取码。" : "实时活动未启动，若提示输码请切回 Near 取码。"
-        NearLog.log("pair", "已发布，后台任务=\(hold != .invalid) 实时活动=\(live)")
+        activity.update("等连接")
+        NearLog.log("pair", "已发布，后台任务=\(hold != .invalid)")
         // 回查不等于设置已列出该服务。只有 accept 收到同机连接才进入握手。
         progress("""
         打开系统「设置 → 隐私与安全性 → 开发者模式」，在「其他设备」点 \(name)。
-        \(hint)没有该项可返回 Near 停止配对。
+        没有该项可返回 Near 停止配对。
         """, nil)
         var connected = false
         var showingCode = false
@@ -126,7 +129,7 @@ final class NearSelfPair {
                     wasInBackground = background
                     NearLog.log("pair", "后台=\(background) 握手=\(link.pairConnected)")
                 }
-                if !connected && link.pairConnected {
+                if !connected && !showingCode && link.pairConnected {
                     connected = true
                     // 保持公告和监听直至本次协商结束。设置页仍可能在观察服务。
                     activity.update("握手中")
@@ -143,6 +146,7 @@ final class NearSelfPair {
                     finishStage = timings.start("等待输码和系统确认")
                     progress("切回系统「设置」，仅在刚才选择的 Near 配对请求中输入下方 6 位码。", pin)
                 }
+                activity.refresh()
                 do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
             }
         }
