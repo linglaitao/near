@@ -509,9 +509,7 @@ extension RootView {
             } else {
                 VStack(spacing: 0) {
                     baseTabs
-                    if tab != .chat || !padChatZoom {
-                        padTabBar
-                    }
+                    if tab != .chat { padTabBar }
                 }
                 .background { AppBackground() }
             }
@@ -527,7 +525,7 @@ extension RootView {
         return AnyView(GeometryReader { window in
             ChatView(store: store, openSettings: openSettings, chatZoom: $padChatZoom,
                      expandProjection: { projectionExpanded = true },
-                     padLayout: PadChatLayout(size: window.size))
+                     padLayout: PadChatLayout(size: window.size), padNavigation: padTabBar)
         })
     }
 
@@ -545,43 +543,50 @@ extension RootView {
     }
 
     // iPadOS 18 的系统标签栏会移到顶部，与聊天工具栏争用同一位置。
-    private var padTabBar: some View {
-        HStack(spacing: 0) {
-            padTab(.chat, "会话", "bubble.left")
-            padTab(.look, "角色", "slider.horizontal.3")
-            padTab(.more, "设置", "gearshape")
-            padTab(.her, "形态", store.faceMode
-                   ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-        }
-        .padding(4)
-        .glassCapsule()
-        .frame(maxWidth: 480)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-    }
+    private var padTabBar: PadTabBar { PadTabBar(store: store, tab: $tab) }
 
-    private func padTab(_ target: AppTab, _ title: String, _ symbol: String) -> some View {
-        Button {
-            if target == .her {
-                store.toggleFaceMode()
-                tab = .chat
-            } else {
-                tab = target
+    struct PadTabBar: View {
+        @ObservedObject var store: AppStore
+        @Binding var tab: AppTab
+
+        var body: some View {
+            HStack(spacing: 0) {
+                padTab(.chat, "会话", "bubble.left")
+                padTab(.look, "角色", "slider.horizontal.3")
+                padTab(.more, "设置", "gearshape")
+                padTab(.her, "形态", store.faceMode
+                       ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.body)
-                Text(title).font(.caption2).lineLimit(1)
-            }
-            .foregroundStyle(tab == target ? Palette.ink : Palette.dim)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background {
-                if tab == target { Capsule().fill(Palette.ink.opacity(0.09)) }
-            }
-            .contentShape(Rectangle())
+            .padding(4)
+            .glassCapsule()
+            .frame(maxWidth: 480)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(tab == target ? .isSelected : [])
+
+        private func padTab(_ target: AppTab, _ title: String, _ symbol: String) -> some View {
+            Button {
+                if target == .her {
+                    store.toggleFaceMode()
+                    tab = .chat
+                } else {
+                    tab = target
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: symbol).font(.body)
+                    Text(title).font(.caption2).lineLimit(1)
+                }
+                .foregroundStyle(tab == target ? Palette.ink : Palette.dim)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background {
+                    if tab == target { Capsule().fill(Palette.ink.opacity(0.09)) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(tab == target ? .isSelected : [])
+        }
     }
 
     private func settingsPage(_ target: AppTab) -> AnyView {

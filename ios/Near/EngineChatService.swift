@@ -2533,7 +2533,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         let value = try await rpc("session/wait", args: ["request": req], base: t.base)
         try Task.checkCancellation()
         guard bindingLock.withLock({ sessionId == sid }) else { throw CancellationError() }
-        guard let obj = value as? [String: Any] else { return (0, false) }
+        guard let obj = value as? [String: Any] else { throw EngineChatError.badResponse }
         let output = obj["output"] as? [String: Any] ?? [:]
         let records = output["records"] as? [[String: Any]] ?? []
 
@@ -2546,7 +2546,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             }
         }
         let state = obj["state"] as? [String: Any] ?? [:]
-        let running = (state["running"] as? Bool) == true
+        guard let running = state["running"] as? Bool else { throw EngineChatError.badResponse }
         return (records.count, running)
     }
 
@@ -2567,7 +2567,8 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
     ///
     /// 所以补一条：从没见过 running，且连续 `blindRoundsLimit` 轮一条记录
     /// 都没取到，就认「这一轮压根没开始」，收工并 onIdle
-    func startPollBackup(sessionId sid: String, cursor: @escaping () -> Int?, onIdle: @escaping () -> Void) {
+    func startPollBackup(sessionId sid: String, cursor: @escaping () -> Int?,
+                         onStatus: @escaping (Bool, Int?) -> Void) {
         pollBackup?.cancel()
         pollBackup = Task { [weak self] in
             // **见过 running 才认「收工」。**
@@ -2590,8 +2591,11 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
             while !Task.isCancelled {
                 guard let self else { return }
                 do {
-                    let r = try await self.waitForOutput(sessionId: sid, afterSeq: cursor())
+                    let before = cursor()
+                    let r = try await self.waitForOutput(sessionId: sid, afterSeq: before)
+                    try Task.checkCancellation()
                     if r.running {
+                        self.onMain { onStatus(true, before) }
                         seenRunning = true
                         idleStreak = 0
                         blindRounds = 0
@@ -2599,19 +2603,25 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                         // 会话已经静默：把最后一段取干净再收工
                         idleStreak += 1
                         if idleStreak >= 2 {
-                            _ = try? await self.waitForOutput(sessionId: sid, afterSeq: cursor())
-                            guard !Task.isCancelled else { return }
-                            self.onMain { onIdle() }
+                            let last = cursor()
+                            let tail = try await self.waitForOutput(sessionId: sid, afterSeq: last)
+                            try Task.checkCancellation()
+                            if tail.running || tail.count > 0 || last != cursor() {
+                                idleStreak = 0
+                                if tail.running { self.onMain { onStatus(true, last) } }
+                                continue
+                            }
+                            self.onMain { onStatus(false, last) }
                             return
                         }
                     } else {
                         // 没见过 running 的空轮：记账，攒够就收工（防永久空转）
                         blindRounds = r.count > 0 ? 0 : blindRounds + 1
-                        if blindRounds >= Self.blindRoundsLimit {
+                        if blindRounds >= Self.blindRoundsLimit, before == cursor() {
                             self.recordUnknown("wait/blind",
                                                raw: ["rounds": blindRounds],
                                                note: "一直没 running 也没记录 —— 这一轮压根没开始，收工")
-                            self.onMain { onIdle() }
+                            self.onMain { onStatus(false, before) }
                             return
                         }
                     }

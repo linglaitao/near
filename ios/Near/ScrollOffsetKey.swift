@@ -127,20 +127,3 @@ struct ScrollDriverWatcher: ViewModifier {
         }
     }
 }
-
-// 键盘通知只控制输入条的装饰间距，不作为滚动事件。
-
-struct ChatHeaderHeight: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-extension View {
-    func measureChatHeader() -> some View {
-        background(GeometryReader { size in
-            Color.clear.preference(key: ChatHeaderHeight.self, value: size.size.height)
-        })
-    }
-}

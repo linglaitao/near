@@ -14,6 +14,12 @@ struct PluginPage: View {
     @ObservedObject private var list = NearPluginList.shared
     @ObservedObject private var installer = NearPluginImport.shared
     @ObservedObject private var engine = NearEngine.shared
+    // 切页、换引擎、手动停止都取消同一份读取。安装和启停写入另有独立任务。
+    @State private var refreshRequest: UUID? = UUID()
+    private struct RefreshKey: Equatable {
+        let base: String?
+        let request: UUID?
+    }
     private enum Source: String, Identifiable {
         case file, folder
         var id: String { rawValue }
@@ -100,7 +106,9 @@ struct PluginPage: View {
             footer
         }
         .padding(.top, 16)
-        .task(id: engine.baseUrl) { await installer.refresh() }
+        .task(id: RefreshKey(base: engine.baseUrl, request: refreshRequest)) {
+            if refreshRequest != nil { await installer.refresh() }
+        }
         .sheet(isPresented: $adding, onDismiss: { discardSelection() }) { installForm }
         .onDisappear { if !adding && picking == nil { discardSelection() } }
     }
@@ -160,11 +168,16 @@ struct PluginPage: View {
             Spacer()
             if installer.refreshing || list.loading {
                 ProgressView().controlSize(.small)
-                Text("正在读取…").font(.caption)
+                Text(list.loading ? list.readStep : installer.readStep).font(.caption)
+                if installer.progress == nil && savingId == nil && refreshRequest != nil {
+                    Button("停止") { refreshRequest = nil }
+                        .font(.caption)
+                        .accessibilityLabel("停止读取插件清单")
+                }
             } else {
                 Button {
                     pluginNotice = nil
-                    Task { @MainActor in await installer.refresh() }
+                    refreshRequest = UUID()
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }.disabled(lockFeedback != nil)
@@ -442,7 +455,7 @@ struct PluginPage: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 pluginNotice = nil
-                Task { @MainActor in await installer.refresh() }
+                refreshRequest = UUID()
             } label: {
                 Text("再拉一次")
                     .font(VisualTheme.isStudio ? .studio() : .system(.caption, weight: .medium))

@@ -123,19 +123,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         let command = messageData.first ?? 0
+        log.notice("handleAppMessage bytes=\(messageData.count) command=\(command) hasHandler=\(completionHandler != nil)")
         queue.async {
-            self.log.notice("[\(self.attempt, privacy: .public)] handleAppMessage entered command=\(command) hasHandler=\(completionHandler != nil)")
             NearTunnelTrace.record(self.attempt, .message, code: Int(command))
+            guard let completionHandler else {
+                NearTunnelTrace.record(self.attempt, .missingHandler, code: Int(command))
+                self.log.error("[\(self.attempt, privacy: .public)] handleAppMessage command=\(command) missing callback")
+                return
+            }
             let reply: (Data) -> Void = { data in
+                completionHandler(data)
                 NearTunnelTrace.record(self.attempt, .reply, code: Int(command), result: data.first.map { Int($0) })
                 self.log.notice("[\(self.attempt, privacy: .public)] handleAppMessage command=\(command) reply=\(data.first ?? 0)")
-                completionHandler?(data)
             }
             guard self.generation != nil else { reply(Data([3])); return }
             guard self.pending == nil else { reply(Data([2])); return }
             // 直连先做只读就绪握手，确认 IPC 送到了本次启动的实例，不授予任何端口。
-            if command == 7 {
-                let expected = Data([7]) + Data(self.attempt.utf8)
+            if command == NearTunnelHandshake.command {
+                let expected = NearTunnelHandshake.request(self.attempt)
                 reply(Data([self.direct && messageData == expected ? 1 : 6]))
                 return
             }

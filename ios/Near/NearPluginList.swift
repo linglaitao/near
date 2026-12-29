@@ -5,6 +5,48 @@ import Combine
 /// 写入超时只结束本地等待，调用方用原 requestId 查结果，绝不自动重发。
 /// 只有消费结果的一方能写 UI，迟到的回包在已结束的流上直接丢弃。
 enum PluginRead {
+    // 每次刷新共用一个认证会话。两个只读 RPC 串行执行，避免同步扫描堵住另一份清单。
+    struct Inventory {
+        let client = EngineHTTPClient(requestTimeout: 22, resourceTimeout: 24)
+        let deadline = ProcessInfo.processInfo.systemUptime + 60
+
+        @MainActor
+        func read<Value>(_ name: String, base: String, token: String, attemptSeconds: Int,
+                         current: () -> Bool, progress: (String) -> Void,
+                         action: @escaping @MainActor () async throws -> Value) async throws -> Value {
+            for attempt in 1...2 {
+                try Task.checkCancellation()
+                guard current() else { throw CancellationError() }
+                guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                    throw EngineStateFailure("引擎已重启，请刷新插件")
+                }
+                let start = ProcessInfo.processInfo.systemUptime
+                let remaining = Int(deadline - start)
+                // 即使第一份清单用满两次时限，也给安装包的第二次读取留出时间。
+                let limit = min(attemptSeconds, attempt == 1 ? remaining - 12 : remaining)
+                guard limit > 0 else { break }
+                progress(attempt == 1 ? "读取\(name)" : "重试\(name)")
+                do {
+                    let value = try await PluginRead.bounded(name, seconds: UInt64(limit),
+                                                             timeout: URLError(.timedOut), action)
+                    let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                    NearLog.log("plugin", "\(name) 第 \(attempt) 次成功 · \(ms) ms")
+                    return value
+                } catch let error as URLError {
+                    try Task.checkCancellation()
+                    guard current() else { throw CancellationError() }
+                    let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                    NearLog.log("plugin", "\(name) 第 \(attempt) 次失败 · \(error.code.rawValue) · \(ms) ms")
+                    NearEngine.shared.recheck()
+                    guard attempt == 1, [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code)
+                    else { throw error }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+            throw EngineStateFailure("两份清单读取已达 60 秒，请稍后刷新")
+        }
+    }
+
     @MainActor
     static func bounded<Value>(_ name: String, seconds: UInt64 = 6, timeout: Error? = nil,
                                _ action: @escaping @MainActor () async throws -> Value) async throws -> Value {
@@ -122,7 +164,7 @@ final class NearPluginList: ObservableObject {
     @Published private(set) var lastError: String?
 
     private init() {}
-    private let client = EngineHTTPClient(requestTimeout: 12, resourceTimeout: 14)
+    @Published private(set) var readStep = ""
 
     func invalidateRead() { loadID = nil }
 
@@ -130,10 +172,11 @@ final class NearPluginList: ObservableObject {
     ///
     /// **不给 `_request`**：这个接口参数是空数组，多发一个 `_request` 键
     /// 会被 typert 的 strict 校验挡掉（`session/modelCatalog` 上栽过同一个坑）
-    func refresh() async {
+    func refresh(using inventory: PluginRead.Inventory = .init()) async {
         guard !Task.isCancelled else { return }
         let id = UUID()
         loadID = id
+        lastError = nil
         defer { if loadID == id { loadID = nil } }
 
         guard let base = NearEngine.shared.baseUrl,
@@ -143,8 +186,10 @@ final class NearPluginList: ObservableObject {
             return
         }
         do {
-            let rows = try await PluginRead.bounded("插件清单", seconds: 15) { [client] in
-                let reply = try await client.call(
+            let rows = try await inventory.read("插件清单", base: base, token: token, attemptSeconds: 16,
+                                                current: { self.loadID == id },
+                                                progress: { self.readStep = $0 }) {
+                let reply = try await inventory.client.call(
                     base: base,
                     token: token,
                     endpoint: "pluginManager/listPlugins",

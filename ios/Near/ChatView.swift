@@ -61,6 +61,7 @@ struct ChatView: View {
     @Binding var chatZoom: Bool
     var expandProjection: () -> Void = {}
     var padLayout: PadChatLayout? = nil
+    var padNavigation: RootView.PadTabBar? = nil
 
     /// 引擎状态得盯着，起来了顶栏才长那颗入口
     @ObservedObject private var engine = NearEngine.shared
@@ -231,9 +232,7 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? faceSize + 38 : stageH + 58)
     }
-    @State private var headerHeight: CGFloat = 0
     @State private var attachmentHint: String?
-    private var topInset: CGFloat { studioTheme ? 5 : 6 }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -277,7 +276,17 @@ struct ChatView: View {
         let owner: () -> ChatView
         var body: some View {
             let chat = owner()
-            if chat.padLayout == nil { chat.phoneContent } else { PadPage(owner: owner) }
+            ZStack {
+                if !chat.studioTheme {
+                    // 消息独占完整窗口，只有键盘会改变滚动视口。控件在另一层自行避让底栏。
+                    chat.messageLayer
+                        .padding(.leading, chat.chatLeading)
+                        .frame(maxWidth: chat.pageWidth)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                }
+                if chat.padLayout == nil { chat.phoneContent } else { PadPage(owner: owner) }
+            }
+            .background { AppBackground() }
         }
     }
 
@@ -310,8 +319,7 @@ struct ChatView: View {
     }
 
     private var chatPanels: some View {
-        // 只忽略顶部那一档（状态栏、灵动岛那圈），底部和键盘都留给系统。
-        // 底部一忽略，输入条就会跑到浮动 tab bar 底下；键盘一忽略，它就不会跟着抬。
+        // 手机顶栏自己按 Screen.top 定位，输入条仍遵守系统底栏和键盘安全区。
         ChatPage { self }
             .ignoresSafeArea(.container, edges: padLayout == nil ? .top : [])
             // 面板在输入条和消息列表外面，遮罩才能覆盖两者。
@@ -600,14 +608,13 @@ struct ChatView: View {
 
     // MARK: - 聊天布局
 
-    // 输入条作为同级布局。列表的实际高度就是可见高度，安全区和键盘只由系统扣一次。
+    // 舞台与输入条只分配浮层的空间，避免审批面板、投屏小窗盖到输入框上。
     private var phoneContent: some View {
         VStack(spacing: 0) {
             ChatStage { self }
             StopReadingButton()
             if !isLandscape || !studioTheme { composer }
         }
-        .background { AppBackground() }
     }
 
     private var padContent: some View {
@@ -619,10 +626,11 @@ struct ChatView: View {
             }
             .padding(.leading, chatLeading)
             .layoutPriority(1)
+            // 平板自绘底栏仅参与浮层排版，与消息列表没有父子布局关系。
+            if !studioTheme && !chatZoom { padNavigation }
         }
         .frame(maxWidth: pageWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { AppBackground() }
     }
 
     @State private var jineHidden = false
@@ -747,15 +755,6 @@ struct ChatView: View {
 
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
-            // 角色名牌、工具栏高度包括安全区。只从视口扣一次，滚动时也不会穿过按钮。
-            messageLayer
-                .padding(.leading, chatLeading)
-                .clipped()
-                .padding(.top, max(stageBottom, headerHeight) + 8)
-                // 输入栏是外层 VStack 的独立行，已按实际高度占位。
-                .padding(.bottom, 6)
-                .zIndex(2)
-
             if store.isEmptySession && kbHeight == 0 && !isLandscape {
                 emptyHero
                     .padding(.leading, chatLeading)
@@ -778,7 +777,6 @@ struct ChatView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, chatLeading)
                 .padding(.top, padLayout != nil ? 0 : compactStage ? Screen.top : stageBottom - 54)
-                .measureChatHeader()
                 .zIndex(4)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
@@ -819,9 +817,7 @@ struct ChatView: View {
             StageControls { self }
                 .zIndex(6)
         }
-        .onPreferenceChange(ChatHeaderHeight.self) { height in
-            if abs(height - headerHeight) > 0.5 { headerHeight = height }
-        }
+        .toolbarBackground(.hidden, for: .tabBar)
         .toolbar(padLayout != nil || chatZoom ? .hidden : .visible, for: .tabBar)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
@@ -831,7 +827,6 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             topBar
                 .padding(.leading, chatLeading)
-                .measureChatHeader()
                 .zIndex(10)
 
             // **浏览器小窗（右下角，照鱼袋的 BrowserThumbnail）。**
@@ -905,13 +900,13 @@ struct ChatView: View {
             // 圆脸底下先垫一层渐变圆，跟设置页那个预览一模一样。
             // Live2D 的 canvas 是透明底，之前聊天页光秃秃一个圆浮在白背景上，
             // 脸边上什么都没有；设置页那圈浅蓝底 + 投影才是看着"精致"的原因
-            if isFace {
+            if isFace && (store.isEmptySession || chatLeading > 0) {
                 Circle()
                     .fill(LinearGradient(colors: [Palette.orbTop, Palette.orbBottom],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: side, height: side)
                     .shadow(color: Palette.shadow.opacity(0.14), radius: 17, x: 0, y: 12)
-            } else if !chatZoom {
+            } else if !isFace && !chatZoom && (store.isEmptySession || chatLeading > 0) {
                 // **大形态那块「方块」**：上半屏一张圆角卡片，角色就住在这块里。
                 // 以前是全屏透明立绘、下沿渐变淡出；现在收进方形卡片里（像 Muse /
                 // 苹果的半屏 sheet）：24 边距 + 30 圆角 + 底下一点投影
@@ -994,8 +989,10 @@ struct ChatView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("重命名会话")
-                    Text(readiness)
-                        .font(.caption).foregroundStyle(Palette.dim)
+                    if !store.busy {
+                        Text(readiness)
+                            .font(.caption).foregroundStyle(Palette.dim)
+                    }
                 }
                 Text(faceStatus.isEmpty ? "待命中" : faceStatus)
                     .font(.caption).foregroundStyle(Palette.dim).lineLimit(1)
@@ -1225,17 +1222,11 @@ struct ChatView: View {
         }
         var out: [ChatRow] = []
 
-        // 按用户消息把 items 切段。第一段（还没发过话）不过是一堆 local 提示，原样画
+        // 按用户消息切段。首屏可能从某一轮的中间开始。
         var segments: [[ChatItem]] = []
         var cur: [ChatItem] = []
         for item in store.items {
-            // 系统提示行（上下文压缩）自己成段，不卷进哪一轮的工作步骤里
-            if case .note = item {
-                if !cur.isEmpty { segments.append(cur) }
-                cur = []
-                segments.append([item])
-                continue
-            }
+            // 压缩提示不是轮次边界，否则后面的工具会脱离正在执行的卡片。
             if case .msg(let m) = item, m.role == .me {
                 if !cur.isEmpty { segments.append(cur) }
                 cur = []
@@ -1245,12 +1236,17 @@ struct ChatView: View {
         if !cur.isEmpty { segments.append(cur) }
 
         for seg in segments {
-            // 段里没有用户消息（开头的提示 / 纯工具）→ 原样画，不套轮
+            // 长轮次的首屏可能只剩工具记录。仅当前仍在跑的尾段允许缺少用户消息。
+            let running = store.busy && (seg.last?.id == store.items.last?.id)
             let hasMe = seg.contains { item in
                 if case .msg(let m) = item { return m.role == .me }
                 return false
             }
-            guard hasMe else {
+            guard hasMe || (running && seg.contains(where: {
+                if case .tool = $0 { return true }
+                if case .msg(let m) = $0 { return m.role == .her }
+                return false
+            })) else {
                 out.append(contentsOf: Self.plainRows(seg))
                 continue
             }
@@ -1263,8 +1259,6 @@ struct ChatView: View {
             let replies = hers.filter { !$0.text.isEmpty || !$0.images.isEmpty || !$0.replyFiles.isEmpty }
             let answer = replies.last
             // 进入运行态就建立同一张卡，后续过程和正文按到达顺序补入。
-            let isLastSeg = seg.last?.id == store.items.last?.id
-            let running = store.busy && isLastSeg
             let hasWork = running || seg.contains { item in
                 switch item {
                 case .tool: return true
@@ -1273,18 +1267,22 @@ struct ChatView: View {
                 }
             }
 
-            // 先把「我那句」画出来
+            guard hasWork else {
+                for item in seg {
+                    switch item {
+                    case .msg(let m) where m.role != .her || !m.text.isEmpty || !m.images.isEmpty || !m.replyFiles.isEmpty:
+                        out.append(.msg(m))
+                    case .note(let n): out.append(.note(n))
+                    default: break
+                    }
+                }
+                continue
+            }
             if let me = seg.first(where: { item in
                 if case .msg(let m) = item { return m.role == .me }
                 return false
             }), case .msg(let mm) = me {
                 out.append(.msg(mm))
-            }
-
-            guard hasWork else {
-                // 多个 step 也可能都没有工具和思考，不能只留下最后一条。
-                out.append(contentsOf: replies.map { .msg($0) })
-                continue
             }
 
             // 攒这一轮的步骤
@@ -1318,12 +1316,9 @@ struct ChatView: View {
             }
             flushTools()
 
-            // **轮的键取「触发这一轮的那条用户消息」** —— 段里一定有它（上面刚 guard 过），
-            // 所以不会再退化到 `UUID()`：那个每帧都新生成，展开状态会每帧归零（审计第 8 条）
-            var meID = seg.first?.id ?? UUID()
-            for item in seg {
-                if case .msg(let m) = item, m.role == .me { meID = m.id; break }
-            }
+            // 以用户消息或当前页的首条记录作稳定键，提示行始终可见。
+            guard let meID = seg.first?.id else { continue }
+            for case .note(let note) in seg { out.append(.note(note)) }
             out.append(.turn(WorkTurn(id: meID,
                                       answer: answer,
                                       steps: steps,
@@ -1391,7 +1386,7 @@ struct ChatView: View {
     /// 两条之间留多大空：同一个人连着发的靠紧，换人拉开，
     /// 工具组跟消息之间给一个「半口气」的距离（它是旁注，不是新的一段）
     private func gap(at index: Int, in rows: [ChatRow]) -> CGFloat {
-        guard index > 0, index < rows.count else { return 4 }
+        guard index > 0, index < rows.count else { return studioTheme ? 4 : 0 }
         let prev = rows[index - 1]
         let cur = rows[index]
         if case .msg(let a) = prev, case .msg(let b) = cur {
@@ -1457,7 +1452,7 @@ struct ChatView: View {
             .onChange(of: viewport.size) { size in
                 let previous = scrollYRef.viewportSize
                 scrollYRef.viewportSize = size
-                // 任务栏、附件、键盘都会压缩实际视口。任何版本都要把尾锚留在可见区。
+                // 只有键盘和窗口变化会压缩普通聊天的视口。
                 // 16 的分屏变宽会重新换行。一次尺寸变化只滚一次，手机仍只响应高度缩小。
                 if padLayout != nil, size.width > 0, size.width != previous.width {
                     guard followBottom else { return }
@@ -1484,7 +1479,10 @@ struct ChatView: View {
     private struct ClearMessageEdges: ViewModifier {
         @ViewBuilder func body(content: Content) -> some View {
             if #available(iOS 26.0, *) {
-                content.scrollEdgeEffectHidden(true, for: .vertical)
+                content.contentMargins(.vertical, 0, for: .scrollContent)
+                    .scrollEdgeEffectHidden(true, for: .vertical)
+            } else if #available(iOS 17.0, *) {
+                content.contentMargins(.vertical, 0, for: .scrollContent)
             } else {
                 content
             }
@@ -1513,7 +1511,7 @@ struct ChatView: View {
                 .frame(height: 0)
 
                 MessageRows(chat: self, store: store)
-                Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
+                Color.clear.frame(height: 1).padding(.vertical, studioTheme ? 11 : 0).id("bottom")
 
                 // **离底距离探针（低版本兜底）。**
                 //
@@ -1625,7 +1623,7 @@ struct ChatView: View {
         .animation(followBottom && !store.viewingEngineHistory
                    ? Motion.spring(response: 0.38, dampingFraction: 0.86) : nil, value: store.items.count)
         .padding(.horizontal, 18)
-        .padding(.top, topInset)
+        .padding(.top, studioTheme ? 5 : 0)
     }
 
     private var jumpBottomButton: some View {
@@ -2401,13 +2399,16 @@ struct ChatView: View {
         var icon = "checkmark.circle"
         if let active {
             let name = rawToolName(active.text).lowercased()
-            let phone = name == "device" || name.hasSuffix("__device")
-                || ["ictrl", "phone_", "device_", "mobile_"].contains { name.contains($0) }
+            // device 也是文件等通用工具的入口，按实际操作名判断手机操作。
+            let operation = name == "device" || name.hasSuffix("__device")
+                ? splitToolText(active.text).detail.lowercased() : name
+            let phone = ["ictrl", "phone_", "device_", "mobile_"].contains { operation.hasPrefix($0) }
             title = phone ? "正在执行手机操作" : "正在执行任务"
             icon = phone ? "iphone" : "bolt.circle"
             detail = "工作中 · " + oneLine(operationName(active), limit: 34)
         } else if t.running {
-            title = calls.isEmpty ? "思考记录" : "正在整理结果"
+            title = "正在执行任务"
+            if !calls.isEmpty { detail = "正在整理结果" }
             icon = "ellipsis.bubble"
         } else if warning {
             title = failed > 0 ? "有步骤失败" : "部分步骤未确认"
@@ -3520,7 +3521,8 @@ struct ChatView: View {
         .background {
             if studioTheme { StudioPanel(fill: StudioPalette.raised) }
             else {
-                GlassSurface(radius: 28, veil: 0.12)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(Palette.wash.opacity(inputFocused ? 0.72 : 0.38))
                     .overlay {
                         RoundedRectangle(cornerRadius: 28, style: .continuous)
                             .strokeBorder(Palette.iconDeep.opacity(inputFocused ? 0.38 : 0.07), lineWidth: 1)

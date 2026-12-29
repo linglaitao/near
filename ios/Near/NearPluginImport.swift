@@ -173,10 +173,8 @@ final class NearPluginImport: ObservableObject {
     @Published private var refreshID: UUID?
     var refreshing: Bool { refreshID != nil }
     var busy: Bool { progress != nil || refreshing }
-    // 下载依赖期间安装 RPC 可能长时间没有响应体。普通清单与聊天仍用原来的短超时。
+    @Published private(set) var readStep = ""
     private let installClient = EngineHTTPClient(requestTimeout: 180, resourceTimeout: 240)
-    // listBundles 在本机同步扫描 profile、安装清单和包元数据，冷读可能超过 5 秒。
-    private let bundleClient = EngineHTTPClient(requestTimeout: 9, resourceTimeout: 11)
 
     @MainActor
     private func request(_ method: String, _ args: [String: Any] = [:]) async throws -> Any {
@@ -231,48 +229,29 @@ final class NearPluginImport: ObservableObject {
         }
     }
 
-    private func readPackages() async throws -> [Package] {
+    private func readPackages(using inventory: PluginRead.Inventory = .init()) async throws -> [Package] {
         guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
             throw EngineStateFailure("请先启动引擎")
         }
         let id = refreshID
-        let start = ProcessInfo.processInfo.systemUptime
-        defer {
-            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            NearLog.log("plugin", "listBundles 总耗时 \(elapsed) ms")
-        }
-        // 只重试幂等读取。更换引擎、离开页面或安装接管时放弃旧请求。
-        let rows: [Package] = try await PluginRead.bounded("安装包清单", seconds: 21) {
-            for attempt in 1...2 {
-                try Task.checkCancellation()
-                guard self.refreshID == id else { throw CancellationError() }
-                guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
-                    throw EngineStateFailure("引擎已重启，请刷新插件")
-                }
-                do {
-                    let reply = try await self.bundleClient.call(
-                        base: base, token: token, endpoint: "pluginManager/listBundles", args: [:]
-                    )
-                    let packages = try await Self.packages(reply.value)
-                    NearLog.log("plugin", "listBundles 第 \(attempt) 次成功 · 已安装 \(packages.count) 个包")
-                    return packages
-                } catch let error as URLError {
-                    try Task.checkCancellation()
-                    NearLog.log("plugin", "listBundles 第 \(attempt) 次失败 · \(error.code.rawValue)")
-                    NearEngine.shared.recheck()
-                    guard attempt == 1, error.code == .timedOut || error.code == .networkConnectionLost else {
-                        throw EngineStateFailure(EngineConnectionIssue.describe(error, base: base))
-                    }
-                    try await Task.sleep(nanoseconds: 500_000_000)
-                }
+        do {
+            let rows = try await inventory.read("安装包清单", base: base, token: token, attemptSeconds: 24,
+                                                current: { self.refreshID == id },
+                                                progress: { self.readStep = $0 }) {
+                let reply = try await inventory.client.call(
+                    base: base, token: token, endpoint: "pluginManager/listBundles", args: [:]
+                )
+                return try await Self.packages(reply.value)
             }
-            throw EngineStateFailure("读取安装包清单失败")
+            try Task.checkCancellation()
+            guard refreshID == id else { throw CancellationError() }
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新插件")
+            }
+            return rows
+        } catch let error as URLError {
+            throw EngineStateFailure(EngineConnectionIssue.describe(error, base: base))
         }
-        try Task.checkCancellation()
-        guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
-            throw EngineStateFailure("引擎已重启，请刷新插件")
-        }
-        return rows
     }
 
     private func reload() async {
@@ -280,9 +259,17 @@ final class NearPluginImport: ObservableObject {
         let id = UUID()
         refreshID = id
         defer { if refreshID == id { refreshID = nil } }
-        async let plugins: Void = NearPluginList.shared.refresh()
+        warning = nil
+        let base = NearEngine.shared.baseUrl, token = NearEngine.shared.token
+        let inventory = PluginRead.Inventory()
+        // 先展示插件，避免 listBundles 同步遍历安装目录时整个页面一直等。
+        await NearPluginList.shared.refresh(using: inventory)
+        guard !Task.isCancelled, refreshID == id else { return }
         do {
-            let rows = try await readPackages()
+            guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                throw EngineStateFailure("引擎已重启，请刷新插件")
+            }
+            let rows = try await readPackages(using: inventory)
             guard !Task.isCancelled, refreshID == id else { return }
             if bundles != rows { bundles = rows }
             if warning != nil { warning = nil }
@@ -291,7 +278,6 @@ final class NearPluginImport: ObservableObject {
             if !bundles.isEmpty { bundles = [] }
             warning = "无法读取安装包 · " + error.localizedDescription
         }
-        await plugins
     }
 
     // 安装结果里的 bundle 是包名，不能用 ZIP 文件名或插件 entryId 代替。

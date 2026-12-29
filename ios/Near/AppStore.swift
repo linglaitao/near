@@ -167,6 +167,10 @@ final class AppStore: ObservableObject {
     private(set) var openingSession: Task<Void, Never>?
     private var siriRound: (id: String, ticket: Int)?
     private var activeRoundID: String?
+    private var acceptedRoundID: String?
+    // 忽略请求在途时已被新一轮或实时状态取代的列表回包。
+    private var runRevision = 0
+    private var pollGeneration = 0
 
     private(set) var sessionGeneration = 0
 
@@ -181,6 +185,8 @@ final class AppStore: ObservableObject {
         }
         siriRound = nil
         activeRoundID = nil
+        acceptedRoundID = nil
+        characterPhase = "thinking"
         // 切屏只退出本机读流，后台任务由引擎继续跑。旧的 80ms 批次不能带进新会话。
         streamTask?.cancel()
         streamTask = nil
@@ -310,7 +316,7 @@ final class AppStore: ObservableObject {
         resetEngineSession()
         sessionId = row.id
         sessionName = row.displayTitle
-        applyRunState(.idle, elapsedMs: nil)
+        if row.looksRunning { applyRunState(.running(turnId: -1), elapsedMs: nil) }
         // 把「App 这一屏」和「引擎那条会话」绑上：不绑的话发送时会另建一条
         EngineChatService.shared.bindEngineSession(row.id, appSession: row.id)
         viewingEngineHistory = true
@@ -325,10 +331,11 @@ final class AppStore: ObservableObject {
         openingSession = Task { @MainActor in
             defer { if !Task.isCancelled { openingSession = nil } }
             guard !Task.isCancelled, sessionId == row.id else { return }
+            EngineChatService.shared.ensureFollowing()
             await loadHistoryPage(reset: true)
             guard !Task.isCancelled, sessionId == row.id else { return }
-            // 正文不依赖权限或预设，避免这几次 RPC 把正在生成的回答挡在后面。
-            EngineChatService.shared.ensureFollowing()
+            await restoreRunningState(row.id)
+            guard !Task.isCancelled, sessionId == row.id else { return }
             // 这一屏的权限档 / 工作目录：真值在会话投影里，不猜
             await EnginePermission.shared.refreshSession(row.id)
             guard !Task.isCancelled, sessionId == row.id else { return }
@@ -338,16 +345,6 @@ final class AppStore: ObservableObject {
             await EnginePresets.shared.refreshSession(row.id)
             guard !Task.isCancelled, sessionId == row.id else { return }
             syncAgentPresetName()
-            // **进这条会话要先把「在不在跑」对齐引擎。**
-            //
-            // 以前这一步没有：`busy` 完全靠本轮 `send()` / `turn/end` 那条线推。
-            // 退出会话再点进来时那条线早断了，`resetEngineSession()` 又把 `busy`
-            // 抹成 false —— 于是**后端在跑、界面一副闲着的样子**，
-            // 而且永远不会自己好（要等下一片正文帧才可能亮）。
-            //
-            // 现在照着鱼袋 `RemoteSessionModel.busy` 那条链，进来就问一次引擎：
-            // 列表里有就信它，没有就当场刷一次列表再判
-            await restoreRunningState(row.id)
         }
     }
 
@@ -367,38 +364,17 @@ final class AppStore: ObservableObject {
 
         // 1. **先订阅。** 不看在不在跑 —— 快照和后续帧都走这条流
         EngineChatService.shared.ensureFollowing()
-
-        // 2. **无条件重读一次列表，而且要 force。**
-        //
-        // 以前这里是 `if 列表里没有这条 { refreshSessions() }` —— 也就是
-        // 「重进一个已有会话」永远不刷新，读的是内存里那份旧快照。
-        //
-        // 而 `refreshSessions()` 自己还有 `guard !loading else { return }`：
-        // 进会话那一刻引擎刚推过 `api-session/status`（`noteEngineActivity`
-        // 的 1.2 秒去抖），那次刷新正在飞 → 进会话这次**一个请求都没发**。
-        // 两个条件叠在一起就是主人报的：
-        //   **「会话在跑，重新进会话会直接显示已完成」**
-        //
-        // 现在：force 会等前一次跑完再自己问一次，绝不丢弃
+        // 订阅先开。列表缺行、加载失败以及请求期间到达的新状态都不能当作空闲。
         let state = EngineState.shared
+        let generation = sessionGeneration, revision = runRevision
         await state.refreshSessions(force: true)
-        guard sessionId == engineSessionId else { return }   // 中途被切走了
-        // **被取消的（比如回前台那趟被下次抖动顶掉）就别往下走了** ——
-        // 取消后还去写 runState 等于把「回来对齐」这件事做了半截
-        if Task.isCancelled { return }
-
-        // 3. **只走 `applyRunState` 这一个写入口。**
-        //
-        // 上一版这里直接写 `busy = true`，而 `applyRunState` 是 `busy` 的
-        // 真正来源 —— 随便一次 `applyRunState(.idle)` 就把它拨回去了，
-        // 两个写入口互相打架。`turnId: -1` 表示「本轮 id 不知道，
-        // 但引擎说在跑」，不比任何真实 turn
-        if state.isRunning(sessionId: engineSessionId) {
-            if !runState.isRunning { applyRunState(.running(turnId: -1), elapsedMs: nil) }
-        } else if runState.isRunning {
-            // 引擎说没在跑：把本地那个「在跑」的假象收掉，
-            // 但**不清用时** —— 那是引擎给的最后一轮的值，清掉看着像丢数据
-            applyRunState(.idle, elapsedMs: reducer.elapsedMs)
+        guard !Task.isCancelled, generation == sessionGeneration, sessionId == engineSessionId else { return }
+        if revision == runRevision, state.lastError == nil, state.isRunning(sessionId: engineSessionId) {
+            applyEngineRunning(sessionId: engineSessionId, running: true)
+        }
+        // 重进后没有本机发送流。用 session/wait 确认存疑的空闲和丢失的结束事件。
+        if activeRoundID == nil && (runState.isRunning || reducer.state.isRunning) {
+            startPollBackupIfReady()
         }
     }
 
@@ -413,14 +389,20 @@ final class AppStore: ObservableObject {
     ///
     /// 只管当前这一屏那条会话，别的会话的判决不碰界面
     @MainActor
-    func applyEngineRunning(sessionId sid: String, running: Bool) {
+    func applyEngineRunning(sessionId sid: String, running: Bool, confirmedByWait: Bool = false) {
         guard !sid.isEmpty, sid == sessionId else { return }
+        runRevision &+= 1
         if running {
-            // 走同一个写入口，别绕开 `applyRunState` 自己改 `busy`
-            if !runState.isRunning { applyRunState(.running(turnId: -1), elapsedMs: nil) }
+            if let activeRoundID { acceptedRoundID = activeRoundID }
+            if reducer.taskTool != nil && reducer.state.isRunning { characterPhase = "tool" }
+            if !busy { applyRunState(.running(turnId: -1), elapsedMs: nil) }
             EngineChatService.shared.ensureFollowing()
         } else if runState.isRunning {
-            // 引擎说跑完了：不管本地怎么想，收工
+            // 状态推送和正文走不同的流。工具尚未收尾时，让 turn/end 或连续空闲回包确认。
+            if !confirmedByWait && reducer.state.isRunning && reducer.taskTool != nil {
+                startPollBackupIfReady()
+                return
+            }
             applyRunState(.idle, elapsedMs: reducer.elapsedMs)
         }
     }
@@ -492,6 +474,7 @@ final class AppStore: ObservableObject {
                 reducer.rebuild(inserting: events)
             }
             publishHistory()
+            if reset && runState.isRunning && reducer.taskTool != nil { characterPhase = "tool" }
             if reset { latestHistoryRevision &+= 1 }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
             let advanced = page.oldestSeq.map { seq in before.map { seq < $0 } ?? true } ?? false
@@ -1190,6 +1173,7 @@ final class AppStore: ObservableObject {
         }
         svc.onTool = nil
         svc.onPromptAccepted = { [weak self] id in
+            if self?.activeRoundID == id { self?.acceptedRoundID = id }
             self?.finishVoice(id, status: "已收到")
         }
         // **引擎把会话 id 交上来时，先把 AppStore 这份补上，再起兜底轮询。**
@@ -1400,16 +1384,29 @@ final class AppStore: ObservableObject {
         guard !pendingEvents.isEmpty else { return }
         let batch = pendingEvents
         pendingEvents.removeAll(keepingCapacity: true)
-        let missing = batch.filter { $0.source == .gap }
-        guard !missing.isEmpty else { applyEngineBatch(batch); return }
-        let current = batch.filter { $0.source != .gap }
+        var high = reducer.maxSeq
+        var missing: [EngineSessionEvent] = []
+        var current: [EngineSessionEvent] = []
+        for event in batch {
+            // wait 和 follow 并行。旧序号只能回补，不能当作本轮的开始、审批或结束。
+            if let seq = event.seq {
+                if reducer.hasSeen(seq) { continue }
+                if event.source == .gap || seq < high {
+                    missing.append(event)
+                    continue
+                }
+                high = seq
+            }
+            current.append(event)
+        }
         if !current.isEmpty { applyEngineBatch(current) }
+        guard !missing.isEmpty else { return }
         // 回补按从新到旧的页序到达。按 seq 并回账本，避免旧 turn/end 终止新一轮或再次朗读。
         reducer.rebuild(inserting: missing)
         publishHistory()
         seqCursor.store(reducer.maxSeq)
         isEmptySession = items.isEmpty
-        if reducer.state != runState { applyRunState(reducer.state, elapsedMs: reducer.elapsedMs) }
+        // 补页只修复时间线，不能用历史的 idle 覆盖当前 session/status。
     }
 
     /// 一条 `assistant/attempt` 里有没有推理正文。
@@ -1486,7 +1483,11 @@ final class AppStore: ObservableObject {
             // 走 `approvalNotice`：`AppStore` 里没有自己的 toast 队列，
             // 这条跟「权限档自愈」「默认模型自愈」同一条通道
             if let note = delta.compactNote { collectedNote = note }
-            state = delta.state
+            // 刚发送时 follow 首帧可能全是上一轮历史，不能结束尚未入账的新请求。
+            if delta.updatesRunState && (event.source != .snapshot || activeRoundID == nil || belongsToActiveRequest()) {
+                runRevision &+= 1
+                state = delta.state
+            }
             if let ms = delta.elapsedMs { elapsedMs = ms }
         }
 
@@ -1512,12 +1513,6 @@ final class AppStore: ObservableObject {
         if isEmptySession != empty { isEmptySession = empty }
     }
 
-    private func applyEngineDelta(_ delta: EngineReduceDelta) {
-        for item in delta.upserts { upsert(item) }
-        applyRunState(delta.state, elapsedMs: delta.elapsedMs)
-        let empty = items.isEmpty
-        if isEmptySession != empty { isEmptySession = empty }
-    }
 
     /// 批量版：在本地副本上改，不碰 `@Published`
     private static func upsert(_ item: ChatItem,
@@ -1725,6 +1720,7 @@ final class AppStore: ObservableObject {
         // 审批和提问分两个方法两个 id：同 id 的本地通知会被后一条顶掉，
         // 那样「刚问了问题、又冒出一个审批」就只剩一条
         if state != runState {
+            runRevision &+= 1
             switch state {
             case .waitingApproval:
                 let a = EngineChatService.shared.approval
@@ -2355,6 +2351,8 @@ final class AppStore: ObservableObject {
 
             // 只回复本轮接到的请求，旧轮次结束时不能抢走下一次 Siri 的回复。
             activeRoundID = nil
+            acceptedRoundID = nil
+            if runState.isRunning { startPollBackupIfReady() }
             if let round = siriRound, round.id == reqId {
                 siriRound = nil
                 let text = lastAssistantText() ?? ""
@@ -2386,12 +2384,12 @@ final class AppStore: ObservableObject {
     private func finishRound() async {
         // 流结束有时早于 80ms 的 UI 合批，先提交尾帧。
         flushEvents()
-        // 引擎没给结局（断线 / 流异常退出）时别一直转圈
-        if runState.isRunning { applyRunState(.idle, elapsedMs: reducer.elapsedMs) }
-
-        // 按「工作步骤收起时机」把这一轮的工作步骤折起来。
-        // 收的是**这一轮**：键取最后一条「我说的」消息 —— 一轮里它不变
-        autoCollapseIfNeeded()
+        // 读流退出可能早于 turn/end。仅未获接收确认、也没见到本轮活动时撤销乐观状态。
+        if case .running(turnId: -1) = runState, acceptedRoundID != activeRoundID,
+           !reducer.state.isRunning {
+            applyRunState(.idle, elapsedMs: reducer.elapsedMs)
+        }
+        if !busy { autoCollapseIfNeeded() }
 
         persistSession()
 
@@ -2467,16 +2465,20 @@ final class AppStore: ObservableObject {
         guard !sessionId.isEmpty else { return }
         let svc = EngineChatService.shared
         guard svc.isAvailable else { return }
-        let generation = sessionGeneration, round = activeRoundID
+        let generation = sessionGeneration, round = activeRoundID, sid = sessionId
+        pollGeneration &+= 1
+        let poll = pollGeneration
         svc.startPollBackup(sessionId: sessionId,
                             cursor: { [weak self] in self?.seqCursor.value },
-                            onIdle: { [weak self] in
+                            onStatus: { [weak self] running, cursor in
                                 Task { @MainActor in
-                                    guard let self, self.sessionGeneration == generation,
-                                          self.activeRoundID == round else { return }
-                                    if self.runState.isRunning {
-                                        self.applyRunState(.idle, elapsedMs: self.reducer.elapsedMs)
-                                    }
+                                    guard let self, self.sessionGeneration == generation, self.pollGeneration == poll,
+                                          self.activeRoundID == round, self.sessionId == sid else { return }
+                                    self.flushEvents()
+                                    guard self.seqCursor.value == cursor, !self.runState.blocksInput else { return }
+                                    let engine = EngineState.shared
+                                    guard self.runState.isRunning != running || engine.isRunning(sessionId: sid) != running else { return }
+                                    engine.noteRunning(sessionId: sid, running: running, confirmedByWait: true)
                                 }
                             })
     }
@@ -2509,6 +2511,8 @@ final class AppStore: ObservableObject {
             siriRound = nil
         }
         activeRoundID = nil
+        acceptedRoundID = nil
+        pollGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
         // **不摘事件回调**：按了停止，引擎随后还会推 `turn/end(aborted)`

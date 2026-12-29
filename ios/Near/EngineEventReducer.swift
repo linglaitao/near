@@ -117,6 +117,8 @@ enum EngineRunState: Equatable {
 struct EngineReduceDelta {
     var upserts: [ChatItem] = []
     var state: EngineRunState = .idle
+    /// 重复帧、普通正文和投影不能用旧的 reducer 状态覆盖会话的实时状态。
+    var updatesRunState = false
     /// 从 `turn/start` 到**最后一条事件**的毫秒数。
     ///
     /// 注意这是**引擎口径**的时间：引擎不发事件它就不动，不是每秒跳的秒表。
@@ -145,6 +147,8 @@ final class EngineEventReducer {
 
     private(set) var items: [ChatItem] = []
     private(set) var state: EngineRunState = .idle
+    private var activeTurn: Int?
+    func hasSeen(_ seq: Int) -> Bool { seenSeqs.contains(seq) }
     private(set) var taskStep: Int?
     private(set) var taskTool: String?
     private(set) var taskOutcome: String?
@@ -213,6 +217,7 @@ final class EngineEventReducer {
         taskOutcome = nil
         items = []
         state = .idle
+        activeTurn = nil
         elapsedMs = nil
         unknownTypes = []
         seenSeqs = []
@@ -343,14 +348,18 @@ final class EngineEventReducer {
             taskStep = nil
             taskTool = nil
             taskOutcome = nil
-            let turn = EngineJSON.int(event.data["turn"]) ?? 0
+            activeTurn = EngineJSON.int(event.data["turn"])
             turnStartMs = event.timeMs
             elapsedMs = 0
-            state = .running(turnId: turn)
+            state = .running(turnId: activeTurn ?? -1)
+            delta.updatesRunState = true
 
-        case "turn/end":
+        case "turn/end", "turn/cancel":
+            activeTurn = nil
+            delta.updatesRunState = true
             settleOpenTools(into: &delta)
-            let reason = event.data["reason"] as? [String: Any] ?? [:]
+            let reason: [String: Any] = event.type == "turn/cancel"
+                ? ["kind": "aborted"] : (event.data["reason"] as? [String: Any] ?? [:])
             state = Self.stateAfterTurnEnd(reason)
             taskTool = nil
             switch reason["kind"] as? String {
@@ -375,9 +384,9 @@ final class EngineEventReducer {
             taskStep = EngineJSON.int(event.data["step"])
             taskTool = nil
             taskOutcome = nil
-            let turn = EngineJSON.int(event.data["turn"]) ?? 0
-            // 一个 turn 里多个 step：状态还是 running，别重复弹"开始了"
-            if case .running = state {} else { state = .running(turnId: turn) }
+            activeTurn = EngineJSON.int(event.data["turn"]) ?? activeTurn
+            state = .running(turnId: activeTurn ?? -1)
+            delta.updatesRunState = true
 
         case "step/end":
             // step 结束不代表轮次结束，`turn/end` 才作数。这里什么都不改
@@ -407,8 +416,14 @@ final class EngineEventReducer {
             }
 
         case "tool/call":
-            taskTool = event.data["name"] as? String
             if let line = startTool(event, into: &delta) {
+                // 长轮次可能从工具开始，已完成调用的重复更新不能重启任务。
+                if line.style == .running {
+                    activeTurn = EngineJSON.int(event.data["turn"]) ?? activeTurn
+                    state = .running(turnId: activeTurn ?? -1)
+                    delta.updatesRunState = true
+                    taskTool = event.data["name"] as? String
+                }
                 delta.upserts.append(.tool(line))
             }
 
@@ -423,11 +438,15 @@ final class EngineEventReducer {
             // **未在隔离实例上实测到** —— 没有 API key，引擎走不到要审批那一步
             let id = (event.data["id"] as? String) ?? ""
             state = .waitingApproval(id: id)
+            delta.updatesRunState = true
 
         case "approval/decided":
-            // { id, outcome }。结论一落地就回到 idle —— 轮次自己会跟着
-            // `turn/start` 再起来，不在这儿猜
-            state = .idle
+            // 同一轮内审批结束后继续执行，不会再发一次 turn/start。
+            if case .waitingApproval(let id) = state,
+               id.isEmpty || event.data["id"] as? String == id {
+                state = .running(turnId: activeTurn ?? -1)
+                delta.updatesRunState = true
+            }
 
         case "compaction/summary":
             // **压缩真发生了，要说一句。**
@@ -469,6 +488,8 @@ final class EngineEventReducer {
             }
 
         case "turn/error":
+            activeTurn = nil
+            delta.updatesRunState = true
             // **引擎侧的硬失败要说话。**
             //
             // 以前 `turn/error` 落进 `default:`，只往 `unknownTypes` 记一笔 ——

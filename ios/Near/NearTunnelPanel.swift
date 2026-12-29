@@ -350,14 +350,13 @@ final class NearTunnelCheck: ObservableObject {
                     phase = "直连扩展就绪握手"
                     note = "VPN 已连接，正在核对本次直连扩展…"
                     let stopTimer = NearPhoneTimings.shared.start("直连扩展就绪握手")
+                    let confirmed: NETunnelProviderSession
                     do {
                         defer { stopTimer() }
-                        guard try await message(7, session) else {
-                            throw NearPhoneFailure("扩展未确认本次直连，未发送端口指令。")
-                        }
+                        confirmed = try await confirmDirect(session, providerID: providerID)
                     }
                     phase = "直连会话"
-                    try await runDirect(session, port: controlPort, ready: elapsed)
+                    try await runDirect(confirmed, port: controlPort, ready: elapsed)
                     return
                 }
                 #endif
@@ -396,6 +395,10 @@ final class NearTunnelCheck: ObservableObject {
                 note = "已断开"
             } catch {
                 var reason = error is NearPhoneFailure ? error.localizedDescription : Self.describe(error)
+                if phase == "直连扩展就绪握手" {
+                    let summary = await NearTunnelTrace.handshakeSummary(attempt)
+                    reason += " · [\(attempt)] \(summary)"
+                }
                 if let connection = manager?.connection {
                     reason += " · VPN 状态 \(connection.status.rawValue)"
                     if [.invalid, .disconnected, .disconnecting].contains(connection.status) {
@@ -454,20 +457,65 @@ final class NearTunnelCheck: ObservableObject {
         return details
     }
 
+    // 已连接只代表系统状态。空回执连续出现时重取一次已连接的会话，仍须收到本次握手的 1。
+    private func confirmDirect(_ original: NETunnelProviderSession, providerID: String) async throws -> NETunnelProviderSession {
+        let code = NearTunnelHandshake.command
+        let bytes = NearTunnelHandshake.request(attempt)
+        var session = original
+        var refreshed: NETunnelProviderManager?
+        var data: Data?
+        let delays: [UInt64] = [0, 200, 500, 1_000, 1_800]
+        for (index, delay) in delays.enumerated() {
+            if delay > 0 { try await Task.sleep(nanoseconds: delay * 1_000_000) }
+            try Task.checkCancellation()
+            guard original.status == .connected else { throw NearPhoneFailure("握手期间 VPN 已断开") }
+            if index == 2 && data == nil {
+                let profiles: [NETunnelProviderManager]
+                do {
+                    profiles = try await NETunnelProviderManager.loadAllFromPreferences()
+                } catch {
+                    NearLog.log("vpn", "[\(attempt)] 重取会话失败，继续原连接握手 · \(Self.describe(error))")
+                    profiles = []
+                }
+                try Task.checkCancellation()
+                let matches = profiles.filter { profile in
+                    guard let config = profile.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+                    return profile.isEnabled && !profile.isOnDemandEnabled && profile.connection.status == .connected
+                        && config.providerBundleIdentifier == providerID && config.serverAddress == "10.7.0.1"
+                        && config.providerConfiguration?["nearProtocol"] as? String == "2"
+                }
+                if matches.count == 1, let profile = matches.first,
+                   let connection = profile.connection as? NETunnelProviderSession {
+                    refreshed = profile
+                    session = connection
+                    NearLog.log("vpn", "[\(attempt)] 指令 7 连续空回执，已重取连接")
+                }
+            }
+            guard original.status == .connected, session.status == .connected else {
+                throw NearPhoneFailure("扩展会话已断开")
+            }
+            data = try await exchange(bytes, command: code, session)
+            try Task.checkCancellation()
+            if data != nil && data != Data([2]) { break }
+        }
+        guard try NearProbeReceipt.decode(data, command: code).get(), session.status == .connected else {
+            throw NearPhoneFailure("扩展未确认本次直连，未发送端口指令。")
+        }
+        if let refreshed { manager = refreshed }
+        return session
+    }
+
     private func message(_ code: UInt8, _ session: NETunnelProviderSession,
                          port: UInt16? = nil) async throws -> Bool {
         try Task.checkCancellation()
         guard session.status == .connected else { throw NearPhoneFailure("指令 \(code) 发送前 VPN 已断开") }
         var bytes = Data([code])
         if let port { bytes.append(contentsOf: [UInt8(port >> 8), UInt8(port & 255)]) }
-        if code == 7 { bytes.append(contentsOf: attempt.utf8) }
         var data = try await exchange(bytes, command: code, session)
         // 2 是一次性读取，绝不重发。3/4 只在同一会话原样重试一次，由扩展去重。
-        let delays: [UInt64] = code == 7 ? [150, 350, 650] : (code == 2 ? [] : [250])
-        for ms in delays {
-            guard data == nil || (code == 7 && data == Data([2])) else { break }
-            NearLog.log("vpn", "[\(attempt)] 指令 \(code) \(data == nil ? "回执为空" : "仍在启动") · \(ms) ms 后重试")
-            try await Task.sleep(nanoseconds: ms * 1_000_000)
+        if data == nil && code != 2 {
+            NearLog.log("vpn", "[\(attempt)] 指令 \(code) 回执为空 · 250 ms 后重试")
+            try await Task.sleep(nanoseconds: 250_000_000)
             try Task.checkCancellation()
             guard session.status == .connected else { throw NearPhoneFailure("等待就绪回执时 VPN 已断开") }
             data = try await exchange(bytes, command: code, session)
@@ -522,7 +570,7 @@ enum NearProbeReceipt {
             .failure(NearPhoneFailure("VPN 指令 \(command) · \(reason)"))
         }
         guard let data else {
-            return failure("sendProviderMessage 未收到扩展数据（nil）。请在系统日志对照 NearTunnel 的 startTunnel、setTunnelNetworkSettings 和 handleAppMessage。")
+            return failure("sendProviderMessage 未收到扩展数据（nil）")
         }
         guard data.count == 1, let byte = data.first else {
             return failure("扩展回执长度异常（\(data.count) 字节），请检查主程序与扩展版本。")

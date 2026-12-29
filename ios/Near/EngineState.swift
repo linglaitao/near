@@ -261,7 +261,7 @@ final class EngineState: ObservableObject {
     private var liveRunning: [String: Bool] = [:]
 
     /// 收下引擎关于「这条会话在不在跑」的当场判决
-    func noteRunning(sessionId: String, running: Bool) {
+    func noteRunning(sessionId: String, running: Bool, confirmedByWait: Bool = false) {
         guard !sessionId.isEmpty else { return }
         // **不管值变没变，都要喂给界面。**
         //
@@ -283,7 +283,7 @@ final class EngineState: ObservableObject {
         // 只改列表的话，正在看的那一屏不会变 —— 它读的是 `AppStore.busy`，
         // 而那个标志只在 `send()` / `turn/end` 那条线上动。退出会话重进时
         // 那条线早断了，后端在跑、界面闲着，就是这个缺口
-        AppStore.shared?.applyEngineRunning(sessionId: sessionId, running: running)
+        AppStore.shared?.applyEngineRunning(sessionId: sessionId, running: running, confirmedByWait: confirmedByWait)
     }
 
     /// 某条会话现在到底在不在跑：优先引擎当场推的判决，其次列表。
@@ -572,6 +572,7 @@ final class EngineHTTPClient {
     }
 
     private let session: URLSession
+    deinit { session.finishTasksAndInvalidate() }
     /// 已经握过手的引擎地址。引擎重启换了端口，这个就对不上了，得重握
     private var authedBase: String?
     /// 当前这一张 cookie，就一对 `name=value`。
@@ -598,7 +599,20 @@ final class EngineHTTPClient {
     }
 
     func call(base: String, token: String, endpoint: String, args: [String: Any]) async throws -> Reply {
+        let inventory = endpoint == "pluginManager/listBundles" || endpoint == "pluginManager/listPlugins"
+        let start = ProcessInfo.processInfo.systemUptime
+        var authorized: TimeInterval?
+        defer {
+            if inventory {
+                let end = ProcessInfo.processInfo.systemUptime
+                let auth = Int(((authorized ?? end) - start) * 1000)
+                let rpc = authorized.map { "\(Int((end - $0) * 1000)) ms" } ?? "未发出"
+                NearLog.log("plugin", "\(endpoint) 认证 \(auth) ms · 请求 \(rpc)")
+            }
+        }
         try await authorize(base: base, token: token, force: false)
+        authorized = ProcessInfo.processInfo.systemUptime
+        if inventory { try Task.checkCancellation() }
         do {
             return try await post(base: base, endpoint: endpoint, args: args)
         } catch EngineStateFailure.unauthorized {
@@ -606,6 +620,7 @@ final class EngineHTTPClient {
             // 上面"base 一样就跳过握手"会一直短路，于是永远 401 ——
             // 所以这里强制重握一次再放行
             try await authorize(base: base, token: token, force: true)
+            if inventory { try Task.checkCancellation() }
             return try await post(base: base, endpoint: endpoint, args: args)
         }
     }
