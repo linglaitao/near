@@ -627,7 +627,7 @@ final class AppStore: ObservableObject {
     }
     @Published var characterError: String? = nil
     @Published var command: CharacterCommand? = nil
-    /// 从模型里读出来的可用动作 / 表情，调试指令拿它做匹配
+    /// 从模型读取可用动作和表情，供 MCP 查询角色状态。
     @Published var motions: [String] = []
     @Published var expressions: [String] = []
     /// 等着随下一条消息发出去的图片。以前图片只是往 prompt 里拼一句
@@ -1949,105 +1949,8 @@ final class AppStore: ObservableObject {
         showSessions = false
     }
 
-    // MARK: - 调试指令
-
-    /// 调试指令的反馈。**不进对话**：这些是 App 自己的提示（"做了：自拍"），
-    /// 不是引擎说的话。`ChatView` 想显示就显示，不显示也不影响任何状态
+    /// 会话恢复、切换等本地操作的提示，不写入对话。
     @Published var debugNotice: String? = nil
-
-    /// 测试用：输入「动作 自拍」「表情 脸红」「状态 思考」「情绪 shy」，她直接做，不花 token。
-    ///
-    /// **它只管角色演出**（动作 / 表情 / 情绪 / 隐藏部件都是 App 本地偏好），
-    /// 不碰对话：
-    ///   · 不往 `items` 里插气泡（那会变成"前端自己攒的对话内容"）
-    ///   · 不改 `busy` / `stateKey`（运行态只由引擎事件决定）
-    ///   · 不冒充引擎的指令解析 —— 引擎那边没有这套语法
-    /// 所以它只 `pump` 角色指令 + 设一句 `debugNotice`，然后把这个输入吞掉
-    private func handleDebugCommand(_ text: String) -> Bool {
-        let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            .map { String($0) }
-
-        func notice(_ s: String) {
-            debugNotice = s
-        }
-
-        guard let first = parts.first else { return false }
-
-        // 口语化的词，直接给指令用
-        let moodAlias: [String: String] = [
-            "害羞": "shy", "脸红": "shy", "害臊": "shy",
-            "开心": "happy", "高兴": "happy", "笑": "happy",
-            "生气": "annoyed", "烦": "annoyed", "凶": "annoyed",
-            "难过": "sad", "伤心": "sad", "哭": "sad",
-            "困": "sleepy", "睡": "sleepy", "睡着": "sleepy",
-            "惊讶": "surprised", "吃惊": "surprised",
-            "想": "thinking", "思考": "thinking",
-            "喜欢": "love", "爱": "love",
-            "正常": "neutral", "默认": "neutral"
-        ]
-
-        if parts.count == 1 {
-            if first == "动作" || first == "动作列表" || first == "列出动作" || first == "motionlist" {
-                notice(motions.isEmpty ? "还没读到动作，等她加载完再说" :
-                        "动作：\(motions.joined(separator: "、"))")
-                return true
-            }
-            if first == "表情" || first == "表情列表" || first == "列出表情" || first == "exprlist" {
-                notice(expressions.isEmpty ? "还没读到表情，等她加载完再说" :
-                        "表情：\(expressions.joined(separator: "、"))")
-                return true
-            }
-            if motions.contains(where: { $0.lowercased() == first.lowercased() }) {
-                pump(.motion(first))
-                notice("做了：\(first)")
-                return true
-            }
-            if let hit = expressions.first(where: { $0 == first || $0.contains(first) }) {
-                pump(.expression(hit))
-                notice("表情：\(hit)")
-                return true
-            }
-            if let tag = moodAlias[first] {
-                pump(.emotion(tag))
-                notice("\(first) → \(tag)")
-                return true
-            }
-            return false
-        }
-
-        // `parts[1]` 必须给边界：只打「动作」两个字回车时，split 只切出
-        // 一段，直接取 `[1]` 就是越界崩溃。这条以前就躺在热路径上
-        let key = parts[0].lowercased()
-        let value = parts.count > 1
-            ? parts[1].trimmingCharacters(in: .whitespaces)
-            : ""
-
-        switch key {
-        case "动作", "motion":
-            pump(.motion(value))
-            notice("做了：\(value)")
-            return true
-        case "表情", "expression", "expr":
-            pump(.expression(value))
-            notice("表情：\(value)")
-            return true
-        case "状态", "state":
-            pump(.state(value))
-            notice("状态：\(value)")
-            return true
-        case "情绪", "emotion":
-            pump(.emotion(value))
-            notice("情绪：\(value)")
-            return true
-        case "部件":
-            // 「部件 关」把鼻子藏起来，「部件 开」露出来
-            role.hideNose = (value == "关" || value == "关掉" || value == "hide")
-            notice(role.hideNose ? "鼻子藏起来了" : "鼻子露出来了")
-            return true
-        default:
-            return false
-        }
-    }
 
     // MARK: - 斜杠指令
 
@@ -2090,9 +1993,6 @@ final class AppStore: ObservableObject {
         let generation = sessionGeneration
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // **调试指令不进插话。** 动作 / 表情 / 状态 / 情绪只喂给角色，
-        // 一轮在跑的时候说「表情 happy」也不该塞给模型，让它回一句"好的我笑了"
-        if handleDebugCommand(text) { return }
         // 斜杠指令（`/compact` 等）不插话，走引擎指令通道
         if runSlashCommand(text) { return }
 
@@ -2282,16 +2182,6 @@ final class AppStore: ObservableObject {
     func send(siriTicket: Int?, voiceText: String? = nil) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // **调试指令第一步就拦。**
-        //
-        // 必须在忙闲分叉之前：动作 / 表情 / 状态 / 情绪这些只喂给角色（本地演出），
-        // 不进对话。以前它在 `busy` 分叉之后就晚了 —— 一轮在跑的时候说「表情 happy」
-        // 会被当成插话发给模型，它还得回一句"好的我笑了"
-        if handleDebugCommand(text) {
-            if let voiceText { Notifier.shared.voice("本地指令", text: voiceText) }
-            if let ticket = siriTicket { AskBridge.shared.deliver(debugNotice ?? "指令已处理。", for: ticket) }
-            return
-        }
         // **斜杠指令**（`/compact` 等）走引擎 commands/execute，不当成聊天发出去
         if runSlashCommand(text, siriTicket: siriTicket) {
             if let voiceText { Notifier.shared.voice("已识别斜杠指令", text: voiceText) }

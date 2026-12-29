@@ -18,7 +18,7 @@ struct Live2DView: UIViewRepresentable {
     var onError: (String) -> Void
     /// 后来又画出来了（之前的报错要清掉，不然「角色没加载出来」那张卡撤不掉）
     var onRecovered: (() -> Void)? = nil
-    /// 模型就绪时把可用的动作名和表情名带出来，调试指令要用
+    /// 模型就绪时回传可用的动作名和表情名，供 MCP 查询。
     var onMeta: (([String], [String]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {

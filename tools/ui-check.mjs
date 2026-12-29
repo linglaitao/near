@@ -823,13 +823,8 @@ check('steer 不自己判 isRunning（交给引擎回 steer-unavailable）',
       !/guard .*isRunning/.test(svcSteer.slice(
         svcSteer.indexOf('func steer(text: String'),
         svcSteer.indexOf('private func beginStream'))));
-// 调试指令必须在忙闲分叉之前拦，不然忙时说「表情 happy」会发给模型
-check('调试指令在忙闲分叉之前拦', (() => {
-  const body = store.slice(store.indexOf('func send()'), store.indexOf('func send()') + 2000);
-  const iDebug = body.indexOf('handleDebugCommand');
-  const iBusy = body.indexOf('if busy {');
-  return iDebug > -1 && iBusy > -1 && iDebug < iBusy;
-})());
+// 「开心」「表情 happy」等输入在发送和插话时都应交给引擎，角色操作由 MCP 处理。
+check('发送和插话不再拦截本地角色调试指令', !store.includes('handleDebugCommand'));
 // 三条提示共用一个 toast 队列，不许各写各的 toastText + 各起定时器
 check('三条提示走同一个 toast 队列',
       chat.includes('pushToast(v)') &&
