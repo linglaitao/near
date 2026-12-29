@@ -10,6 +10,7 @@ final class NearDirectControl: NearPhoneBackend {
     private let link: NearDeviceLink
     private var live = true
     private(set) var touchFailure: String?
+    private(set) var needsImage = false
 
     private struct Display: Decodable {
         let id: String
@@ -71,6 +72,7 @@ final class NearDirectControl: NearPhoneBackend {
         guard try foreground() === scene, status.count == 1, let code = status.first else {
             throw NearPhoneFailure("预热期间活动窗口已变化或触控回执无效。")
         }
+        needsImage = code == 8
         if code != 0 { touchFailure = NearDeviceLink.error(Int32(code)).localizedDescription }
         return value
     }
@@ -89,9 +91,13 @@ final class NearDirectControl: NearPhoneBackend {
     func info() async throws -> [String: Any] {
         let elapsed = NearPhoneTimings.shared.start("本机信息")
         defer { elapsed() }
+        let scene = try foreground()
+        let orientation = try await link.request(.accessibility).first ?? 0
         let value = try await screen(matching: nil)
+        guard try foreground() === scene else { throw NearPhoneFailure("读取设备信息期间活动窗口已变化。") }
         let device = UIDevice.current
         return ["backend": "CoreDevice", "model": device.model, "system_version": device.systemVersion,
+                "accessibility_ready": orientation != 0, "accessibility_orientation": Int(orientation),
                 "touch_ready": touchFailure == nil, "touch_status": touchFailure ?? "已预热",
                 "point_width": value.width, "point_height": value.height, "scale": value.scale,
                 "system": ["foreground_app": value.app, "screen_locked": false]]

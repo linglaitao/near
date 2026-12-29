@@ -11,6 +11,32 @@ enum NearPairStore {
          kSecAttrSynchronizable as String: false]
     }
 
+    // 从实际钥匙串条目取得重签后的 AppIdentifierPrefix。旧版先写在应用默认组。
+    // 原位移动失败时原条目保持可用，绝不将凭据写入 App Group 文件或传给 VPN。
+    @discardableResult
+    private static func shareIfEntitled() -> Bool {
+        var request = query
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        request[kSecReturnAttributes as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
+              let attrs = item as? [String: Any],
+              let group = attrs[kSecAttrAccessGroup as String] as? String,
+              let separator = group.firstIndex(of: "."), separator != group.startIndex else { return false }
+        let prefix = String(group[..<separator])
+        let shared = prefix + ".com.near.app.NearPair"
+        if group == shared { return true }
+        guard let bundle = Bundle.main.bundleIdentifier, group == prefix + "." + bundle else { return false }
+        var old = query
+        old[kSecAttrAccessGroup as String] = group
+        return SecItemUpdate(old as CFDictionary, [kSecAttrAccessGroup as String: shared] as CFDictionary) == errSecSuccess
+    }
+
+    static var storageStatus: String {
+        if !hasRecord { return "未读到配对记录" }
+        return shareIfEntitled() ? "主应用可访问 NearPair 共享钥匙串" : "配对保存在主应用钥匙串，请核对 NearPair 签名"
+    }
+
     static var hasRecord: Bool {
         var request = query
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -18,6 +44,7 @@ enum NearPairStore {
     }
 
     static func load() throws -> Data {
+        shareIfEntitled()
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -41,6 +68,7 @@ enum NearPairStore {
             status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw NearPhoneFailure("配对记录未能存入本机钥匙串。") }
+        shareIfEntitled()
     }
 
     static func forget() throws {

@@ -5,7 +5,7 @@ use idevice::{
         connect_tls_psk_tunnel_native, RemotePairingClient, RpPairingFile, RpPairingSocket,
     },
     rsd::RsdHandshake,
-    services::mobile_image_mounter::ImageMounter,
+    cryptexd::{install_ddi, Cryptex1Assets},
     tcp::{adapter::Adapter, handle::AdapterHandle},
     IdeviceError, ReadWrite, RsdService,
 };
@@ -81,7 +81,7 @@ pub async fn verify(bytes: &[u8], port: u16) -> Result<Verified> {
 }
 
 impl Verified {
-    pub async fn open(self) -> Result<Link> {
+    async fn tunnel(self) -> Result<Link> {
         let socket = dial(self.port).await?;
         let tunnel = connect_tls_psk_tunnel_native(socket, self.control.encryption_key())
             .await
@@ -99,24 +99,7 @@ impl Verified {
             .connect(info.server_rsd_port)
             .await
             .map_err(|_| Fault::Rsd)?;
-        let mut services = RsdHandshake::new(stream).await.map_err(|_| Fault::Rsd)?;
-        // Read-only. Never request personalization, upload, or mount an image here.
-        let mut images = ImageMounter::connect_rsd(&mut handle, &mut services)
-            .await
-            .map_err(|_| Fault::Missing)?;
-        match images.lookup_image("Personalized").await {
-            Ok(signature) if !signature.is_empty() => (),
-            Err(IdeviceError::NotFound) => return Err(Fault::Image),
-            _ => return Err(Fault::Missing),
-        }
-        for name in [
-            Info::rsd_service_name(),
-            ScreenCaptureServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
-        ] {
-            if !services.services.contains_key(name.as_ref()) {
-                return Err(Fault::Missing);
-            }
-        }
+        let services = RsdHandshake::new(stream).await.map_err(|_| Fault::Rsd)?;
         Ok(Link {
             handle,
             services,
@@ -128,6 +111,32 @@ impl Verified {
             video: None,
             _control: self.control,
         })
+    }
+
+    pub async fn open(self) -> Result<Link> {
+        let mut link = self.tunnel().await?;
+        if !link.has_screen_services() {
+            return Err(if link.needs_image() { Fault::Image } else { Fault::Missing });
+        }
+        // Connect, but do not request a screenshot until the owner asks for one.
+        link.capture_service = Some(ScreenCaptureServiceClient::connect_rsd(
+            &mut link.handle, &mut link.services,
+        ).await.map_err(|_| Fault::CaptureService)?);
+        Ok(link)
+    }
+
+    // Separate, explicitly confirmed operation. The RSD catalogue is fixed per tunnel.
+    pub async fn mount(self, directory: &[u8]) -> Result<Vec<u8>> {
+        let path = std::str::from_utf8(directory).map_err(|_| Fault::Invalid)?;
+        if !std::path::Path::new(path).is_absolute() || !path.ends_with("/NearCryptex-27C47") {
+            return Err(Fault::Invalid);
+        }
+        let mut link = self.tunnel().await?;
+        if link.has_screen_services() && link.has_touch_services() { return Ok(vec![0]); }
+        if !link.needs_image() { return Err(Fault::Missing); }
+        let assets = Cryptex1Assets::load(path).await.map_err(|_| Fault::Assets)?;
+        install_ddi(&mut link.handle, &mut link.services, &assets).await.map_err(|_| Fault::Mount)?;
+        Ok(vec![1])
     }
 }
 
@@ -199,6 +208,29 @@ impl Display {
 }
 
 impl Link {
+    fn has_screen_services(&self) -> bool {
+        let names = [
+            Info::rsd_service_name(),
+            ScreenCaptureServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
+        ];
+        names.iter().all(|name| self.services.services.contains_key(name.as_ref()))
+    }
+
+    pub fn has_touch_services(&self) -> bool {
+        let names = [
+            idevice::core_device::DisplayServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
+            UniversalHidServiceClient::<Box<dyn ReadWrite>>::rsd_service_name(),
+        ];
+        names.iter().all(|name| self.services.services.contains_key(name.as_ref()))
+    }
+
+    pub fn needs_image(&self) -> bool {
+        let services = &self.services.services;
+        services.contains_key("com.apple.security.cryptexd.remote")
+            && !(services.contains_key("com.apple.instruments.dtservicehub")
+                && services.contains_key("com.apple.dt.testmanagerd.remote"))
+    }
+
     pub async fn screen(&mut self) -> Result<Vec<u8>> {
         if self.info.is_none() {
             self.info = Some(Info::connect_rsd(&mut self.handle, &mut self.services)

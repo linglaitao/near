@@ -74,6 +74,10 @@ jobs:
       - name: 准备自研操控库并运行原生测试
         run: |
           node scripts/check_task29.mjs
+          python3 scripts/check_tunnel_signing.py
+          swiftc -parse-as-library ios/NearTunnel/NearLoopback.swift scripts/TestNearLoopback.swift \
+            -o "$RUNNER_TEMP/test-near-loopback"
+          "$RUNNER_TEMP/test-near-loopback"
           rustup target add aarch64-apple-ios
           cargo test --locked --lib --manifest-path ios/Native/Cargo.toml
           swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" \

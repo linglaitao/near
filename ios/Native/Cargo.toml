@@ -10,8 +10,8 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 socket2 = "0.6"
-idevice = { git = "https://github.com/mh-mobile/idevice", rev = "89cdb2409643deabab99999286b4c4d091c7c068", default-features = false, features = ["rustcrypto", "rsd", "remote_pairing", "tunnel_tcp_stack", "core_device", "mobile_image_mounter", "display_stream"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros", "sync", "io-util"] }
+idevice = { git = "https://github.com/mh-mobile/idevice", rev = "89cdb2409643deabab99999286b4c4d091c7c068", default-features = false, features = ["rustcrypto", "rsd", "remote_pairing", "tunnel_tcp_stack", "core_device", "cryptexd", "dvt", "display_stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros", "sync", "io-util", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"

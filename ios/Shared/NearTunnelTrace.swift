@@ -1,14 +1,5 @@
 import Foundation
 
-// 主应用和扩展共用同一份只读握手格式。日志编号来自本次 startTunnel 的 UUID。
-enum NearTunnelHandshake {
-    static let command: UInt8 = 7
-
-    static func request(_ tag: String) -> Data {
-        Data([command]) + Data(tag.utf8)
-    }
-}
-
 /// 扩展是唯一写入方。仅保存阶段和整数状态，不记录配对数据、端口或网络内容。
 /// 没有共享容器时继续走系统日志，不以文件是否存在判定隧道就绪。
 enum NearTunnelTrace {
@@ -20,9 +11,8 @@ enum NearTunnelTrace {
         case applied = "setTunnelNetworkSettings completed"
         case ready = "packetFlow armed"
         case started = "startTunnel completion returned"
-        case message = "handleAppMessage entered"
-        case missingHandler = "handleAppMessage missing callback"
-        case reply = "handleAppMessage reply"
+        case keychain = "NearPair access"
+        case writeFailed = "writePackets failed"
         case stopped = "stopTunnel"
     }
 
@@ -31,12 +21,17 @@ enum NearTunnelTrace {
         let tag: UInt32
         let stage: Stage
         let code: Int?
-        let result: Int?
     }
 
     private static let io = DispatchQueue(label: "com.near.tunnel.diagnostics", qos: .utility)
+    // 重签可在两端 Info.plist 同时指定实际组名。绝不尝试无关的已授权组。
+    static var group: String {
+        let configured = Bundle.main.object(forInfoDictionaryKey: "NearTunnelGroup") as? String
+        return configured ?? "group.com.near.app.WQ"
+    }
+
     private static var url: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.near.app.WQ")?
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
             .appendingPathComponent("near-tunnel-stages.json")
     }
 
@@ -47,9 +42,9 @@ enum NearTunnelTrace {
         return Array(rows.suffix(96))
     }
 
-    static func record(_ tag: String, _ stage: Stage, code: Int? = nil, result: Int? = nil) {
+    static func record(_ tag: String, _ stage: Stage, code: Int? = nil) {
         guard let id = UInt32(tag, radix: 16) else { return }
-        let row = Entry(time: Date(), tag: id, stage: stage, code: code, result: result)
+        let row = Entry(time: Date(), tag: id, stage: stage, code: code)
         io.async {
             guard let file = url else { return }
             var rows = Array(entries(at: file).suffix(95))
@@ -58,26 +53,20 @@ enum NearTunnelTrace {
         }
     }
 
-    // 共享文件是异步写入的诊断证据，绝不能据此放行。只显示本次启动的记录。
-    static func handshakeSummary(_ tag: String) async -> String {
+    // 异步日志只用于解释签名和启动状态，不能作为 TCP 放行条件。
+    static func diagnostic(_ tag: String) async -> String {
         await Task.detached(priority: .utility) {
-            guard let file = url, let id = UInt32(tag, radix: 16) else {
-                return "无法读取共享记录，请按编号查 NearTunnel 系统日志"
-            }
+            guard let file = url else { return "主应用无法访问 \(group)，请核对重签权限。仅影响共享日志。" }
+            guard let id = UInt32(tag, radix: 16) else { return "日志编号无效" }
             let rows = entries(at: file).filter { $0.tag == id }
-            guard let last = rows.last else { return "未读到本次 startTunnel 记录，请核对扩展系统日志及 App Group" }
-            let started = rows.contains { $0.stage == .started } ? "startTunnel 已回调" : "未见启动回调"
-            let handshake = rows.filter { $0.code == Int(NearTunnelHandshake.command) }
-            let received = handshake.filter { $0.stage == .message }.count
-            let replies = handshake.filter { $0.stage == .reply }
-            if let reply = replies.last, let byte = reply.result {
-                return "\(started) · 指令 7 收到 \(received) 次，已回调 \(replies.count) 次，末次回执 \(byte)"
+            guard let last = rows.last else {
+                return "\(group) 未见本次扩展日志，请核对两端签名或系统日志。"
             }
-            if handshake.contains(where: { $0.stage == .missingHandler }) {
-                return "\(started) · 扩展收到指令 7，系统未提供回调"
+            var status = "\(group) · 已读到本次扩展日志 · \(last.stage.rawValue)"
+            if let code = rows.last(where: { $0.stage == .keychain })?.code {
+                status += code == 0 ? "\n扩展可见配对条目" : "\n扩展未读到配对条目（OSStatus \(code)）"
             }
-            let status = received == 0 ? "未见指令 7 进入扩展" : "收到指令 7，未见回调记录"
-            return "\(started) · \(status) · 最后记录 \(last.stage.rawValue)"
+            return status
         }.value
     }
 
@@ -91,8 +80,7 @@ enum NearTunnelTrace {
         return rows.map { row in
             let tag = String(format: "%08X", row.tag)
             let code = row.code.map { " code=\($0)" } ?? ""
-            let result = row.result.map { " reply=\($0)" } ?? ""
-            return "\(clock.string(from: row.time)) [NearTunnel] [\(tag)] \(row.stage.rawValue)\(code)\(result)"
+            return "\(clock.string(from: row.time)) [NearTunnel] [\(tag)] \(row.stage.rawValue)\(code)"
         }.joined(separator: "\n")
     }
 

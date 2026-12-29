@@ -3,7 +3,7 @@ import Foundation
 
 /// 每次配对或连接独占一个句柄。只有停止和读取配对进度可与请求并发。
 final class NearDeviceLink: @unchecked Sendable {
-    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm, prepareBonjour }
+    enum Operation: UInt8 { case prepare = 1, accept, verify, open, display, capture, tap, swipe, hold, warm, prepareBonjour, mountImage, accessibility }
     private let queue = DispatchQueue(label: "near.direct.native", qos: .userInitiated)
     private let handle: OpaquePointer
     private let lock = NSLock()
@@ -62,12 +62,15 @@ final class NearDeviceLink: @unchecked Sendable {
         return bytes
     }
 
-    func verify(port: UInt16) async throws -> UInt16 {
+    func verify(port: UInt16) async throws {
         var record = try NearPairStore.load()
         defer { record.resetBytes(in: 0..<record.count) }
         let next = try await request(.verify, port: port, data: record)
         guard next.count == 2 else { throw NearPhoneFailure("未收到协商端口。") }
-        return UInt16(next[0]) << 8 | UInt16(next[1])
+        let listener = UInt16(next[0]) << 8 | UInt16(next[1])
+        guard listener >= 49152, listener != port, listener != 62078 else {
+            throw NearPhoneFailure("协商的本机数据端口无效。")
+        }
     }
 
     static func error(_ code: Int32) -> Error {
@@ -77,8 +80,8 @@ final class NearDeviceLink: @unchecked Sendable {
         case 4: return NearPhoneFailure("已有配对验证未通过，请检查系统配对状态。")
         case 5: return NearPhoneFailure("本机 TCP 或 TLS-PSK 隧道建立失败。")
         case 6: return NearPhoneFailure("RSD 握手失败。")
-        case 7: return NearPhoneFailure("缺少所需开发者服务，或无法确认支持镜像状态。")
-        case 8: return NearPhoneFailure("未检测到已挂载的开发者支持镜像。未请求签发或挂载。")
+        case 7: return NearPhoneFailure("RSD 缺少所需的开发者服务。请核对开发者模式及系统版本。")
+        case 8: return NearImageRequired()
         case 9: return NearPhoneFailure("无法确认活动内屏、尺寸或方向。")
         case 10: return NearPhoneFailure("触摸服务或回执不可用。")
         case 11: return NearPhoneFailure("未取得有效的 PNG 截图。")
@@ -89,6 +92,9 @@ final class NearDeviceLink: @unchecked Sendable {
         case 16: return NearPhoneFailure("30 秒内未收到本机配对请求。请检查本地网络权限，连接 Wi-Fi 后重新发起并点选新出现的 Near。")
         case 17: return NearPhoneFailure("收到本机请求，但在生成配对码前握手中断。请重新发起配对。")
         case 18: return NearPhoneFailure("配对码已生成，但输码或系统确认未完成。请重新发起，旧码已失效。")
+        case 19: return NearPhoneFailure("RSD 截图服务无法建立连接。")
+        case 20: return NearPhoneFailure("无法读取开发者支持镜像，请重新下载。")
+        case 21: return NearPhoneFailure("Apple 签发或系统挂载未完成，请检查网络和开发者模式。")
         default: return NearPhoneFailure("本机直连状态无效。")
         }
     }

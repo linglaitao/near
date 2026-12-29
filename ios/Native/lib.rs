@@ -1,4 +1,6 @@
 //! One owner per operation or connection. Swift retains the handle through the last call.
+#[path = "Accessibility.rs"]
+mod accessibility;
 #[path = "Capture.rs"]
 mod capture;
 #[path = "Input.rs"]
@@ -41,6 +43,9 @@ enum Fault {
     NoPairPeer,
     Handshake,
     Confirmation,
+    CaptureService,
+    Assets,
+    Mount,
 }
 type Result<T> = std::result::Result<T, Fault>;
 enum State {
@@ -125,10 +130,13 @@ impl Device {
                 *slot = State::Verified(verified);
                 Ok(next)
             }
-            (4, slot @ State::Verified(_)) => {
+            (4 | 12, slot @ State::Verified(_)) => {
                 let State::Verified(next) = std::mem::replace(slot, State::Idle) else {
                     return Err(Fault::Verify);
                 };
+                if op == 12 {
+                    return next.mount(data).await;
+                }
                 let mut link = next.open().await?;
                 let display = link.screen().await?;
                 *slot = State::Ready(link);
@@ -136,6 +144,9 @@ impl Device {
             }
             // The screenshot and local text paths do not require a video service.
             (10, State::Ready(link)) if link.video.is_none() => {
+                if !link.has_touch_services() && link.needs_image() {
+                    return Ok(vec![Fault::Image as u8]);
+                }
                 let result = tokio::time::timeout(Duration::from_secs(6), async {
                     link.start_display(data).await?;
                     link.warm().await
@@ -146,6 +157,7 @@ impl Device {
                 }
                 Ok(vec![0])
             }
+            (13, State::Ready(link)) => Ok(vec![link.accessibility_orientation().await.unwrap_or(0)]),
             (5, State::Ready(link)) => link.screen().await,
             (6, State::Ready(link)) => link.capture().await,
             (7..=9, State::Ready(link)) => {
@@ -171,6 +183,7 @@ impl Device {
                 2 => 60, // Includes connection, PIN entry and user confirmation.
                 3 | 4 => 12,
                 10 => 7,
+                12 => 120,
                 6 => 6,
                 _ => 3,
             };
@@ -285,6 +298,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn image_and_ax_require_authenticated_session() {
+        for op in [12, 13] {
+            let dev = near_device_new();
+            assert!(!dev.is_null());
+            unsafe {
+                let reply = near_device_request(dev, op, 0, ptr::null(), 0, 0., 0.);
+                assert_eq!(reply.status, Fault::Invalid as i32);
+                assert!(reply.bytes.is_null());
+                near_reply_free(reply);
+                near_device_free(dev);
+            }
+        }
+    }
+
     #[test]
     fn invalid_pair_record_fails_before_dial_and_closes_session() {
         let dev = near_device_new();
