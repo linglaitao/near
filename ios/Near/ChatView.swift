@@ -272,19 +272,69 @@ struct ChatView: View {
         var body: some View { owner().chatPanels }
     }
 
+    // 浮层只提供锚点。列表在自己的坐标系里解析它们，不把量到的高度回写给浮层。
+    private struct MessageChrome: PreferenceKey {
+        struct Value {
+            var headers: [Anchor<CGPoint>] = []
+            var input: Anchor<CGPoint>?
+            var reading: Anchor<CGRect>?
+        }
+
+        static var defaultValue: Value { Value() }
+
+        static func reduce(value: inout Value, nextValue: () -> Value) {
+            let next = nextValue()
+            value.headers.append(contentsOf: next.headers)
+            value.input = next.input ?? value.input
+            value.reading = next.reading ?? value.reading
+        }
+    }
+
+    private struct MessageLayout {
+        let size: CGSize
+        let top: CGFloat
+        let bottom: CGFloat
+
+        var visibleSize: CGSize {
+            CGSize(width: size.width, height: max(0, size.height - top - bottom))
+        }
+
+        // 17 起顶部交给系统滚动边距，16 把同一段距离放在首行前。
+        var topMargin: CGFloat {
+            if #available(iOS 17.0, *) { return top }
+            return 0
+        }
+
+        var contentHeight: CGFloat { max(0, size.height - topMargin) }
+
+        init(_ viewport: GeometryProxy, chrome: MessageChrome.Value) {
+            size = viewport.size
+            let header = chrome.headers.map { viewport[$0].y }.max()
+            top = header.map { max(0, $0 + 8) } ?? 0
+            // 输入区本身已避让 tab 栏和键盘。朗读按钮不显示时可能仍有一个零高的锚点。
+            var edge = chrome.input.map { viewport[$0].y } ?? size.height
+            if let reading = chrome.reading.map({ viewport[$0] }), reading.height > 0 {
+                edge = min(edge, reading.minY)
+            }
+            bottom = max(0, size.height - edge)
+        }
+    }
+
     private struct ChatPage: View {
         let owner: () -> ChatView
         var body: some View {
             let chat = owner()
             ZStack {
+                if chat.padLayout == nil { chat.phoneContent } else { PadPage(owner: owner) }
+            }
+            .backgroundPreferenceValue(MessageChrome.self) { chrome in
                 if !chat.studioTheme {
-                    // 消息独占完整窗口，只有键盘会改变滚动视口。控件在另一层自行避让底栏。
-                    chat.messageLayer
+                    // 滚动视口延伸到控件背后，只有键盘会缩短视口。
+                    chat.messageLayer(under: chrome)
                         .padding(.leading, chat.chatLeading)
                         .frame(maxWidth: chat.pageWidth)
                         .ignoresSafeArea(.container, edges: .vertical)
                 }
-                if chat.padLayout == nil { chat.phoneContent } else { PadPage(owner: owner) }
             }
             .background { AppBackground() }
         }
@@ -608,11 +658,16 @@ struct ChatView: View {
 
     // MARK: - 聊天布局
 
+    private var readingControl: some View {
+        StopReadingButton()
+            .anchorPreference(key: MessageChrome.self, value: .bounds) { .init(reading: $0) }
+    }
+
     // 舞台与输入条只分配浮层的空间，避免审批面板、投屏小窗盖到输入框上。
     private var phoneContent: some View {
         VStack(spacing: 0) {
             ChatStage { self }
-            StopReadingButton()
+            readingControl
             if !isLandscape || !studioTheme { composer }
         }
     }
@@ -621,7 +676,7 @@ struct ChatView: View {
         VStack(spacing: 0) {
             ChatStage { self }
             VStack(spacing: 0) {
-                StopReadingButton()
+                readingControl
                 composer
             }
             .padding(.leading, chatLeading)
@@ -777,6 +832,7 @@ struct ChatView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, chatLeading)
                 .padding(.top, padLayout != nil ? 0 : compactStage ? Screen.top : stageBottom - 54)
+                .anchorPreference(key: MessageChrome.self, value: .bottom) { .init(headers: [$0]) }
                 .zIndex(4)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
@@ -827,6 +883,7 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             topBar
                 .padding(.leading, chatLeading)
+                .anchorPreference(key: MessageChrome.self, value: .bottom) { .init(headers: [$0]) }
                 .zIndex(10)
 
             // **浏览器小窗（右下角，照鱼袋的 BrowserThumbnail）。**
@@ -956,6 +1013,10 @@ struct ChatView: View {
             .allowsHitTesting(isFace)
 
         }
+        .anchorPreference(key: MessageChrome.self, value: .bottom) { edge in
+            // 分栏时角色在左侧，全屏时角色是背景，两者都不占消息列的顶部。
+            .init(headers: compactStage || chatLeading > 0 ? [] : [edge])
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chatZoom || chatLeading > 0 ? .center : .top)
         .padding(.top, chatZoom ? 0 : stageTop)
     }
@@ -1053,10 +1114,11 @@ struct ChatView: View {
 
     // MARK: - 滚动联动
 
-    private func handleScroll(_ y: CGFloat) {
-        // **算增量这一步绝不碰 @State。** 见 `scrollYRef` 的注释：
-        // 原来这里每帧写一次 `lastScrollY`，整页跟着每帧重算
-        let delta = y - scrollYRef.value
+    private func handleScroll(_ sample: ScrollOffsetKey.Sample) {
+        // 输入栏收起、工具卡折叠会缩短行程。新旧位置按同一边界比较，
+        // 避免系统把内容夹回底部的位移反过来弹出输入栏。
+        let y = max(sample.minY, sample.y)
+        let delta = y - max(sample.minY, scrollYRef.value)
         scrollYRef.value = y
         // 「还在不在底部」「一键到底显不显示」**不在这儿判**。
         //
@@ -1403,9 +1465,15 @@ struct ChatView: View {
     // 501 在实例化整棵消息树的泛型元数据时耗尽主线程栈。
     // 在列表、滚动观察和跟随逻辑之间截断类型，保留每一行的具体类型和稳定 ID。
     private var messageLayer: some View {
+        // 直播间的 JINE 窗口已有自己的标题栏和边界。
+        messageLayer(under: .init())
+    }
+
+    private func messageLayer(under chrome: MessageChrome.Value) -> some View {
         ScrollViewReader { proxy in
             GeometryReader { viewport in
-                MessageViewport(chat: self, store: store, proxy: proxy, viewport: viewport)
+                MessageViewport(chat: self, store: store, proxy: proxy,
+                                viewport: MessageLayout(viewport, chrome: chrome))
             }
         }
         // 换会话丢弃旧 scrollPosition、减速和懒加载缓存。
@@ -1418,14 +1486,14 @@ struct ChatView: View {
         let chat: ChatView
         @ObservedObject var store: AppStore
         let proxy: ScrollViewProxy
-        let viewport: GeometryProxy
+        let viewport: MessageLayout
 
         var body: some View {
             chat.messageViewport(proxy: proxy, viewport: viewport)
         }
     }
 
-    private func messageViewport(proxy: ScrollViewProxy, viewport: GeometryProxy) -> some View {
+    private func messageViewport(proxy: ScrollViewProxy, viewport: MessageLayout) -> some View {
         ObservedMessages(chat: self, store: store, viewport: viewport)
             // 支持尺寸锚点的系统会同时处理内容增长和键盘动画，不再叠加命令式滚动。
             // 旧系统将条数和正文合为一次变更，首块正文抵达时只跟随一次。
@@ -1441,7 +1509,7 @@ struct ChatView: View {
             // 键盘一起来就得贴回底部。首次出现、切换会话和视口缩小时也按跟随状态贴底。
             // 视口变大时系统自然夹到合法底边，不从旧偏移再减键盘高度。
             .onAppear {
-                scrollYRef.viewportSize = viewport.size
+                scrollYRef.viewportSize = viewport.visibleSize
                 if followBottom { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.latestHistoryRevision) { _ in
@@ -1449,11 +1517,11 @@ struct ChatView: View {
                 guard followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
-            .onChange(of: viewport.size) { size in
+            .onChange(of: viewport.visibleSize) { size in
+                if #available(iOS 17.0, *) { return } // ChatResizeAnchor 随系统布局更新。
                 let previous = scrollYRef.viewportSize
                 scrollYRef.viewportSize = size
-                // 只有键盘和窗口变化会压缩普通聊天的视口。
-                // 16 的分屏变宽会重新换行。一次尺寸变化只滚一次，手机仍只响应高度缩小。
+                // 输入框长高和底栏切换也会压缩可读空间。读历史时不发滚动命令。
                 if padLayout != nil, size.width > 0, size.width != previous.width {
                     guard followBottom else { return }
                 } else {
@@ -1476,13 +1544,15 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private struct ClearMessageEdges: ViewModifier {
+    private struct MessageEdges: ViewModifier {
+        let topMargin: CGFloat
+
         @ViewBuilder func body(content: Content) -> some View {
             if #available(iOS 26.0, *) {
-                content.contentMargins(.vertical, 0, for: .scrollContent)
+                content.contentMargins(.top, topMargin, for: .scrollContent)
                     .scrollEdgeEffectHidden(true, for: .vertical)
             } else if #available(iOS 17.0, *) {
-                content.contentMargins(.vertical, 0, for: .scrollContent)
+                content.contentMargins(.top, topMargin, for: .scrollContent)
             } else {
                 content
             }
@@ -1492,49 +1562,43 @@ struct ChatView: View {
     private struct ObservedMessages: View {
         let chat: ChatView
         @ObservedObject var store: AppStore
-        let viewport: GeometryProxy
+        let viewport: MessageLayout
 
         var body: some View {
             chat.observedMessages(viewport: viewport)
         }
     }
 
-    private func observedMessages(viewport: GeometryProxy) -> some View {
+    private func observedMessages(viewport: MessageLayout) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: ScrollOffsetKey.self,
-                        value: geo.frame(in: .named("msgScroll")).minY
-                    )
-                }
-                .frame(height: 0)
-
                 MessageRows(chat: self, store: store)
+                    .padding(.top, viewport.top - viewport.topMargin)
+                    // 底部内边距要在 bottom 锚点和测距探针之前，滚到底、跟随和手拖共用同一终点。
+                    .padding(.bottom, viewport.bottom)
                 Color.clear.frame(height: 1).padding(.vertical, studioTheme ? 11 : 0).id("bottom")
-
-                // **离底距离探针（低版本兜底）。**
-                //
-                // 挂在 LazyVStack **外面**：它不能是懒加载子项 —— 最后一行离屏时
-                // `.id("bottom")` 那个可能没实例，恰好在最该显示按钮的时候测不到。
-                // 这里量「整段内容的底边 - 视口高度」，0 = 贴底
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: MessageBottomYKey.self,
-                        value: max(0, geo.frame(in: .named("msgScroll")).maxY - viewport.size.height)
-                    )
-                }
-                .frame(height: 0)
             }
-            // 短会话也从上方起排。内容超过一屏后仍按原来的跟随策略贴底。
-            .frame(minHeight: studioTheme ? nil : viewport.size.height, alignment: .top)
+            // 短会话从顶栏下沿起排，系统已加的顶部边距不能再撑高内容。
+            .frame(minHeight: studioTheme ? nil : viewport.contentHeight, alignment: .top)
+            // 量整个栈，首尾行离屏、尚未实例化时也有有效的几何信息。
+            .background {
+                GeometryReader { geo in
+                    let frame = geo.frame(in: .named("msgScroll"))
+                    let limit = min(0, viewport.contentHeight - frame.height)
+                    Color.clear
+                        .preference(key: ScrollOffsetKey.self,
+                                    value: .init(y: frame.minY - viewport.topMargin, minY: limit))
+                        .preference(key: MessageBottomYKey.self,
+                                    value: max(0, frame.maxY - viewport.size.height))
+                }
+            }
         }
-        .modifier(ClearMessageEdges())
+        .modifier(MessageEdges(topMargin: viewport.topMargin))
         .coordinateSpace(name: "msgScroll")
         .modifier(ChatResizeAnchor(following: following))
         .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
-        .onPreferenceChange(ScrollOffsetKey.self) { y in
-            handleScroll(y)
+        .onPreferenceChange(ScrollOffsetKey.self) { sample in
+            handleScroll(sample)
         }
         // 离底距离：iOS 18+ 走系统的滚动几何（准），低版本走上面那根探针
         .modifier(BottomDistanceObserver { d, legacy in
@@ -1712,12 +1776,14 @@ struct ChatView: View {
     /// 从后往前找第一条 `msg`：工具行可能插在末尾，直接取 `items.last` 会拿错
     private var streamTailLength: [Int] {
         if #available(iOS 17, *) { return [] }
+        // 16 没有尺寸锚点。执行卡展开、完成收起时，正文长度可能完全没变。
+        let layout = [store.items.count, openTurns.count, openToolGroups.count]
         for item in store.items.reversed() {
             if case .msg(let m) = item, m.role == .her {
-                return [store.items.count, m.text.count, m.replyFiles.count, m.thinking.isEmpty ? 0 : 1]
+                return layout + [m.text.count, m.replyFiles.count, m.thinking.isEmpty ? 0 : 1]
             }
         }
-        return [store.items.count]
+        return layout
     }
     /// 折叠判定：callout 一行大约 18~20 个汉字
 
@@ -3058,6 +3124,9 @@ struct ChatView: View {
         .layoutPriority(1)
         .offset(y: hidden ? 140 : 0)
         .opacity(hidden ? 0 : 1)
+        // 量外层布局边界，避开收起动画的位移。收起后只保留底栏和安全区。
+        .anchorPreference(key: MessageChrome.self, value: hidden ? .bottom : .top) { .init(input: $0) }
+        .allowsHitTesting(!hidden)
         .animation(Motion.spring(response: 0.32, dampingFraction: 0.86), value: hidden)
     }
 

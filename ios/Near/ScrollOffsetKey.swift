@@ -1,9 +1,14 @@
 import SwiftUI
 
-/// 滚动位移探针：判断是往下翻还是往上翻
+/// 同一帧采集位置和滚动下限，输入栏收起时下限也会变。
 struct ScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    struct Sample: Equatable {
+        var y: CGFloat = 0
+        var minY: CGFloat = 0
+    }
+
+    static var defaultValue: Sample { Sample() }
+    static func reduce(value: inout Sample, nextValue: () -> Sample) {
         value = nextValue()
     }
 }
