@@ -139,6 +139,8 @@ final class NearEar: ObservableObject {
 
     private let engine = AVAudioEngine()
     private var offline: NearOfflineDictation?
+    private var localContinuous = false
+    private static var useSystemContinuous: Bool { UserDefaults.standard.bool(forKey: "near.speech.systemContinuous") }
     private var recognizer: SFSpeechRecognizer?
     private var buffers: SpeechBuffers?
     private var nextBuffers: SpeechBuffers?
@@ -164,7 +166,7 @@ final class NearEar: ObservableObject {
         guard isListening else { return nil }
         if paused { return continuousHint }
         if finishing { return continuous ? "正在确认这句话…" : "正在离线识别，再点麦克风取消" }
-        if continuous && hasTranscript { return continuousHint }
+        if continuous && (hasTranscript || (localContinuous && tapped)) { return continuousHint }
         guard tapped else { return "正在准备麦克风…" }
         if quietInput && !heardSound { return "麦克风已打开，尚未检测到明显声音，请检查输入设备" }
         if !continuous { return "离线听写 · 再点麦克风转成文字，最长 30 秒" }
@@ -174,6 +176,7 @@ final class NearEar: ObservableObject {
     var recognitionStatus: String? {
         guard isListening, !paused else { return nil }
         if !continuous { return finishing ? "离线识别中" : (tapped ? "正在录音" : "正在准备麦克风…") }
+        if localContinuous { return "离线连续识别中" }
         if cloud { return "伶鹊识别中" }
         guard recognition != nil else { return "正在准备麦克风…" }
         return systemMode ? "系统识别中（可能联网）" : "iPhone 端上识别中"
@@ -188,7 +191,7 @@ final class NearEar: ObservableObject {
     var onRecordingStopped: (() -> Void)?
     static var canRecord: Bool {
         AVAudioSession.sharedInstance().recordPermission == .granted &&
-        SFSpeechRecognizer.authorizationStatus() == .authorized
+        (!useSystemContinuous || SFSpeechRecognizer.authorizationStatus() == .authorized)
     }
 
     private init() {}
@@ -209,6 +212,10 @@ final class NearEar: ObservableObject {
         notice = nil
         needsForeground = false
         continuous = repeatMode
+        localContinuous = repeatMode && !Self.useSystemContinuous
+        if !repeatMode || localContinuous {
+            Task { @MainActor in SpeechModelDownload.shared.start() }
+        }
         isListening = true
         if repeatMode { continuousHint = "正在准备麦克风…" }
         onPartial = update
@@ -224,7 +231,7 @@ final class NearEar: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
                 guard ok else { self.fail("麦克风未授权，请到设置 → 隐私与安全性 → 麦克风开启"); return }
-                if !repeatMode {
+                if !repeatMode || self.localContinuous {
                     self.authorized = true
                     self.begin()
                     return
@@ -270,14 +277,15 @@ final class NearEar: ObservableObject {
 
     private func begin() {
         // 单发不创建系统识别任务，也不触发系统听写权限或云端回退。
-        let service = continuous ? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) : nil
+        let useSystem = continuous && !localContinuous
+        let service = useSystem ? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) : nil
         // 只把伶鹊配置下的 Key 用于伶鹊，不能把别家模型的凭据发过去。
-        let configuredKey = continuous && NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
+        let configuredKey = useSystem && NearVoiceConfig.kind == "lingque" ? NearVoiceConfig.apiKey : ""
         let key = configuredKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let available = service?.isAvailable == true
         let local = !cloud && !systemMode && available && service?.supportsOnDeviceRecognition == true
         let nativeAvailable = !cloud && available && (local || key.isEmpty || systemMode)
-        guard nativeAvailable || !key.isEmpty || !continuous else {
+        guard nativeAvailable || !key.isEmpty || !useSystem else {
             fail("系统中文识别不可用，请检查网络和设置 → 通用 → 键盘 → 启用听写")
             return
         }
@@ -315,8 +323,20 @@ final class NearEar: ObservableObject {
             let native = feed
             native.attach(buffers, generation: token)
             if !tapped {
-                if !continuous {
-                    guard let recording = NearOfflineDictation(format: format) else {
+                if !useSystem {
+                    let receive: (NearOfflineDictation.Outcome) -> Void = { [weak self] outcome in
+                        guard let self, self.generation == token, self.continuous, self.localContinuous else { return }
+                        switch outcome {
+                        case .success(let text):
+                            self.continuousHint = "已识别 · " + String(text.suffix(36))
+                            self.callback?(text)
+                        case .empty:
+                            self.continuousHint = "没听清这句，继续听…"
+                        case .failure(let message):
+                            self.fail(message)
+                        }
+                    }
+                    guard let recording = NearOfflineDictation(format: format, onSentence: localContinuous ? receive : nil) else {
                         fail("麦克风格式无法转换为离线听写需要的 16 kHz 单声道")
                         return
                     }
@@ -345,6 +365,11 @@ final class NearEar: ObservableObject {
                 engine.prepare()
                 try engine.start()
                 checkMicrophone()
+            }
+            if localContinuous {
+                continuousHint = "离线连发 · 停顿后自动发送，点麦克风结束"
+                NearLog.log("asr", "开始本地连续听写")
+                return
             }
             if offline != nil {
                 let limit = DispatchWorkItem { [weak self] in
@@ -384,7 +409,7 @@ final class NearEar: ObservableObject {
             if !self.paused, !self.finishing, !self.heardSound, self.feed.heardSound {
                 self.heardSound = true
                 self.quietInput = false
-                if self.continuous && self.partial.isEmpty {
+                if self.continuous && !self.localContinuous && self.partial.isEmpty {
                     self.watchRecognition(key: self.backupKey)
                 }
             } else if !self.paused, !self.finishing, !self.heardSound, !self.quietInput, self.partial.isEmpty {
@@ -588,11 +613,25 @@ final class NearEar: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: item)
     }
 
+    func finishContinuous() {
+        if continuous && localContinuous && !finishing { endUtterance() }
+        else { stop() }
+    }
+
     func endUtterance() {
         guard isListening else { return }
         guard !finishing, tapped else { stop(); notice = "已取消语音输入，未发送"; return }
         finishing = true
         deadline?.cancel()
+        if localContinuous, let offline {
+            stopCapture()
+            let token = generation
+            offline.drain { [weak self] in
+                guard let self, self.generation == token else { return }
+                self.stop()
+            }
+            return
+        }
         if let offline {
             stopCapture()
             guard feed.receivedInput else { fail("麦克风没有交付音频，请检查输入设备"); return }
@@ -612,6 +651,8 @@ final class NearEar: ObservableObject {
                     NearLog.log("asr", "离线听写完成")
                     self.partial = text
                     self.complete()
+                case .empty:
+                    self.fail("没有听清，请再说一次")
                 case .failure(let message):
                     NearLog.log("asr", "离线听写失败 \(message)")
                     self.fail(message)
@@ -660,7 +701,7 @@ final class NearEar: ObservableObject {
     // 暂停投递而非拆除录音会话。正在说话时优先保住这一句。
     func pauseForPlayback() -> Bool {
         if !isListening || paused { return true }
-        guard continuous, partial.isEmpty, !finishing, authorized else { return false }
+        guard continuous, partial.isEmpty, offline?.hasPendingSpeech != true, !finishing, authorized else { return false }
         paused = true
         deadline?.cancel()
         heardSound = false
@@ -678,6 +719,7 @@ final class NearEar: ObservableObject {
         Task { @MainActor [recordingID] in VoiceActivity.playback(false, recording: recordingID) }
         continuousHint = "正在听，说完一句自动发送"
         guard engine.isRunning else { fail("麦克风输入中断，请重新开始听写"); return }
+        if localContinuous { return }
         if cloud ? backup == nil : buffers == nil { begin() }
     }
 
@@ -687,6 +729,7 @@ final class NearEar: ObservableObject {
         onRecordingStopped = nil
         isListening = false
         continuous = false
+        localContinuous = false
         releaseInput()
         paused = false
         authorized = false

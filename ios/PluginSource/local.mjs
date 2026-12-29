@@ -4,9 +4,9 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { crc32, gzip, inflateRaw } from 'node:zlib';
+import { crc32, gzip, gunzip, inflateRaw } from 'node:zlib';
 import { promisify } from 'node:util';
-import { packTar } from '../process/node_modules/modern-tar/dist/web/index.js';
+import { packTar, unpackTar } from '../process/node_modules/modern-tar/dist/web/index.js';
 import { parseRegistrySpec, registryError, secureUrl } from './registry.mjs';
 
 const limit = 24 * 1024 * 1024;
@@ -60,6 +60,26 @@ async function readZip(bytes, add, signal) {
   requireValid(i === end);
 }
 
+async function readTgz(bytes, add, signal) {
+  const raw = await promisify(gunzip)(bytes, { maxOutputLength: limit + maxEntries * 1024 });
+  let count = 0, size = 0;
+  const entries = await unpackTar(raw, { strict: true });
+  for (const { header, data } of entries) {
+    signal?.throwIfAborted();
+    requireValid(++count <= maxEntries, '插件条目过多');
+    requireValid(['file', 'directory'].includes(header.type) &&
+      !Object.keys(header.pax ?? {}).some(k => k.startsWith('GNU.sparse.')), '不支持链接、设备和稀疏文件');
+    const name = header.name.replace(/^(\.\/)+/, '');
+    if (header.type === 'directory') {
+      if (name && name !== '.') add(name.replace(/\/?$/, '/'));
+      continue;
+    }
+    requireValid(Number.isSafeInteger(header.size) && header.size === (data?.length ?? 0) &&
+      (size += header.size) <= limit, '归档长度无效或解压后超过 24 MB');
+    add(name, data ?? new Uint8Array());
+  }
+}
+
 async function filesAt(path, signal) {
   const files = new Map(), names = new Set();
   const add = (name, data) => {
@@ -88,7 +108,8 @@ async function filesAt(path, signal) {
       requireValid(bytes <= limit, '插件不能超过 24 MB');
       const data = await readFile(file, { signal });
       requireValid(data.length === info.size, '读取时插件文件发生变化');
-      if (depth === 0) await readZip(data, add, signal);
+      if (depth === 0 && /\.(tgz|tar\.gz)$/i.test(path)) await readTgz(data, add, signal);
+      else if (depth === 0) await readZip(data, add, signal);
       else add(name, data);
     }
   }
@@ -113,7 +134,7 @@ export async function localSource(profile, args, fetchImpl, signal) {
   try { files = await filesAt(path, signal); }
   catch (error) {
     signal?.throwIfAborted();
-    throw registryError((path.endsWith('.zip') ? '读取或解压 ZIP 失败' : '读取插件文件夹失败') +
+    throw registryError((/\.(zip|tgz|tar\.gz)$/i.test(path) ? '读取或解压插件包失败' : '读取插件文件夹失败') +
       ' · ' + (error.syscall ? error.code : error.message));
   }
   const json = files.get('package.json');

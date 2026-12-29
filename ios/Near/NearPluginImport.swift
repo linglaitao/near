@@ -17,7 +17,7 @@ enum PluginStaging {
                 catch { throw EngineStateFailure("iCloud 下载失败，请在「文件」中下载后重试：\(error.localizedDescription)") }
             }
         }
-        // 与构建时注入的 isNearImport 一致，只传 realpath 下的 $HOME/.plugins/<uuid>[.zip]。
+        // 选择器暂存路径与构建时注入的 nearImportPath 一致。
         let directoryURL = URL(fileURLWithPath: home, isDirectory: true)
             .deletingLastPathComponent().appendingPathComponent(".plugins", isDirectory: true)
         try files.createDirectory(at: directoryURL, withIntermediateDirectories: true)
@@ -37,14 +37,15 @@ enum PluginStaging {
             do {
                 // 等文件提供商交付后再判类型和大小，避免把云端占位文件当成空 ZIP。
                 let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-                guard directory || url.pathExtension.lowercased() == "zip" else {
-                    throw EngineStateFailure("请选择 ZIP 文件或插件文件夹")
+                let suffix = [".zip", ".tgz", ".tar.gz"].first { url.lastPathComponent.lowercased().hasSuffix($0) }
+                guard directory || suffix != nil else {
+                    throw EngineStateFailure("请选择 ZIP、TGZ、tar.gz 或插件文件夹")
                 }
                 let origin = source.resolvingSymlinksInPath().path
                 guard root.path != origin, !root.path.hasPrefix(origin + "/") else {
                     throw EngineStateFailure("请选择插件目录，不能选择包含暂存区的上级目录")
                 }
-                let name = UUID().uuidString.lowercased() + (directory ? "" : ".zip")
+                let name = UUID().uuidString.lowercased() + (directory ? "" : (suffix ?? ""))
                 let target = root.appendingPathComponent(name, isDirectory: directory)
                 staged = target
                 var bytes = 0, count = 0
@@ -125,6 +126,48 @@ final class NearPluginImport: ObservableObject {
     @Published private(set) var startedAt: Date?
     @Published private(set) var bundleTarget: String?
     @Published private(set) var report: String?
+    @Published private(set) var steps: [String] = []
+    @Published private(set) var requiresRestart = false
+
+    private func record(_ step: String) {
+        steps.append(step)
+        NearLog.log("plugin", step)
+    }
+
+    @MainActor
+    func restartProfile() {
+        guard !busy, NearEngine.shared.phase == .running else { return }
+        guard AppStore.shared?.busy != true, NearJobs.shared.runningCount == 0 else {
+            report = "有任务正在运行，请结束后再重启引擎"
+            return
+        }
+        progress = "正在重启引擎…"
+        let engine = NearEngine.shared
+        engine.restartWhenStopped { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                defer { self.progress = nil }
+                if case .failure(let error) = result {
+                    self.failed = true
+                    self.report = "重启失败 · " + error.localizedDescription
+                    return
+                }
+                for _ in 0..<60 {
+                    if engine.phase == .running, engine.baseUrl != nil, engine.token != nil {
+                        await self.reload()
+                        let problem = self.warning ?? NearPluginList.shared.lastError
+                        self.requiresRestart = problem != nil
+                        self.report = problem ?? "引擎已重新连接，已刷新插件清单"
+                        self.failed = problem != nil
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                self.failed = true
+                self.report = "未能确认引擎重启，请在引擎页查看状态"
+            }
+        }
+    }
     @Published private(set) var warning: String?
     @Published private(set) var failed = false
     @Published private var refreshID: UUID?
@@ -232,9 +275,9 @@ final class NearPluginImport: ObservableObject {
         return bundle
     }
 
-    func install(_ path: URL, enable: Bool) async {
+    func install(spec: String, staged path: URL?, enable: Bool) async {
         guard progress == nil else {
-            await PluginStaging.remove(path)
+            if let path { await PluginStaging.remove(path) }
             return
         }
         bundleTarget = nil
@@ -242,7 +285,9 @@ final class NearPluginImport: ObservableObject {
         startedAt = Date()
         progress = "等待引擎解包、校验并安装依赖，45 秒未返回将核对进度"
         failed = false
-        NearLog.log("plugin", "提交本地安装，启用=\(enable)")
+        steps = []
+        record(path == nil ? "已提交插件包名或工作区路径" : "已选择文件并完成本地复制")
+        record("提交安装，等待引擎解包并校验 package.json 和 dsh.bundle.patch")
         refreshID = nil
         NearPluginList.shared.invalidateRead()
         var stage = "引擎安装"
@@ -255,7 +300,7 @@ final class NearPluginImport: ObservableObject {
             let answer: Any
             do {
                 answer = try await request("installBundle", [
-                    "spec": path.path, "options": ["requestId": id, "enabled": false] as [String: Any]
+                    "spec": spec, "options": ["requestId": id, "enabled": false] as [String: Any]
                 ])
             } catch is URLError {
                 // 原请求可能仍在引擎中安装依赖。只等相同 requestId，不再安装一次。
@@ -271,13 +316,14 @@ final class NearPluginImport: ObservableObject {
                 }
             }
             var restart = try Self.needsRestart(answer)
-            NearLog.log("plugin", "引擎已返回安装回执")
+            record("解包、清单校验和安装完成，正在回读")
             guard let receipt = answer as? [String: Any], let name = receipt["bundle"] as? String,
                   !name.isEmpty else { throw EngineStateFailure("引擎未返回安装包名，请刷新清单确认") }
             bundleTarget = name
             stage = "引擎已接收「\(name)」，回读安装包清单"
             progress = "已安装「\(name)」，正在回读安装包清单"
             let installed = try await readBack(name, version: receipt["version"] as? String)
+            record("已在安装包清单中找到 \(name) · \(installed.version)")
             var current = installed
             if let problem = installed.problem { throw EngineStateFailure(problem) }
             if enable && !installed.enabled {
@@ -289,22 +335,23 @@ final class NearPluginImport: ObservableObject {
                 let change = try await changeEnabled(installed, to: true)
                 restart = restart || change.restart
                 current = change.bundle
+                record("启用状态已回读")
             }
             stage = "已安装「\(name)」，核对插件状态"
             let status = try await pluginStatus(current, restart: restart)
             report = "已安装「\(name)」 · " + status
-            NearLog.log("plugin", "安装回读完成")
+            record(status)
             failed = false
         } catch {
             if !Task.isCancelled {
                 report = stage + "失败 · " + error.localizedDescription
-                NearLog.log("plugin", "安装未确认，已取得包名=\(bundleTarget != nil)")
+                record(stage + "失败 · \((error as NSError).domain) \((error as NSError).code)")
                 failed = true
             }
         }
         progress = nil
         startedAt = nil
-        await PluginStaging.remove(path)
+        if let path { await PluginStaging.remove(path) }
         guard progress == nil else { return }
         guard !Task.isCancelled else { return }
         if failed { await reload() }
@@ -332,6 +379,7 @@ final class NearPluginImport: ObservableObject {
             throw EngineStateFailure("引擎已重启，请刷新确认")
         }
         let selection = bundle.enabled ? "已启用" : "未启用"
+        if restart { requiresRestart = true }
         let status = restart ? "配置\(selection) · 重启引擎后生效" : selection
         if let error = list.lastError { throw EngineStateFailure("安装包\(status) · " + error) }
         if bundle.enabled && bundle.declaresPlugins && !restart {
@@ -357,10 +405,12 @@ final class NearPluginImport: ObservableObject {
         do {
             let change = try await changeEnabled(bundle, to: !bundle.enabled)
             let status = try await pluginStatus(change.bundle, restart: change.restart)
+            record(action + "回读完成 · " + status)
             report = "「\(bundle.name)」 · " + status
             failed = false
         } catch {
             guard !Task.isCancelled else { progress = nil; return }
+            record(action + "未确认 · \((error as NSError).domain) \((error as NSError).code)")
             report = "「\(bundle.name)」\(action)未确认 · " + error.localizedDescription
             failed = true
         }

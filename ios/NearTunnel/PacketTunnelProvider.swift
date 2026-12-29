@@ -12,11 +12,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var gate = NearLocalFlow()
     private var direct = false
     private var probing = false
+    private var loggedRead = false
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
+        log.notice("startTunnel entered")
         queue.async {
             guard self.generation == nil else {
+                self.log.error("startTunnel duplicate · NearTunnel 1")
                 completionHandler(NSError(domain: "NearTunnel", code: 1))
                 return
             }
@@ -25,13 +28,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
             let probe = !self.direct && (options?["nearProbe"] as? NSNumber)?.boolValue == true
             self.pending = completionHandler
-            self.log.info("startTunnel direct=\(self.direct) probe=\(probe), applying IPv4 /32")
+            self.loggedRead = false
+            self.log.notice("startTunnel options direct=\(self.direct) probe=\(probe)")
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
+            // 与 LocalDevVPN 一致，接口前缀和唯一目标的主机路由分开。
+            // RSD 地址由 Reach.rs 后续协商，仅在它的用户态隧道使用。
             let mask = "255.255.255.255"
-            let ip = NEIPv4Settings(addresses: ["10.7.0.2"], subnetMasks: [mask])
+            let ip = NEIPv4Settings(addresses: ["10.7.0.2"], subnetMasks: ["255.255.255.0"])
             ip.includedRoutes = [NEIPv4Route(destinationAddress: "10.7.0.1", subnetMask: mask)]
+            ip.excludedRoutes = [NEIPv4Route.default()]
             settings.ipv4Settings = ip
-            settings.mtu = 1500
+            self.log.notice("setTunnelNetworkSettings begin · IPv4 10.7.0.2/24 → 10.7.0.1/32 · default excluded · system MTU · no DNS/IPv6")
             self.setTunnelNetworkSettings(settings) { error in
                 self.queue.async {
                     guard self.generation == id else { return }
@@ -41,16 +48,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         let cause = error as NSError
                         self.log.error("setTunnelNetworkSettings: \(cause.domain, privacy: .public) \(cause.code), \(cause.localizedDescription, privacy: .public)")
                         self.generation = nil
-                        finish?(NSError(domain: "NearTunnel.Settings", code: cause.code, userInfo: [
-                            NSLocalizedDescriptionKey: "setTunnelNetworkSettings · \(cause.domain) \(cause.code) · \(cause.localizedDescription)",
-                            NSUnderlyingErrorKey: cause
-                        ]))
+                        finish?(cause)
                     } else {
-                        self.log.info("setTunnelNetworkSettings completed, starting packet flow")
+                        self.log.notice("setTunnelNetworkSettings completed, starting packet flow")
                         self.gate = NearLocalFlow()
                         self.probing = probe
                         if probe { self.gate.deadline = .now() + 6 }
                         self.pump(id)
+                        self.log.notice("packetFlow.readPackets armed · startTunnel ready")
                         finish?(nil)
                     }
                 }
@@ -59,13 +64,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard self.generation == id, let finish = self.pending else { return }
                 self.pending = nil
                 self.generation = nil
-                self.log.error("setTunnelNetworkSettings timed out")
+                self.log.error("setTunnelNetworkSettings timed out · NearTunnel.Settings -1001")
                 finish(NSError(domain: "NearTunnel.Settings", code: -1001, userInfo: [
                     NSLocalizedDescriptionKey: "setTunnelNetworkSettings 在 8 秒内未回调"
                 ]))
             }
             self.queue.asyncAfter(deadline: .now() + (self.direct ? 960 : 90)) {
                 guard self.generation == id else { return }
+                self.log.notice("session lifetime reached")
                 self.clear()
                 self.cancelTunnelWithError(nil)
             }
@@ -123,6 +129,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         packetFlow.readPackets { packets, families in
             self.queue.async {
                 guard self.generation == id else { return }
+                if !self.loggedRead {
+                    self.loggedRead = true
+                    self.log.notice("packetFlow first read count=\(packets.count)")
+                }
                 for (packet, family) in zip(packets, families) where family.int32Value == AF_INET {
                     if let local = self.gate.returnPacket(packet) {
                         self.packetFlow.writePackets([local], withProtocols: [family])

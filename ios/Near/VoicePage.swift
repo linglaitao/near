@@ -68,6 +68,7 @@ struct VoicePage: View {
             Color.clear.frame(height: 8)
 
             explain
+            SpeechModelRow()
             apiCard
             listCard
 
@@ -171,7 +172,7 @@ struct VoicePage: View {
                 .font(.caption)
                 .foregroundStyle(Palette.dim)
             Text("OpenAI 兼容可填域名、/v1 或完整合成地址，留空使用系统音色。MiniMax 和伶鹊留空使用各自默认地址，需提供 Key 和音色 ID。各服务的 Key 分开存入钥匙串。"
-                 + "自动朗读和试听使用相同的服务，失败时不会切换为系统音色。\n单次听写使用内置 Whisper，录音不上传。说完再点一次麦克风，文字会填入输入框。连发优先使用系统端上识别，失败时可能由 Apple 在线识别，或使用已配置的伶鹊。")
+                 + "自动朗读和试听使用相同的服务，失败时不会切换为系统音色。\n单次听写使用内置 Whisper，录音不上传。说完再点一次麦克风，文字会填入输入框。首次听写会在 Wi-Fi 下准备 Base 模型，下载期间仍可使用内置模型。")
                 .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
                 .foregroundStyle(Palette.dimFaint)
                 .fixedSize(horizontal: false, vertical: true)

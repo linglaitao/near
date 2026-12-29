@@ -39,11 +39,12 @@ def adapt(backend):
     # Fail at build time if the upstream package backend changes its contract.
     anchors = {
         "    accepts(spec) {": """    accepts(spec) {
-      if (isNearImport(spec)) return true;""",
+      if (nearImportPath(spec)) return true;""",
         "      return runProfileOperation(context, args, { ...options, fetchImpl, hostPackages });": """
-      if (args[0] === 'add' && isNearImport(args[1])) {
+      const local = args[0] === 'add' && nearImportPath(args[1]);
+      if (local) {
         const { localSource } = await import('./local.mjs');
-        const source = await localSource(context.dir, args, fetchImpl, options.signal);
+        const source = await localSource(context.dir, ['add', local, ...args.slice(2)], fetchImpl, options.signal);
         return runProfileOperation(context, source.args, { ...options, fetchImpl: source.fetch, hostPackages });
       }
       return runProfileOperation(context, args, { ...options, fetchImpl, hostPackages });""",
@@ -53,12 +54,23 @@ def adapt(backend):
             raise ValueError("Review local plugin source for the new engine backend")
         backend = backend.replace(anchor, replacement)
     return (backend + r"""
-import { dirname, join, basename } from 'node:path';
-function isNearImport(spec) {
+import { dirname, join, basename, resolve, sep, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+function nearImportPath(spec) {
   const home = process.env.DSH_HOME;
-  return home && typeof spec === 'string' &&
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\.zip)?$/.test(basename(spec)) &&
-    spec === join(dirname(home), '.plugins', basename(spec));
+  if (!home || typeof spec !== 'string' || !spec || spec.includes('\0')) return;
+  const root = dirname(home), workspace = join(root, 'workspace');
+  let path = spec;
+  if (spec.startsWith('file:')) {
+    try {
+      path = spec.startsWith('file://') ? fileURLToPath(spec) : decodeURIComponent(spec.slice(5));
+    } catch { return; }
+  } else if (!isAbsolute(spec) && !spec.startsWith('./')) return;
+  if (path.startsWith('/root/workspace/')) path = path.slice('/root/workspace/'.length);
+  const file = resolve(workspace, path);
+  if (file.startsWith(workspace + sep)) return file;
+  if (file === join(root, '.plugins', basename(file)) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\.zip|\.tgz|\.tar\.gz)?$/.test(basename(file))) return file;
 }
 """).encode()
 
@@ -110,7 +122,37 @@ def ios_plugin_modules(archive, files):
         gate = b"process.platform === 'openharmony'" if path == PLUGINS + "preload.mjs" else b'process.platform === "openharmony"'
         if data.count(gate) != expected:
             raise ValueError("Review plugin platform gates: " + path)
+        if path.endswith("dsh-plugin-manager/lib/index.js"):
+            source = data.decode()
+            old = 'parsed.kind !== "registry") return refused("invalid-spec", "鸿蒙'
+            if source.count(old) != 1:
+                raise ValueError("Review local plugin precheck")
+            source = source.replace(old, 'parsed.kind !== "registry" && !ohosPluginPackages()?.accepts(spec)) return refused("invalid-spec", "iOS')
+            source = source.replace("仅支持注册表中的纯 JS 插件；Git、本地路径和直接归档请交给已连接的电脑安装。", "支持注册表、工作区目录和本地 ZIP/TGZ 纯 JS 插件。")
+            source = source.replace("鸿蒙本机仅支持注册表纯 JS 包，不运行安装脚本", "iOS 本机支持注册表、工作区目录和本地 ZIP/TGZ 纯 JS 包，不运行安装脚本")
+            data = source.replace("OHOS_PLUGIN_", "IOS_PLUGIN_").encode()
         yield path, data.replace(gate, b'(["darwin", "ios", "openharmony"].includes(process.platform))')
+    # 仅改 iOS 生成物。保留原存储路径和后端符号以兼容既有 generations。
+    for leaf in ("archive", "installer", "registry", "resolution", "store"):
+        path = PLUGINS + leaf + ".mjs"
+        data = archive.read("files/" + path)
+        if hashlib.sha256(data).hexdigest() != files[path]["sha256"]:
+            raise ValueError("Unexpected plugin installer digest: " + path)
+        yield path, data.decode().replace("OHOS_PLUGIN_", "IOS_PLUGIN_").replace("鸿蒙", "iOS").encode()
+    path = scope + "dsh-plugin-manager/lib/types/tools.js"
+    data = archive.read("files/" + path)
+    if hashlib.sha256(data).hexdigest() != files[path]["sha256"] or data.count(b"case 'install_bundle':") != 1:
+        raise ValueError("Review plugin_manager actions")
+    source = data.decode().replace("'install_bundle', 'remove_bundle'", "'install_bundle', 'reload', 'remove_bundle'")
+    source = source.replace("List plugins or bundles", "Use reload to refresh the active profile. install_bundle accepts workspace directories, ZIP, TGZ and file: paths. List plugins or bundles")
+    source = source.replace("case 'install_bundle':", """case 'reload': {
+                    const outcome = await manager.publishAndReload();
+                    const restartReason = outcome.restartReason ?? (ctx.get('hmr') ? undefined : 'no-hmr');
+                    return JSON.stringify({ ...outcome, restartReason,
+                        application: restartReason ? 'restart-required' : 'applied' });
+                }
+                case 'install_bundle':""")
+    yield path, source.encode()
     path = PLUGINS + "graph.mjs"
     data = archive.read("files/" + path)
     os_field = b"['os', 'openharmony']"

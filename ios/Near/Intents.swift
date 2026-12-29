@@ -77,7 +77,7 @@ struct AskNearIntent: AppIntent {
 
 struct StartContinuousVoiceIntent: AppIntent {
     static var title: LocalizedStringResource = "开始连续语音输入"
-    static var description = IntentDescription("在后台启动连续听写，按停顿逐句发送。需要已授权麦克风、语音识别和实时活动。")
+    static var description = IntentDescription("在后台启动连续听写，按停顿逐句发送。本地听写需要麦克风权限，后台录音需允许实时活动。")
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     static var openAppWhenRun: Bool { false }
@@ -105,7 +105,7 @@ struct StopContinuousVoiceIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        ShortcutEntry.shared.stop()
+        ShortcutEntry.shared.stop(finishSentence: true)
         return .result()
     }
 }

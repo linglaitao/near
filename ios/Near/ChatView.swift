@@ -203,7 +203,16 @@ struct ChatView: View {
         return min(padLayout.width, 760)
     }
 
-    private var compactStage: Bool { chatZoom || isLandscape || !store.showCharacter || stageH < 60 }
+    @State private var tightStage = false
+    private var compactStage: Bool { chatZoom || isLandscape || !store.showCharacter || stageH < 60 || tightStage }
+
+    private func fitStage(_ height: CGFloat) {
+        // 键盘和附件卡片同时出现时优先保留可滚动的消息区。测量输入栏以上的可用高度，
+        // 不读消息内容高度，避免角色收起后又立刻展开。
+        let expanded = stageTop + (store.faceMode ? faceSize + 38 : stageH + 58)
+        let compact = padLayout == nil && height > 0 && height < expanded + 135
+        if tightStage != compact { tightStage = compact }
+    }
     private var stageH: CGFloat {
         padLayout?.stageHeight(inColumn: chatLeading > 0) ?? min(232, max(128, Screen.height * 0.235))
     }
@@ -224,7 +233,9 @@ struct ChatView: View {
         if compactStage { return Screen.top + 52 }
         return stageTop + (store.faceMode ? faceSize + 38 : stageH + 58)
     }
-    private var topInset: CGFloat { studioTheme ? 5 : (padLayout == nil ? Screen.top + 4 : 4) }
+    @State private var headerHeight: CGFloat = 0
+    @State private var attachmentHint: String?
+    private var topInset: CGFloat { studioTheme ? 5 : 6 }
 
     private var composerBottom: CGFloat { studioTheme ? 4 : 12 }
     /// 现在这一句到底走哪儿。三个条件跟 AppStore.send() 里那条判断保持一致
@@ -282,7 +293,16 @@ struct ChatView: View {
         let owner: () -> ChatView
         var body: some View {
             let chat = owner()
-            if chat.studioTheme { chat.studioPageContent } else { chat.standardPageContent }
+            if chat.studioTheme {
+                chat.studioPageContent
+            } else {
+                GeometryReader { bounds in
+                    chat.standardPageContent
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .onAppear { chat.fitStage(bounds.size.height) }
+                        .onChange(of: bounds.size) { chat.fitStage($0.height) }
+                }
+            }
         }
     }
 
@@ -442,9 +462,9 @@ struct ChatView: View {
             scrollYRef = ScrollYRef()
             following = true
             showJumpBottom = false
+            attachmentHint = nil
             toastQueue.removeAll()
             toastText = nil
-            jumpBottomTick &+= 1
         }
         // 审批怎么收场的（超时 / 送不回去）要当场说出来 ——
         // 卡片一收就没下文的话，用户只会觉得「刚那下点了没用」
@@ -517,7 +537,7 @@ struct ChatView: View {
             CameraPicker { img in
                 if let data = img.jpegData(compressionQuality: 0.82) {
                     attachments.append(Attachment(name: "拍照", imageData: data))
-                    toastText = "拍好了，挂上了"
+                    attachmentHint = nil
                 }
             }
             .ignoresSafeArea()
@@ -727,10 +747,11 @@ struct ChatView: View {
 
     private var standardPageContent: some View {
         ZStack(alignment: .top) {
-            // iPad 的消息视口避开工具栏和角色。切换宽窄窗时复用同一个滚动视图。
+            // 角色名牌、工具栏高度包括安全区。只从视口扣一次，滚动时也不会穿过按钮。
             messageLayer
                 .padding(.leading, chatLeading)
-                .padding(.top, padLayout == nil ? 0 : stageBottom)
+                .clipped()
+                .padding(.top, max(stageBottom, headerHeight))
                 .zIndex(2)
 
             if store.isEmptySession && kbHeight == 0 && !isLandscape {
@@ -755,6 +776,7 @@ struct ChatView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, chatLeading)
                 .padding(.top, padLayout != nil ? 0 : compactStage ? Screen.top : stageBottom - 54)
+                .measureChatHeader()
                 .zIndex(4)
 
             // 模型没加载出来的时候以前是一片空背景，没有任何字 ——
@@ -795,6 +817,9 @@ struct ChatView: View {
             StageControls { self }
                 .zIndex(6)
         }
+        .onPreferenceChange(ChatHeaderHeight.self) { height in
+            if abs(height - headerHeight) > 0.5 { headerHeight = height }
+        }
         .toolbar(padLayout != nil || chatZoom ? .hidden : .visible, for: .tabBar)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.approval)
         .animation(Motion.spring(response: 0.3, dampingFraction: 0.86), value: store.userQuestion)
@@ -804,6 +829,7 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             topBar
                 .padding(.leading, chatLeading)
+                .measureChatHeader()
                 .zIndex(10)
 
             // **浏览器小窗（右下角，照鱼袋的 BrowserThumbnail）。**
@@ -1399,6 +1425,8 @@ struct ChatView: View {
                 MessageViewport(chat: self, store: store, proxy: proxy, viewport: viewport)
             }
         }
+        // 换会话丢弃旧 scrollPosition、减速和懒加载缓存。
+        .id(store.sessionGeneration)
         .frame(maxHeight: .infinity)
         .allowsHitTesting(!showPlus)
     }
@@ -1427,17 +1455,21 @@ struct ChatView: View {
                 guard followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
-            // 键盘一起来就得贴回底部。17+ 由尺寸锚点处理，16 只处理实际缩小的视口。
+            // 键盘一起来就得贴回底部。首次出现、切换会话和视口缩小时也按跟随状态贴底。
             // 视口变大时系统自然夹到合法底边，不从旧偏移再减键盘高度。
             .onAppear {
                 scrollYRef.viewportSize = viewport.size
-                if #available(iOS 17, *) { return }
                 if followBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: store.latestHistoryRevision) { _ in
+                // 第一页回包后再定位。向上加载旧页不会触发。
+                guard followBottom else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: viewport.size) { size in
                 let previous = scrollYRef.viewportSize
                 scrollYRef.viewportSize = size
-                if #available(iOS 17, *) { return }
+                // 任务栏、附件、键盘都会压缩实际视口。任何版本都要把尾锚留在可见区。
                 // 16 的分屏变宽会重新换行。一次尺寸变化只滚一次，手机仍只响应高度缩小。
                 if padLayout != nil, size.width > 0, size.width != previous.width {
                     guard followBottom else { return }
@@ -1486,6 +1518,7 @@ struct ChatView: View {
                 .frame(height: 0)
 
                 MessageRows(chat: self, store: store)
+                Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
 
                 // **离底距离探针（低版本兜底）。**
                 //
@@ -1590,7 +1623,6 @@ struct ChatView: View {
                 )
             }
 
-            Color.clear.frame(height: 1).padding(.top, 14).padding(.bottom, 8).id("bottom")
         }
         .modifier(ChatRowTargets(reading: !following))
         // 插入旧页、查看历史或减速期间禁用整列弹簧，避免把高度变化也做成位移动画。
@@ -1717,7 +1749,8 @@ struct ChatView: View {
     }
     /// 折叠判定：callout 一行大约 18~20 个汉字
 
-    private func bubble(_ m: ChatMessage) -> some View {
+    private func bubble(_ original: ChatMessage) -> some View {
+        let m = original.forDisplay
         return VStack(alignment: m.role == .me ? .trailing : .leading, spacing: studioTheme ? 2 : 7) {
         if studioTheme {
             HStack(spacing: 6) {
@@ -2999,12 +3032,11 @@ struct ChatView: View {
             if let t = toastText {
                 Text(t)
                     .font(.system(.caption, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 9)
-                    .studioToast()
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
+                    .foregroundStyle(Palette.inkMuted)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 4)
                     .id(t)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onAppear {
@@ -3016,6 +3048,12 @@ struct ChatView: View {
                             }
                         }
                     }
+            }
+            if let attachmentHint {
+                Text(attachmentHint).font(.caption2).foregroundStyle(Palette.inkMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .onTapGesture { self.attachmentHint = nil }
             }
             attachmentStrip
             // **「状态条」那个开关真生效。**
@@ -3394,7 +3432,7 @@ struct ChatView: View {
             Button {
                 Haptics.select()
                 if ear.isListening {
-                    if ear.continuous { store.stopContinuousVoice() } else { ear.endUtterance() }
+                    if ear.continuous { ear.finishContinuous() } else { ear.endUtterance() }
                 } else {
                     // 单发只改本会话的原草稿。识别完成后由用户确认文字、附件并发送。
                     let generation = store.sessionGeneration
@@ -3434,6 +3472,14 @@ struct ChatView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressStyle(feedback: false))
+            .contextMenu {
+                if !ear.isListening {
+                    Button("连续语音输入 · 停顿后自动发送") {
+                        let ids = Set(attachments.map(\.id))
+                        store.startContinuousVoice { prepareAttachments(only: ids) }
+                    }
+                }
+            }
             .accessibilityLabel(ear.continuous ? "停止连续语音输入" : (ear.finishing ? "取消识别" : (ear.isListening ? "结束录音并填入文字" : "离线语音输入")))
 
             TaskPiPButton(busy: store.busy) { store.approvalNotice = $0 }
@@ -3663,7 +3709,7 @@ struct ChatView: View {
     private func importBatch<T>(_ items: [T], read: @escaping (T) async throws -> Attachment) {
         let session = store.sessionId
         let generation = store.sessionGeneration
-        toastText = "正在读取 \(items.count) 个附件"
+        attachmentHint = "正在读取 \(items.count) 个附件"
         Task { @MainActor in
             var added = 0
             for item in items {
@@ -3673,7 +3719,7 @@ struct ChatView: View {
                 if let attachment { attachments.append(attachment); added += 1 }
             }
             let failed = items.count - added
-            toastText = failed == 0 ? "已添加 \(added) 个附件" : "已添加 \(added) 个，\(failed) 个读取失败"
+            attachmentHint = failed == 0 ? nil : "\(failed) 个附件读取失败，点按收起"
         }
     }
 
@@ -3730,7 +3776,8 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 18)
             }
-            .padding(.bottom, 8)
+            .frame(height: 44)
+            .padding(.bottom, 4)
         }
     }
 
@@ -3813,7 +3860,7 @@ struct ChatView: View {
                 Button {
                     showPlus = false
                     if ear.isListening {
-                        ear.stop()
+                        ear.finishContinuous()
                     } else {
                         let ids = Set(attachments.map(\.id))
                         store.startContinuousVoice { prepareAttachments(only: ids) }

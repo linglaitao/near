@@ -68,6 +68,14 @@ try {
   try {
     Date.now = () => now() + 120000;
     await assert.rejects(run(home, writable), { code: 'EACCES' });
+    const full = { ...writable, mode: 'danger-full-access' };
+    process.env.DSH_HOME = join(home, '.dsh');
+    mkdirSync(process.env.DSH_HOME, { recursive: true });
+    assert.equal(migrationRoot([ws], 'bash', full), home);
+    assert.equal(migrationRoot([ws], 'node', full), home);
+    assert.equal(migrationRoot([ws], 'node', { ...full, workspaceRoot: outside }), undefined);
+    process.env.DSH_HOME = outside;
+    assert.equal(migrationRoot([ws], 'bash', full), undefined);
   } finally { Date.now = now; }
   console.log('PASS', flavor, 'shell cwd, mounts, read-only, grants, symlinks, expiry',
     process.platform === 'win32' ? '(POSIX write test deferred)' : 'and writes');

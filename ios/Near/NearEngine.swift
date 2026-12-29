@@ -130,7 +130,7 @@ final class NearEngine: ObservableObject {
             deadline = Date().addingTimeInterval(7 * 24 * 3600)
             defaults.set(deadline, forKey: key)
         }
-        guard deadline > Date() else { return }
+        // 即使迁移窗口已过，也要提供可信根路径。shell 逐次检查引擎实际批给当前命令的模式。
         env["NEAR_GUEST_MIGRATION_ROOT"] = real(guestRoot).path
         env["NEAR_GUEST_MIGRATION_UNTIL"] = String(Int64(deadline.timeIntervalSince1970 * 1000))
     }
@@ -421,6 +421,42 @@ final class NearEngine: ObservableObject {
                 self.token = nil
             }
             self.setPhase(.installed)
+        }
+    }
+
+    // stop 是异步请求。确认旧宿主退出后才可备份 profile 或重新启动。
+    func restartWhenStopped(backupName: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+        stop()
+        queue.async { [weak self] in
+            guard let self else { return }
+            for _ in 0..<50 {
+                let phase = self.native?.currentState()["phase"] as? String
+                if let phase, ["idle", "exited", "stopped", "error"].contains(phase) {
+                    if let backupName {
+                        do {
+                            let destination = self.support.appendingPathComponent("backups", isDirectory: true)
+                            try self.fm.createDirectory(at: destination, withIntermediateDirectories: true)
+                            guard self.real(destination).path == self.real(self.support).appendingPathComponent("backups").path,
+                                  try self.dshHome.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                                throw EngineStateFailure("备份目录或 .dsh 是链接，已取消导入")
+                            }
+                            let name = (backupName as NSString).lastPathComponent
+                            let copy = destination.appendingPathComponent(name, isDirectory: true)
+                            let temporary = destination.appendingPathComponent(name + ".partial", isDirectory: true)
+                            try self.fm.copyItem(at: self.dshHome, to: temporary)
+                            try self.fm.moveItem(at: temporary, to: copy)
+                            NearLog.log("migration", "已备份当前 .dsh · \(name)")
+                        } catch {
+                            self.start { _ in completion(.failure(error)) }
+                            return
+                        }
+                    }
+                    self.start(completion: completion)
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            self.onMain { completion(.failure(EngineFailure("ios_host_stopping", "引擎尚未退出，请稍后重试"))) }
         }
     }
 

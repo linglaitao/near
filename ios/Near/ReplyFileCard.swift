@@ -8,6 +8,7 @@ struct ReplyFileCard: View {
     @State private var local: URL?
     @State private var thumbnail: UIImage?
     @State private var failed = false
+    @State private var size: String?
 
     var body: some View {
         Group {
@@ -43,7 +44,7 @@ struct ReplyFileCard: View {
                             }
                             .frame(height: 220)
                         }
-                        label(failed ? "附件已失效或无法读取" : local == nil ? "正在读取…" : "点按预览")
+                        label(failed ? "附件已失效或无法读取" : local == nil ? "正在读取…" : (size.map { $0 + " · " } ?? "") + "点按预览")
                     }
                 }
                 .disabled(local == nil)
@@ -91,6 +92,9 @@ struct ReplyFileCard: View {
             return (url, thumb.map { UIImage(cgImage: $0) })
         }.value
         guard !Task.isCancelled else { return }
+        if let url = result?.0, let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        }
         local = result?.0
         thumbnail = result?.1
         failed = result == nil

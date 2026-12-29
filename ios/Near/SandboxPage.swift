@@ -69,6 +69,7 @@ struct SandboxPage: View {
         VStack(alignment: .leading, spacing: 10) {
             Color.clear.frame(height: 8)
 
+            NearMigrationCard()
             riskCard
             prereqCard
             toggleCard

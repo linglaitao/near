@@ -20,7 +20,8 @@ struct StudioConversation: View {
                     LazyVStack(alignment: .leading, spacing: 5) {
                         ForEach(rows) { row in
                             switch row {
-                            case .msg(let message):
+                            case .msg(let original):
+                                let message = original.forDisplay
                                 VStack(alignment: message.role == .me ? .trailing : .leading, spacing: 5) {
                                     if !message.images.isEmpty { MessagePictures(message: message) }
                                     ForEach(message.replyFiles) { file in ReplyFileCard(file: file) }

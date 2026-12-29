@@ -192,17 +192,17 @@ struct RootView: View {
             if !EngineState.shared.sessions.contains(where: { $0.id == id }) {
                 let ready = await ShortcutEntry.shared.waitForEngine()
                 guard !Task.isCancelled, generation == store.sessionGeneration else { return }
-                guard ready else { store.debugNotice = "引擎尚未连接，暂时无法恢复会话。"; return }
+                guard ready else { store.approvalNotice = "引擎尚未连接，暂时无法恢复会话。"; return }
                 await EngineState.shared.refreshSessions(force: true)
             }
             guard !Task.isCancelled, generation == store.sessionGeneration, tab == .chat,
                   id != store.sessionId else { return }
             guard !store.hasExternalEntryDraft, !store.busy, store.openingSession == nil else {
-                store.debugNotice = "已保留当前任务和草稿，请稍后再切换会话。"
+                store.approvalNotice = "已保留当前任务和草稿，请稍后再切换会话。"
                 return
             }
             guard let row = EngineState.shared.sessions.first(where: { $0.id == id }) else {
-                store.debugNotice = "当前引擎未找到这条会话。"
+                store.approvalNotice = "当前引擎未找到这条会话。"
                 return
             }
             store.openEngineSession(row)
@@ -289,14 +289,15 @@ final class ShortcutEntry {
         try await start()
     }
 
-    func stop() {
+    func stop(finishSentence: Bool = false) {
         requestID = UUID()
         if startingVoice {
             askTask?.cancel()
             askTask = nil
             startingVoice = false
         }
-        AppStore.shared?.stopContinuousVoice()
+        if finishSentence && NearEar.shared.continuous { NearEar.shared.finishContinuous() }
+        else { AppStore.shared?.stopContinuousVoice() }
     }
 
     func start() async throws {
@@ -305,7 +306,7 @@ final class ShortcutEntry {
             guard !startingVoice else { throw failure("连续语音正在启动。") }
             AppStore.shared?.stopContinuousVoice()
         }
-        guard NearEar.canRecord else { throw failure("请先在 near 内授权麦克风和语音识别。") }
+        guard NearEar.canRecord else { throw failure("请先在 near 内授权麦克风，使用系统连发时还需授权语音识别。") }
         guard askTask == nil, !NearEar.shared.isListening else {
             throw failure("正在处理其他语音或快捷指令，请稍后重试。")
         }
@@ -365,7 +366,7 @@ final class ShortcutEntry {
             @MainActor func reject(_ reason: String) {
                 if let ticket { AskBridge.shared.deliver(reason, for: ticket) }
                 else if startVoice { voiceStartError = failure(reason) }
-                else { store.debugNotice = reason }
+                else { store.approvalNotice = reason }
             }
             let changed = startVoice ? "会话已切换，请重新开启连续语音。" : "会话已切换，问题没有发送。"
             let draftWarning = "输入框里有未发送的草稿，请处理后再试。"
@@ -440,7 +441,17 @@ final class ShortcutEntry {
                     try Task.checkCancellation()
                     guard store.sessionGeneration == openedGeneration, !store.hasExternalEntryDraft,
                           !NearEar.shared.isListening else { reject(changed); return }
-                    try VoiceActivity.begin(foreground: AppVisibility.isForeground)
+                    // 前台录音不依赖实时活动。后台无法展示录音状态时，沿用系统的前台确认流程。
+                    if AppVisibility.isForeground {
+                        try? VoiceActivity.begin(foreground: true)
+                    } else {
+                        do { try VoiceActivity.begin() }
+                        catch {
+                            voiceStartError = ForegroundRequired(message: error.localizedDescription,
+                                                                 request: requestID, generation: openedGeneration)
+                            return
+                        }
+                    }
                     let ear = NearEar.shared
                     ear.shortcutStarting = true
                     defer { ear.shortcutStarting = false }

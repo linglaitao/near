@@ -10,11 +10,21 @@ final class NearOfflineDictation: @unchecked Sendable {
     private var pcm = Data()
     private var failed = false
     private var closed = false
+    private var segments = SpeechSegments()
+    private var inFlight = 0
+    private let continuousResult: ((Outcome) -> Void)?
+
+    var hasPendingSpeech: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return segments.speaking || inFlight > 0
+    }
     #if NEAR_DIRECT
     private let decoder = NearWhisper()
     #endif
 
-    init?(format: AVAudioFormat) {
+    init?(format: AVAudioFormat, onSentence: ((Outcome) -> Void)? = nil) {
+        continuousResult = onSentence
         guard let convert = LingqueInput.encoder(format) else { return nil }
         encode = convert
         pcm.reserveCapacity(Self.capacity)
@@ -24,8 +34,44 @@ final class NearOfflineDictation: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !closed, !failed, pcm.count < Self.capacity else { return }
-        guard let frame = encode(buffer) else { failed = true; return }
-        pcm.append(frame.prefix(Self.capacity - pcm.count))
+        guard let frame = encode(buffer) else {
+            failed = true
+            if let reply = continuousResult {
+                DispatchQueue.main.async { reply(.failure("麦克风输入格式已改变，请重新开启连续语音")) }
+            }
+            return
+        }
+        guard let reply = continuousResult else {
+            pcm.append(frame.prefix(Self.capacity - pcm.count))
+            return
+        }
+        if let bytes = segments.append(frame) { submit(bytes, reply) }
+    }
+
+    // 停止连发时先交付最后一句。会话切换调用 cancel，直接丢弃旧录音。
+    func drain(completion: @escaping () -> Void) {
+        lock.lock()
+        closed = true
+        if let reply = continuousResult, let bytes = segments.flush() { submit(bytes, reply) }
+        lock.unlock()
+        Self.inference.async { DispatchQueue.main.async { completion() } }
+    }
+
+    // 录音回调只排队，不等模型。短句连续抵达也保持顺序并限制积压。
+    private func submit(_ bytes: Data, _ reply: @escaping (Outcome) -> Void) {
+        guard inFlight < 4 else {
+            failed = true
+            DispatchQueue.main.async { reply(.failure("语音识别积压，已停止连发，请稍后再试")) }
+            return
+        }
+        inFlight += 1
+        decode(bytes) { [weak self] outcome in
+            guard let self else { return }
+            self.lock.lock()
+            self.inFlight -= 1
+            self.lock.unlock()
+            reply(outcome)
+        }
     }
 
     func cancel() {
@@ -38,7 +84,7 @@ final class NearOfflineDictation: @unchecked Sendable {
         lock.unlock()
     }
 
-    enum Outcome { case success(String), failure(String) }
+    enum Outcome { case success(String), failure(String), empty }
 
     func finish(_ reply: @escaping (Outcome) -> Void) {
         lock.lock()
@@ -49,24 +95,29 @@ final class NearOfflineDictation: @unchecked Sendable {
         lock.unlock()
         guard !invalid else { reply(.failure("无法转换麦克风音频，请检查输入设备")); return }
         guard bytes.count >= 8000 else { reply(.failure("录音太短，请说完一句再点麦克风")); return }
+        decode(bytes, reply)
+    }
+
+    private func decode(_ bytes: Data, _ reply: @escaping (Outcome) -> Void) {
         #if NEAR_DIRECT
-        guard let path = Bundle.main.path(forResource: "ggml-tiny-q5_1", ofType: "bin", inDirectory: "OfflineSpeech") else {
-            reply(.failure("安装包缺少离线语音模型，请检查 Near 版本"))
-            return
-        }
         Self.inference.async { [decoder] in
             guard !decoder.cancelled else { return }
+            guard let path = NearSpeechModel.path else {
+                DispatchQueue.main.async { reply(.failure("安装包缺少离线语音模型，请检查 Near 版本")) }
+                return
+            }
             let text = decoder.decode(bytes, model: path)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !decoder.cancelled else { return }
-            let failure = decoder.failure ?? "离线模型没有识别出文字，请靠近麦克风再试"
+            let failure = decoder.failure
             DispatchQueue.main.async {
                 guard !decoder.cancelled else { return }
-                if text.isEmpty { reply(.failure(failure)) }
+                if let failure { reply(.failure(failure)) }
+                else if text.isEmpty { reply(.empty) }
                 else { reply(.success(text)) }
             }
         }
         #else
-        reply(.failure("请在已内置离线语音模型的 iPhone 上听写"))
+        DispatchQueue.main.async { reply(.failure("请在已内置离线语音模型的 iPhone 上听写")) }
         #endif
     }
 }

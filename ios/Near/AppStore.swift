@@ -284,6 +284,7 @@ final class AppStore: ObservableObject {
 
     /// 正在拉历史
     @Published private(set) var historyLoading = false
+    @Published private(set) var latestHistoryRevision = 0
     /// 拉不到的原因（断开 / 引擎没跑 / 回包不对）。**不静默空白**
     @Published private(set) var historyError: String?
     /// 还有更早的消息可以往上游翻
@@ -499,6 +500,7 @@ final class AppStore: ObservableObject {
                 }
             }
             items = timeline
+            if reset { latestHistoryRevision &+= 1 }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
             let advanced = page.oldestSeq.map { seq in before.map { seq < $0 } ?? true } ?? false
             historyHasMore = page.hasMore && advanced
@@ -1949,9 +1951,6 @@ final class AppStore: ObservableObject {
         showSessions = false
     }
 
-    /// 会话恢复、切换等本地操作的提示，不写入对话。
-    @Published var debugNotice: String? = nil
-
     // MARK: - 斜杠指令
 
     /// 输入以 `/` 开头就当引擎指令（`/compact` …）交给 `commands/execute`。
@@ -1961,7 +1960,6 @@ final class AppStore: ObservableObject {
     private func runSlashCommand(_ text: String, siriTicket: Int? = nil) -> Bool {
         guard text.hasPrefix("/"), text.count > 1 else { return false }
         self.input = ""
-        debugNotice = nil
         let sid = sessionId, generation = sessionGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1998,7 +1996,6 @@ final class AppStore: ObservableObject {
 
         guard !text.isEmpty || !pendingImages.isEmpty else { return }
         input = ""
-        debugNotice = nil
 
         let outgoingPictures = pendingImages.compactMap { Data(base64Encoded: $0.base64) }
         let pictures = pendingImages
@@ -2214,7 +2211,6 @@ final class AppStore: ObservableObject {
         }
         guard !text.isEmpty || !pendingImages.isEmpty else { return }
         input = ""
-        debugNotice = nil
         // **每发一条，用时清零。**
         //
         // 这就是「发条消息直接从 160 秒开始数」的原因：上一轮的用时

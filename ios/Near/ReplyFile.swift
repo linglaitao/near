@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// 保留引擎给的原始引用，历史翻页时不在主线程解码整页图片。
 struct ReplyFile: Identifiable, Equatable {
-    let id = UUID()
+    var id = UUID()
     let name: String
     let image: Bool
     let encoded: String?
@@ -132,4 +132,69 @@ extension ChatMessage {
             replyFiles.append(file)
         }
     }
+}
+
+// 只生成气泡副本。RPC 去重、历史重建、转交给引擎的原文仍使用原始 text。
+extension ChatMessage {
+    var forDisplay: ChatMessage {
+        guard text.contains("【文件：") || text.contains("/workspace/") else { return self }
+        var copy = self
+        // 老版本的回放偶尔把路径放在空文件块之后，先恢复为统一的块结构。
+        let normalized = Self.displacedLocation?.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text),
+            withTemplate: "$1\n$2\n【文件结束】") ?? text
+        let files = NSMutableString(string: normalized)
+        func collect(_ pattern: NSRegularExpression?, block: Bool) {
+            guard let pattern else { return }
+            let source = files as String
+            let ns = source as NSString
+            let matches = pattern.matches(in: source, range: NSRange(location: 0, length: ns.length))
+            var additions: [ReplyFile] = []
+            for match in matches.reversed() {
+                let file: ReplyFile
+                if block {
+                    let name = ns.substring(with: match.range(at: 1))
+                    guard ![".", ".."].contains(name) else { continue }
+                    let body = ns.substring(with: match.range(at: 2))
+                    let marker = "本机工作区文件，请从以下路径读取：\n"
+                    if body.hasPrefix(marker) {
+                        let path = String(body.dropFirst(marker.count))
+                        guard path.hasPrefix("/"), !path.contains("\n") else { continue }
+                        file = ReplyFile(name: name, image: false, encoded: nil, location: path)
+                    } else {
+                        guard role == .me, !body.isEmpty else { continue }
+                        file = ReplyFile(name: name, image: false, encoded: Data(body.utf8).base64EncodedString(), location: nil)
+                    }
+                } else {
+                    let raw = ns.substring(with: match.range(at: 1))
+                    let path = raw.removingPercentEncoding ?? raw
+                    guard let parsed = ReplyFile(["type": "file", "path": path]) else { continue }
+                    file = parsed
+                }
+                files.replaceCharacters(in: match.range, with: block ? "" : "「\(file.name)」")
+                additions.append(file)
+            }
+            for var file in additions.reversed() {
+                if let path = file.location, copy.replyFiles.contains(where: { $0.location == path }) { continue }
+                // 视图重算不能分配新的行身份，否则 Quick Look 会关闭、附件会反复读取。
+                var key = id.uuid
+                let index = UInt16(truncatingIfNeeded: copy.replyFiles.count)
+                key.14 ^= UInt8(truncatingIfNeeded: index >> 8)
+                key.15 ^= UInt8(truncatingIfNeeded: index)
+                file.id = UUID(uuid: key)
+                copy.replyFiles.append(file)
+            }
+        }
+        collect(Self.fileBlockPattern, block: true)
+        if role == .her { collect(Self.workspaceReference, block: false) }
+        copy.text = (files as String).trimmingCharacters(in: .whitespacesAndNewlines)
+        return copy
+    }
+
+    private static let displacedLocation = try? NSRegularExpression(
+        pattern: #"(?m)^(【文件：[^/\n】]+】)\n+【文件结束】\n(本机工作区文件，请从以下路径读取：\n/[^\n]+)$"#)
+    private static let fileBlockPattern = try? NSRegularExpression(
+        pattern: #"(?m)^【文件：([^/\n】]+)】\n([\s\S]*?)\n【文件结束】(?=\n|$)"#)
+    private static let workspaceReference = try? NSRegularExpression(
+        pattern: #"(?:!?\[[^\]\n]*\]\(|\x60)?((?:file://|sandbox:)?(?:(?:/private)?/var/mobile/Containers/[^\n]*?/guest)?/root/workspace/(?:imports/[A-Fa-f0-9-]{36}/[^\n\x60/<>，。！？；）)」\x22]+?|[^\s\x60<>，。！？；）)」\x22]+)\.[A-Za-z0-9]{1,12})(?=[\s\x60<>，。！？；）)」\x22,!?]|\.(?![A-Za-z0-9])|$)[\x60)]?"#)
 }

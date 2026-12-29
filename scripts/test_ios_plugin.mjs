@@ -77,3 +77,40 @@ assert.equal(await readFile(join(pkg.packageDir, 'index.js'), 'utf8'), 'module.e
 assert.equal((await row()).rows[0].rowId, 'near-test');
 assert.equal(boot.readProfilePatches('dsh', profile).length, 1);
 console.log('PASS iOS preload, ZIP, profile transaction, install/list, enable/disable, patch reload, duplicate rollback, resolution after staging cleanup');
+
+// Exercise the public agent tool, including the manager's generation transaction.
+const { apply } = await fromRuntime('node_modules/@deepseek-ai/dsh-plugin-manager/lib/types/tools.js');
+const { packTar } = await fromRuntime('runtime/ohos/process/node_modules/modern-tar/dist/web/index.js');
+const { gzipSync } = await import('node:zlib');
+let tool;
+apply({ tools: { register(t) { tool = t; } }, pluginManager: manager, get() {},
+  sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) } });
+const invoke = async args => JSON.parse(await tool.execute(args, { signal: new AbortController().signal }));
+const workspace = join(root, 'workspace');
+await mkdir(workspace);
+assert(!backend.accepts(join(root, '.dsh', 'profiles')));
+assert(!backend.accepts('file:../outside'));
+for (const [i, suffix] of ['.tar.gz', '.tgz', ''].entries()) {
+  const bundle = 'near-workspace-' + i, file = join(workspace, 'local package' + suffix);
+  const contents = {
+    'package.json': JSON.stringify({ name: bundle, version: '1.3.3', dsh: { bundle: { patch: './cordis.patch.yml' } } }),
+    'cordis.patch.yml': '- insert:\n    - id: local-' + i + '\n      name: ' + bundle + '\n',
+    'index.js': 'module.exports = {}',
+  };
+  if (suffix) {
+    const entries = Object.entries(contents).map(([name, value]) => ({
+      header: { name: 'package/' + name, size: Buffer.byteLength(value), type: 'file' }, data: Buffer.from(value),
+    }));
+    await writeFile(file, gzipSync(await packTar(entries)));
+  } else {
+    await mkdir(file);
+    for (const [name, data] of Object.entries(contents)) await writeFile(join(file, name), data);
+  }
+  const target = i === 0 ? file : i === 1 ? pathToFileURL(file).href : 'file:local package';
+  const result = await invoke({ action: 'install_bundle', target });
+  assert.equal(result.bundle, bundle, JSON.stringify(result).slice(0, 700));
+  assert((await invoke({ action: 'list_bundles' })).entries.some(row => row.name === bundle && row.enabled));
+  assert.equal((await read()).dependencies[bundle], '1.3.3');
+}
+assert.equal((await invoke({ action: 'reload' })).application, 'restart-required');
+console.log('PASS plugin_manager install_bundle tar.gz, file URL TGZ, file: directory, list_bundles, reload');

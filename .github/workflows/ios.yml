@@ -87,6 +87,11 @@ jobs:
             -o "$RUNNER_TEMP/test-pad-layout"
           "$RUNNER_TEMP/test-pad-layout"
 
+      - name: 检查连续听写的静音分段与停止收尾
+        run: |
+          swiftc -parse-as-library ios/Near/SpeechSegments.swift scripts/TestSpeechSegments.swift -o "$RUNNER_TEMP/test-speech-segments"
+          "$RUNNER_TEMP/test-speech-segments"
+
       - name: 生成工程
         run: |
           cd ios
