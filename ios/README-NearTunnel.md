@@ -16,7 +16,8 @@
 1. 两个显式 App ID 属于同一团队。扩展 ID 以主应用 ID 加点开头，保留 NearTunnel.appex、扩展点和入口类。两个描述文件及实际签名都授权 packet-tunnel-provider。先签扩展，最后签主应用。
 2. 两端的 App Group 和 Info.plist 中的 NearTunnelGroup 默认为 `group.com.near.app.WQ`。若签名工具改组名，两端均须授权相同的新组，并在签名前同步这两个 Info.plist 的键。不要借用其他应用的组。缺少共享组只影响隧道日志。
 3. 两端的 keychain-access-groups 首项各自保留原有 App ID，第二项均为 `$(AppIdentifierPrefix)com.near.app.NearPair`，前缀要展开为实际 App ID 前缀。小组件不加入 NearPair。旧条目在主应用内尝试原位迁移，共享权限不足时保留原记录。若签名团队或主应用 ID 改变，旧钥匙串可能无法访问。
-4. 从仓库根运行 `python scripts/check_tunnel_signing.py` 检查源码。对重签成品运行 `python scripts/check_tunnel_signing.py Near-signed.ipa`，比对两个 Mach-O 的 XML entitlements、嵌入描述文件和 Info.plist。未签名包应报缺少描述文件。该脚本不验证证书链、有效期或 CMS 签名，最终以设备安装和运行结果为准。
+4. 从仓库根运行 `python scripts/check_tunnel_signing.py` 检查源码。对重签成品运行 `python scripts/check_tunnel_signing.py Near-signed.ipa`，核对扩展点、入口类、两个 Mach-O 的 XML entitlements、嵌入描述文件和 Info.plist。未签名包应报缺少描述文件。该脚本不验证证书链、有效期或 CMS 签名，最终以设备安装和运行结果为准。
+   - 复查 build-535 时，脚本只对 `NearBuildCommit=ae3b85a` 使用旧规则。该版日志组固定为 `group.com.near.app.WQ`，配对记录只在主应用钥匙串。新版才要求两端声明 `NearTunnelGroup` 和 `NearPair`。两个版本均需核对 App Group 和 Packet Tunnel 权限。
 5. 手机上打开「操控手机 → 高级诊断」，在连接或端口测试后核对扩展是否读到配对条目，主应用是否读到本次扩展日志。若状态 3 后所有端口失败，检查开发者模式、Wi-Fi、其他 VPN 和同编号 NearTunnel 系统日志。若遇到 NEVPNConnectionErrorDomain 12，先检查扩展是否进入 startTunnel 及两端的 Packet Tunnel 权限。
 
 Apple [TN3120](https://developer.apple.com/documentation/technotes/tn3120-expected-use-cases-for-network-extension-packet-tunnel-providers) 对将包回注本机有使用限制。需评估系统升级兼容性和分发风险。

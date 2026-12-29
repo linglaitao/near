@@ -23,9 +23,16 @@ def require(ok, message):
 
 def check_pair(targets, signed):
     app, tunnel = targets
-    group = app[0]["NearTunnelGroup"]
-    require(group.startswith("group.") and group == tunnel[0]["NearTunnelGroup"],
-            "NearTunnelGroup must match in both Info.plists")
+    # build-535 compiled the group into Swift and stored its record in the app's
+    # default keychain. Never infer this older contract from missing permissions.
+    build535 = signed and app[0].get("NearBuildCommit") == "ae3b85a"
+    if build535:
+        group = "group.com.near.app.WQ"
+    else:
+        group = app[0].get("NearTunnelGroup")
+        require(isinstance(group, str) and group.startswith("group.") and
+                group == tunnel[0].get("NearTunnelGroup"),
+                "NearTunnelGroup must match in both Info.plists")
     if signed:
         require(tunnel[0]["CFBundleIdentifier"].startswith(app[0]["CFBundleIdentifier"] + "."),
                 "extension bundle ID must start with the app bundle ID")
@@ -51,10 +58,13 @@ def check_pair(targets, signed):
         else:
             prefix, bundle = "$(AppIdentifierPrefix)", "$(PRODUCT_BUNDLE_IDENTIFIER)"
         keys = ent.get(KEYCHAIN, [])
-        require(keys and keys[0] == prefix + bundle, f"{label}: default keychain group changed")
-        require(prefix + PAIR in keys, f"{label}: missing shared NearPair keychain entitlement")
+        if not build535 or keys:
+            require(keys and keys[0] == prefix + bundle, f"{label}: default keychain group changed")
+        if not build535:
+            require(prefix + PAIR in keys, f"{label}: missing shared NearPair keychain entitlement")
     require(not signed or len(identities) == 1, "signing team / prefix differ")
-    print(f"PASS {'signed IPA metadata' if signed else 'source declarations only'} · {group} · NearPair · packet-tunnel-provider")
+    keychain = "build-535 app-only keychain" if build535 else "NearPair"
+    print(f"PASS {'signed IPA metadata' if signed else 'source declarations only'} · {group} · {keychain} · packet-tunnel-provider")
 
 
 def slices(data):
@@ -115,14 +125,21 @@ def main():
             apps = [n[:-10] for n in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
             require(len(apps) == 1, "need one app in Payload")
             paths = (apps[0], apps[0] + "PlugIns/NearTunnel.appex/")
-            check_pair([read_target(ipa, path) for path in paths], True)
+            targets = [read_target(ipa, path) for path in paths]
     else:
         targets = []
         for name in ("Near", "NearTunnel"):
             def read(file):
                 return plistlib.loads((ROOT / name / file).read_bytes())
             targets.append((read("Info.plist"), read(name + ".entitlements"), None))
-        check_pair(targets, False)
+    extension = targets[1][0].get("NSExtension", {})
+    require(isinstance(extension, dict) and
+            extension.get("NSExtensionPointIdentifier") == "com.apple.networkextension.packet-tunnel",
+            "NearTunnel: missing packet-tunnel extension point")
+    principal = "NearTunnel" if args.ipa else "$(PRODUCT_MODULE_NAME)"
+    require(extension.get("NSExtensionPrincipalClass") == principal + ".PacketTunnelProvider",
+            "NearTunnel: invalid packet-tunnel principal class")
+    check_pair(targets, bool(args.ipa))
 
 
 if __name__ == "__main__":
