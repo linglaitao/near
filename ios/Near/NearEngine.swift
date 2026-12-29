@@ -64,6 +64,8 @@ final class NearEngine: ObservableObject {
     private var requestedStop = false
     // 只重启已确认退出的宿主。限制短时间内的崩溃重启次数，手动停止不触发。
     private var restarts: [Date] = []
+    private var lastHeapRetry: Date?
+    private var retryID = UUID()
 
     private let fm = FileManager.default
 
@@ -331,6 +333,7 @@ final class NearEngine: ObservableObject {
                 }
 
                 self.onMain {
+                    self.retryID = UUID()
                     self.lastError = nil
                     self.pollCount = 0
                     self.setPhase(.starting)
@@ -416,6 +419,7 @@ final class NearEngine: ObservableObject {
             self.setPhase(.stopping)
             self.native?.stop()
             self.onMain {
+                self.retryID = UUID()
                 self.stopPolling()
                 self.baseUrl = nil
                 self.token = nil
@@ -491,6 +495,8 @@ final class NearEngine: ObservableObject {
             let state = native.currentState()
             let raw = state["phase"] as? String ?? ""
             let message = (state["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            // dsh_host_drain 消费宿主的有界队列。必须在下一次 begin 替换宿主前读取。
+            let tail = (raw == "error" || raw == "exited" || raw == "idle") ? native.outputTail() : []
             self.onMain {
                 guard self.phase == .running || self.phase == .starting else { return }
                 if raw == "running", let base = state["baseUrl"] as? String,
@@ -508,17 +514,35 @@ final class NearEngine: ObservableObject {
                 }
                 if raw == "error" || raw == "exited" || (raw == "idle" && self.phase == .running) {
                     self.stopPolling()
+                    let exit = state["exitCode"] as? Int
+                    let hitLimit = tail.contains { $0.contains("ERR_IOS_HOST_HEAP_LIMIT") }
+                    let heap = exit == 70 || hitLimit
+                    NearLog.log("engine", "宿主 \(raw) · exit=\(exit.map { String($0) } ?? "-") · 退出前 \(tail.count) 行")
+                    for line in tail { NearLog.log("engine.tail", line) }
                     self.baseUrl = nil
                     self.token = nil
-                    let code = (state["exitCode"] as? Int).map { "（退出码 \($0)）" } ?? ""
-                    self.lastError = message ?? "本机引擎已退出" + code
+                    let code = exit.map { "（退出码 \($0)）" } ?? ""
+                    let now = Date()
+                    let repeated = heap && (self.lastHeapRetry.map { now.timeIntervalSince($0) < 120 } ?? false)
+                    if heap {
+                        let explanation = hitLimit ? "本机引擎已达到内存上限" : "本机引擎疑似达到内存上限"
+                        self.lastError = explanation + code + (repeated ? "，已暂停自动重启，可手动重连" : "")
+                    } else {
+                        self.lastError = message ?? "本机引擎已退出" + code
+                    }
                     self.setPhase(.error)
-                    self.restarts.removeAll { Date().timeIntervalSince($0) > 60 }
-                    guard self.restarts.count < 2 else { return }
-                    self.restarts.append(Date())
+                    self.restarts.removeAll { now.timeIntervalSince($0) > 60 }
+                    guard !repeated, self.restarts.count < 2 else {
+                        NearLog.log("engine", "连续退出，暂停自动重启")
+                        return
+                    }
+                    if heap { self.lastHeapRetry = now }
+                    self.restarts.append(now)
                     let delay = self.restarts.count * 2
+                    let id = self.retryID
+                    NearLog.log("engine", "\(delay) 秒后尝试自动重启")
                     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
-                        guard let self, self.phase == .error else { return }
+                        guard let self, self.phase == .error, self.retryID == id else { return }
                         self.start { _ in }
                     }
                     return
@@ -594,6 +618,7 @@ private final class NativeEngine {
     private let stopEngine: Stop
     private let observeLifecycle: ObserveLifecycle
     private let state: Text
+    private let drain: Text?
     private let free: Free
 
     init() throws {
@@ -627,6 +652,7 @@ private final class NativeEngine {
         stopEngine = try sym("dsh_host_stop", Stop.self)
         observeLifecycle = try sym("dsh_host_set_lifecycle", ObserveLifecycle.self)
         state = try sym("dsh_host_state", Text.self)
+        drain = try? sym("dsh_host_drain", Text.self)
         free = try sym("dsh_host_free", Free.self)
     }
 
@@ -663,6 +689,15 @@ private final class NativeEngine {
     }
 
     func stop() { stopEngine() }
+
+    // 与 dsh_host_state 相同的无参、返回宿主分配的 JSON 字符串的 ABI。
+    // 不能重定向进程级 stderr，否则 UIKit 和其他 SDK 的日志也会进入导出文件。
+    func outputTail() -> [String] {
+        guard let drain, let p = drain() else { return [] }
+        defer { free(p) }
+        let data = Data(bytes: p, count: strlen(p))
+        return EngineOutputTail.decode(data)
+    }
 
     func currentState() -> [String: Any] {
         guard let p = state() else { return [:] }

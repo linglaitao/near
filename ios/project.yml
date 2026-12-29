@@ -69,6 +69,7 @@ targets:
           - "$(SRCROOT)/PluginSource/compose.py"
           - "$(SRCROOT)/PluginSource/local.mjs"
           - "$(SRCROOT)/PluginSource/shell-migration.mjs"
+          - "$(SRCROOT)/PluginSource/heap-sample.mjs"
         outputFiles:
           - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/engine-runtime.zip"
         script: |
@@ -139,6 +140,7 @@ targets:
     platform: iOS
     sources:
       - path: NearTunnel
+      - path: Shared/NearTunnelTrace.swift
     dependencies:
       - sdk: NetworkExtension.framework
     settings:

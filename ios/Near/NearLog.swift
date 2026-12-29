@@ -91,13 +91,19 @@ enum NearLog {
         lock.unlock()
         ioQueue.async {
             if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+            #if os(iOS)
+            NearTunnelTrace.clear()
+            #endif
         }
     }
 
     /// 导出一份快照到临时目录，返回文件 URL（给系统分享面板用）
     static func exportSnapshot(header: String) -> URL? {
         let body = recent(800)
-        let text = header + "\n\n===== near-log =====\n" + (body.isEmpty ? "（日志还是空的）" : body) + "\n"
+        var text = header + "\n\n===== near-log =====\n" + (body.isEmpty ? "（日志还是空的）" : body) + "\n"
+        #if os(iOS)
+        text += "\n===== NearTunnel · 按编号与 [vpn] 对照 =====\n" + NearTunnelTrace.snapshot() + "\n"
+        #endif
         let stamp = Int(Date().timeIntervalSince1970)
         let url = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("near-log-\(stamp).txt")

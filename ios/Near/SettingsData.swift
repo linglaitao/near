@@ -600,7 +600,7 @@ enum SettingsData {
     static let sttPage = SettingPage(title: "语音输入", groups: [
         SettingGroup(rows: [
             SettingRow(label: "语音输入", kind: .readonly(value: "单次离线听写"),
-                       desc: "单次听写使用内置 Whisper 中文识别，只需麦克风权限，录音不上传。连发仍需系统语音识别权限，识别失败时可能由 Apple 在线重试，或使用已配置的伶鹊。",
+                       desc: "单次听写在本机处理，优先使用系统中文实时转写。连发默认离线，允许在线识别时可能由 Apple 在线重试或使用已配置的伶鹊。",
                        value: "单次离线听写"),
             SettingRow(label: "发送方式", kind: .readonly(value: "单发 / 连发"),
                        desc: "点麦克风开始，再点一次或录满 30 秒后转成文字，检查后点发送。附件菜单里可开启连发，停顿后逐句发送，再点麦克风停止。", value: "单发 / 连发")

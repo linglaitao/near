@@ -491,15 +491,7 @@ final class AppStore: ObservableObject {
                 // 只有轮次边界等事件的页，也参与重放。
                 reducer.rebuild(inserting: events)
             }
-            var timeline = reducer.items
-            // 仍在等确认的本机输入不在日志中，翻页不能让它们消失。
-            let pending = Set(optimistic.values).union(optimisticLoose.values.flatMap { $0 })
-            for case .msg(let m) in items where pending.contains(m.id) {
-                if !timeline.contains(where: { Self.sameOwnerMessage($0, m) }) {
-                    timeline.append(.msg(m))
-                }
-            }
-            items = timeline
+            publishHistory()
             if reset { latestHistoryRevision &+= 1 }
             historyOldestSeq = page.oldestSeq ?? historyOldestSeq
             let advanced = page.oldestSeq.map { seq in before.map { seq < $0 } ?? true } ?? false
@@ -512,6 +504,18 @@ final class AppStore: ObservableObject {
             // 断线 / 引擎没跑 / 回包不对，都要在界面上说出来，并给一个重试
             historyError = HistoryFailure.describe(error)
         }
+    }
+
+    private func publishHistory() {
+        var timeline = reducer.items
+        // 仍在等确认的本机输入不在日志中，翻页或回补不能让它们消失。
+        let pending = Set(optimistic.values).union(optimisticLoose.values.flatMap { $0 })
+        for case .msg(let m) in items where pending.contains(m.id) {
+            if !timeline.contains(where: { Self.sameOwnerMessage($0, m) }) {
+                timeline.append(.msg(m))
+            }
+        }
+        items = timeline
     }
 
     /// 断线之后那个「重试」按钮
@@ -1361,7 +1365,7 @@ final class AppStore: ObservableObject {
     ///
     /// 除了「历史整片替换」和「乐观更新」这两处，`items` 不许有别的写入口
     private func ingest(_ event: EngineSessionEvent) {
-        // follow 的首屏比历史页更宽。旧记录由向上翻页加载，不能追加在最新一轮下方。
+        // 快照可能与历史页重叠。旧记录由向上翻页加载，不能追加在最新一轮下方。
         // 断线缺口的补包走独立来源，仍交给 reducer 按 seq 去重。
         if event.source == .snapshot, let seq = event.seq, reducer.maxSeq > 0, seq <= reducer.maxSeq { return }
         // **攒一小会儿再刷**，不要来一个分片就改一次 `items`。
@@ -1374,7 +1378,7 @@ final class AppStore: ObservableObject {
         // 80ms 是折中：视觉上还是流式的，一帧内最多刷一次
         pendingEvents.append(event)
         // 开始帧不能和同批到达的结束帧一起吞掉。正文仍然合批刷新。
-        if (event.type == "turn/start" || event.type == "turn/end"), event.source != .snapshot {
+        if (event.type == "turn/start" || event.type == "turn/end"), event.source == .live {
             flushEvents()
             return
         }
@@ -1396,7 +1400,16 @@ final class AppStore: ObservableObject {
         guard !pendingEvents.isEmpty else { return }
         let batch = pendingEvents
         pendingEvents.removeAll(keepingCapacity: true)
-        applyEngineBatch(batch)
+        let missing = batch.filter { $0.source == .gap }
+        guard !missing.isEmpty else { applyEngineBatch(batch); return }
+        let current = batch.filter { $0.source != .gap }
+        if !current.isEmpty { applyEngineBatch(current) }
+        // 回补按从新到旧的页序到达。按 seq 并回账本，避免旧 turn/end 终止新一轮或再次朗读。
+        reducer.rebuild(inserting: missing)
+        publishHistory()
+        seqCursor.store(reducer.maxSeq)
+        isEmptySession = items.isEmpty
+        if reducer.state != runState { applyRunState(reducer.state, elapsedMs: reducer.elapsedMs) }
     }
 
     /// 一条 `assistant/attempt` 里有没有推理正文。

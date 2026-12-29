@@ -2681,7 +2681,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         // 并发入口：`restoreRunningState`（进会话）和 `applyEngineRunning`
         // （收到 `api-session/status` running 帧）。进会话那一刻 running 帧
         // 本来就会一起到，两个都通过判断 → 同一 socket 上开出**两条**
-        // `session/follow`：两条都发 500 条快照，历史段被喂两遍
+        // session/follow，都发快照，历史段会被喂两遍
         // （`seenSeqs` 只挡带 seq 的落盘事件，活字不带 seq，直接串字/翻倍）。
         //
         // 鱼袋 `SessionModel.start()` 第一句就是 `guard followTask == nil` ——
@@ -2997,6 +2997,16 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
 
     // MARK: - 缺口回补
 
+    /// 重连期间新增的消息可能多于快照窗口，不能直接越过中间那一段。
+    private func repairSnapshotGap(after base: Int, firstRecord: [String: Any]?) {
+        guard base >= 0, let firstRecord, let first = EngineSessionEvent(record: firstRecord)?.seq,
+              first > base + 1, let sid = bindingLock.withLock({ sessionId }), !sid.isEmpty else { return }
+        lastGapFrom = base + 1
+        Task { @MainActor [weak self] in
+            await self?.repairGap(sessionId: sid, from: base + 1, to: first - 1)
+        }
+    }
+
     /// 补一段 seq 缺口。
     ///
     /// `session/page` 只认 `beforeSeq`（排他）+ `throughSeq`（含），**没有 `afterSeq`**
@@ -3014,28 +3024,35 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         guard let t = target, !sessionId.isEmpty else { return }
 
         do {
-            let reply = try await EngineState.shared.httpClient.call(
-                base: t.base,
-                token: t.token,
-                endpoint: "session/page",
-                args: ["request": [
-                    "address": ["kind": "session", "sessionId": sessionId],
-                    "beforeSeq": to + 1,
-                    // 按消息条数算，给大一点：一段缺口里可能夹着几十条
-                    // 引擎内部事件（request/header、request/context…）
-                    "maxMessages": max(8, min(60, to - from + 1))
-                ]]
-            )
-            guard !Task.isCancelled, bindingLock.withLock({ bindingGeneration == generation }),
-                  let value = reply.value as? [String: Any],
-                  let records = value["records"] as? [[String: Any]] else { return }
+            // 每次只让引擎序列化一页。长断线可能跨好几页，按实际 seq 向前走。
             var fed = 0
-            for record in records {
-                guard var wire = EngineSessionEvent(record: record) else { continue }
-                guard let seq = wire.seq, seq >= from, seq <= to else { continue }
-                wire.source = .gap
-                emitEngineEvent(wire)
-                fed += 1
+            var upper = to
+            while upper >= from {
+                let to = upper
+                let reply = try await EngineState.shared.httpClient.call(
+                    base: t.base, token: t.token, endpoint: "session/page",
+                    args: ["request": [
+                        "address": ["kind": "session", "sessionId": sessionId],
+                        "beforeSeq": to + 1,
+                        "maxMessages": max(8, min(30, to - from + 1))
+                    ]]
+                )
+                guard !Task.isCancelled, bindingLock.withLock({ bindingGeneration == generation }),
+                      target?.base == t.base, target?.token == t.token else { return }
+                guard let value = reply.value as? [String: Any],
+                      let records = value["records"] as? [[String: Any]] else {
+                    throw EngineStateFailure("回补页格式异常")
+                }
+                for record in records {
+                    guard var wire = EngineSessionEvent(record: record) else { continue }
+                    guard let seq = wire.seq, seq >= from, seq <= to else { continue }
+                    upper = min(upper, seq - 1)
+                    wire.source = .gap
+                    emitEngineEvent(wire)
+                    fed += 1
+                }
+                if value["hasMore"] as? Bool != true { break }
+                guard upper < to else { throw EngineStateFailure("回补页游标没有前进") }
             }
             if fed > 0 { gapRepairedCount += 1 }
             NSLog("near-engine: 缺口 \(from)…\(to) 补回 \(fed) 条")
@@ -3075,8 +3092,9 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
                 "payload": ["args": ["request": [
                     "address": ["kind": "session", "sessionId": sessionId],
                     "assistantStream": true,
-                    "maxMessages": 500,
-                    "turnWindow": ["minMessages": 50, "minTurns": 2]
+                    // 和历史首屏同样的上限。工具密集的一轮可能同时携带大量上下文。
+                    "maxMessages": 30,
+                    "turnWindow": ["minMessages": 12, "minTurns": 2]
                 ]]]
             ]
             // 只在发送成功后登记。等待期间切屏时，撤回旧会话的订阅。
@@ -3364,6 +3382,7 @@ final class EngineChatService: ObservableObject, @unchecked Sendable {
         case "snapshot":
             let base = followCursor
             if let records = value["records"] as? [[String: Any]] {
+                repairSnapshotGap(after: base, firstRecord: records.first)
                 for record in records {
                     if var wire = EngineSessionEvent(record: record) {
                         if let seq = wire.seq, seq <= base { continue }

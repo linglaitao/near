@@ -15,10 +15,17 @@ struct PluginPage: View {
     @ObservedObject private var installer = NearPluginImport.shared
     @ObservedObject private var engine = NearEngine.shared
     private enum Source: String, Identifiable {
-        case zip, folder
+        case file, folder
         var id: String { rawValue }
-        // 有的文件提供商把 .zip 标成 data。只在文件入口放宽类型，暂存时仍检查后缀。
-        var types: [UTType] { self == .zip ? [.zip, .archive, .data] : [.folder] }
+        var types: [UTType] {
+            if self == .folder { return [.folder] }
+            // iCloud 和第三方提供商可能只报告普通文件。暂存时仍按完整文件名检查后缀。
+            var result: [UTType] = [.zip, .archive, .data]
+            for ext in ["gz", "gzip", "tgz", "tar.gz"] {
+                if let type = UTType(filenameExtension: ext), !result.contains(type) { result.append(type) }
+            }
+            return result
+        }
     }
     @State private var picking: Source?
     @State private var adding = false
@@ -196,6 +203,22 @@ struct PluginPage: View {
                 if submitted {
                     installResult
                 } else {
+                    if selected == nil {
+                        Section {
+                            Button { importError = nil; picking = .file } label: {
+                                Label("选择文件", systemImage: "doc.zipper")
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                            Button { importError = nil; picking = .folder } label: {
+                                Label("选择文件夹", systemImage: "folder")
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                        } header: {
+                            Text("从文件添加插件")
+                        } footer: {
+                            Text("选择 ZIP、TGZ、tar.gz 压缩包或已解压的插件文件夹。压缩前后均限 24 MB，最多 4096 项。")
+                        }
+                    }
                     Section {
                         if let selected {
                             HStack {
@@ -222,25 +245,10 @@ struct PluginPage: View {
                             Text(importError).font(.footnote).foregroundStyle(Palette.failDeep).textSelection(.enabled)
                         }
                     } header: {
-                        Text("包名或本地文件")
+                        Text(selected == nil ? "或输入插件包名" : "已选择")
                     } footer: {
-                        Text("插件以你的权限运行，也能用本机能力。只安装信任的来源。")
+                        Text("只安装信任的来源。插件以你的权限运行。仅支持在 package.json 声明 dsh.bundle.patch 的纯 JS 插件，不支持安装脚本和原生模块。")
                     }
-                    Section {
-                        Button { importError = nil; picking = .folder } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("从本地文件夹安装")
-                                    Text("选择插件所在的文件夹，App 会复制一份再安装").font(.caption).foregroundStyle(.secondary)
-                                }
-                            } icon: { Image(systemName: "folder") }
-                        }
-                        Button { importError = nil; picking = .zip } label: {
-                            Label("从文件安装（ZIP、TGZ、tar.gz）", systemImage: "doc.zipper")
-                        }
-                    } footer: {
-                        Text("纯 JS 插件的 package.json 需声明 dsh.bundle.patch。压缩前后均限 24 MB，最多 4096 项。不支持安装脚本和原生模块。")
-                    }.disabled(selected != nil)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -258,15 +266,15 @@ struct PluginPage: View {
                 }
             }
         }
-        // 每次新建原生选择器，不复用上次的目录模式。文件和目录都用原址授权，交给暂存层限量复制。
+        // 压缩包由文件提供商交付可读副本，不要求原址打开权限。文件夹保留原址授权。
         .sheet(item: $picking) { source in
-            AttachmentPicker(types: source.types, asCopy: false, multiple: false) { urls in
+            AttachmentPicker(types: source.types, asCopy: source == .file, multiple: false) { urls in
                 picking = nil
                 guard let url = urls.first, selected == nil else { return }
                 copyStart = Date()
                 selected = url
                 NearLog.log("plugin", "文件提供商已交付 \(source.rawValue)")
-            }.ignoresSafeArea()
+            }.id(source.id).ignoresSafeArea()
         }
         .task(id: selected) {
             guard let url = selected, staged == nil else { return }

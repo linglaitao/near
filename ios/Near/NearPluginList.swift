@@ -122,7 +122,7 @@ final class NearPluginList: ObservableObject {
     @Published private(set) var lastError: String?
 
     private init() {}
-    private let client = EngineHTTPClient(requestTimeout: 5, resourceTimeout: 6)
+    private let client = EngineHTTPClient(requestTimeout: 12, resourceTimeout: 14)
 
     func invalidateRead() { loadID = nil }
 
@@ -143,7 +143,7 @@ final class NearPluginList: ObservableObject {
             return
         }
         do {
-            let rows = try await PluginRead.bounded("插件清单") { [client] in
+            let rows = try await PluginRead.bounded("插件清单", seconds: 15) { [client] in
                 let reply = try await client.call(
                     base: base,
                     token: token,

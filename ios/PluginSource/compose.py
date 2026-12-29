@@ -176,6 +176,12 @@ def compose(src, dst, *, guest_migration=False, ios_plugins=False):
             additions.update(ios_plugin_modules(original, files))
             path, data = ios_reply_format(original, files)
             additions[path] = data
+            # 只在主引擎的 preload 采样，不给每个插件 worker 再装定时器。
+            path = "runtime/ohos/preload.mjs"
+            data = original.read("files/" + path)
+            if hashlib.sha256(data).hexdigest() != files[path]["sha256"]:
+                raise ValueError("Unexpected engine preload digest")
+            additions[path] = data + b"\n" + Path(__file__).with_name("heap-sample.mjs").read_bytes()
         if guest_migration:
             additions[PROCESS + "near-shell.mjs"] = Path(__file__).with_name("shell-migration.mjs").read_bytes()
             for prefix in ("", "runtime/ios/guest/overrides/"):

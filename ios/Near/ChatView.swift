@@ -131,15 +131,13 @@ struct ChatView: View {
         var jumpingToBottom = false
     }
     @State private var scrollYRef = ScrollYRef()
-    /// 「一键滑到最底部」那颗浮动按钮显不显示。
+    /// 离底较远时提供回到最新消息的菜单项，不悬浮在正文上。
     ///
     /// 只在**翻上去一段之后**才出现（离底距离 `> 160`，见 `handleBottomDistance`），
     /// 而且是「变了才写 @State」—— 每帧写一次就回到 ui-freeze 那条教训了。
     /// 回到贴底自动收掉；点它 = 把 `followBottom` 放回 true 并滚到底
     @State private var showJumpBottom = false
-    /// 点「一键到底」的计数 —— 按钮住在最外层 ZStack（zIndex 9），
-    /// 滚 ScrollView 的 proxy 在 messageLayer 里，于是用这个当信物：
-    /// 按钮 += 1 → messageLayer 的 onChange 收到就去 scrollTo("bottom")
+    /// 菜单发出滚动请求，messageLayer 持有实际的 ScrollViewProxy。
     @State private var jumpBottomTick = 0
 
     /// 「选择文本」页要摊开的那一段。
@@ -344,6 +342,7 @@ struct ChatView: View {
                     }
             )
         .onAppear {
+            Task { @MainActor in SpeechModelDownload.shared.prepare() }
             let t = GazeTracker.shared
             t.install()
             t.onMove = { p in
@@ -669,9 +668,6 @@ struct ChatView: View {
                 }
                 .padding(.top, top)
                 if !desktopOnly {
-                    if showJumpBottom && !jineHidden && !jineMinimized && !showPlus {
-                        jumpBottomButton.padding(.leading, chatLeading).zIndex(9)
-                    }
                     approvalLayer.padding(.leading, chatLeading).zIndex(30)
                     questionLayer.padding(.leading, chatLeading).zIndex(31)
                 }
@@ -727,7 +723,11 @@ struct ChatView: View {
     private var jineBar: some View {
         HStack(spacing: 4) {
             StudioIcon(glyph: .chat, size: 12).padding(.leading, 7)
-            Text("JINE")
+            if showJumpBottom && !jineMinimized {
+                Menu { jumpBottomButton } label: { Text("JINE ▾") }
+            } else {
+                Text("JINE")
+            }
             Spacer(minLength: 0)
             Button { showUsageSheet = true } label: {
                 Text(store.usageFraction.map { "CTX \(Int(($0 * 100).rounded()))%" } ?? "CTX —")
@@ -751,7 +751,9 @@ struct ChatView: View {
             messageLayer
                 .padding(.leading, chatLeading)
                 .clipped()
-                .padding(.top, max(stageBottom, headerHeight))
+                .padding(.top, max(stageBottom, headerHeight) + 8)
+                // 输入栏是外层 VStack 的独立行，已按实际高度占位。
+                .padding(.bottom, 6)
                 .zIndex(2)
 
             if store.isEmptySession && kbHeight == 0 && !isLandscape {
@@ -847,20 +849,6 @@ struct ChatView: View {
             // 都住在 `BrowserThumbView` 里，只有它自己重算
             browserThumb
                 .zIndex(6)
-
-            // **一键滑到最底部（浮按钮）。**
-            //
-            // **搬到 pageContent 这一层了（zIndex 9），不再住 messageLayer(2) 里。**
-            // 主人 12-21：「有时候点不动，像穿过去点到聊天页后面」——它以前在消息层里，
-            // 同屏压在它上面的角色层(3) / 浏览器小窗(6) 随便哪层先吃到触摸，按钮就空点。
-            // 现在它是最上面那层里的一颗按钮（除审批/提问卡以外没人压得住它）
-            if showJumpBottom {
-                if !showPlus {
-                    jumpBottomButton
-                        .padding(.leading, chatLeading)
-                        .zIndex(9)
-                }
-            }
 
             // 引擎在等一句「行不行」。不弹出来它就永远卡着，界面上看着像死机
             approvalLayer
@@ -1483,17 +1471,24 @@ struct ChatView: View {
             .onTapGesture {
                 inputFocused = false
             }
-            // **一键到底的按钮在外层了**（pageContent 的 ZStack / zIndex 9）——
-            // 它点一下把 `jumpBottomTick` +1，这边接着滚
             .onChange(of: jumpBottomTick) { _ in
                 guard followBottom || scrollYRef.jumpingToBottom else { return }
-                print("[JumpBottom] scroll requested")
                 withAnimation(Motion.spring(response: 0.28, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private struct ClearMessageEdges: ViewModifier {
+        @ViewBuilder func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.scrollEdgeEffectHidden(true, for: .vertical)
+            } else {
+                content
+            }
+        }
     }
 
     private struct ObservedMessages: View {
@@ -1536,6 +1531,7 @@ struct ChatView: View {
             // 短会话也从上方起排。内容超过一屏后仍按原来的跟随策略贴底。
             .frame(minHeight: studioTheme ? nil : viewport.size.height, alignment: .top)
         }
+        .modifier(ClearMessageEdges())
         .coordinateSpace(name: "msgScroll")
         .modifier(ChatResizeAnchor(following: following))
         .scrollDismissesKeyboard(studioTheme ? .automatic : .interactively)
@@ -1632,35 +1628,13 @@ struct ChatView: View {
         .padding(.top, topInset)
     }
 
-    /// 一键到底的浮动按钮本体（住在 pageContent 的 ZStack 里，zIndex 9 —— 见那边的注释）。
-    ///
-    /// - **别把它挪回 messageLayer**：那边 zIndex 是 2，同屏的角色层(3) / 小窗(6) 会先吃触摸
-    /// - 滚 ScrollView 的 proxy 在 messageLayer 里 → 点一下 `jumpBottomTick += 1` 告诉它去滚
-    /// - 只做淡入、不做缩放过渡：scale 期间命中区跟着缩，刚冒出来那一下容易点空
     private var jumpBottomButton: some View {
-        ZStack(alignment: .bottom) {
-            Button {
-                Haptics.tap()
-                // GPT 复审（12-21）：留两行日志，真机上「点没点到 / 滚没滚」一眼分得清
-                print("[JumpBottom] tapped")
-                following = true
-                scrollYRef.jumpingToBottom = true
-                jumpBottomTick &+= 1
-            } label: {
-                Image(systemName: "arrow.down.to.line")
-                    .font(.system(.footnote, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                    .glassCircle(40)
-                    // **命中区给到 48×48 的方**（GPT 复审：44 的圆——圆边那圈点不到）
-                    .frame(width: 48, height: 48)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(GlassPressStyle())
-            .accessibilityLabel("滑到最底部")
-            .padding(.bottom, 12)
+        Button("回到最新消息") {
+            Haptics.tap()
+            following = true
+            scrollYRef.jumpingToBottom = true
+            jumpBottomTick &+= 1
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .transition(.opacity)
     }
 
     // MARK: - 历史的上边界（加载中 / 到底了 / 拉不到）
@@ -3004,6 +2978,7 @@ struct ChatView: View {
             }.accessibilityLabel("浏览器")
             Menu {
                 Text(store.sessionName)
+                if showJumpBottom { jumpBottomButton }
                 Button { store.newSession() } label: { Label("新会话", systemImage: "square.and.pencil") }
                 Button { renameDraft = store.sessionName; showRename = true } label: { Label("重命名", systemImage: "pencil") }
                 Button { UIPasteboard.general.string = store.sessionId; toastText = "会话 ID 已复制" } label: {

@@ -7,7 +7,15 @@ struct SpeechSegments {
     private var quiet = 0
     private var noise = 55.0
     private let bytesPerMS = 32
+    private let maximumMS: Int
+    private let pauseMS: Int
     var speaking: Bool { voiced > 0 }
+
+    init(preview: Bool = false) {
+        // 单发只是更新草稿，可以更早切段。连发保留较长的停顿阈值，避免过早发送。
+        maximumMS = preview ? 6_000 : 14_000
+        pauseMS = preview ? 480 : 720
+    }
 
     mutating func append(_ frame: Data) -> Data? {
         guard frame.count >= 2 else { return nil }
@@ -31,7 +39,7 @@ struct SpeechSegments {
             }
             quiet += frame.count
         }
-        if quiet >= 720 * bytesPerMS || audio.count >= 14_000 * bytesPerMS { return flush() }
+        if quiet >= pauseMS * bytesPerMS || audio.count >= maximumMS * bytesPerMS { return flush() }
         return nil
     }
 

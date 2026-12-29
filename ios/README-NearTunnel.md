@@ -4,11 +4,22 @@
 
 ## 已接入的文件
 
-- `project.yml` 让 Near 依赖并嵌入 NearTunnel.appex。扩展仅编译 NearTunnel 目录，使用 NetworkExtension，不链接 Node 或 Widget。
+- Near 嵌入 NearTunnel.appex。扩展编译 NearTunnel 目录和 Shared/NearTunnelTrace.swift，使用 NetworkExtension，不链接 Node 或 Widget。
 - `Near/Near.entitlements` 和 `NearTunnel/NearTunnel.entitlements` 都声明 `com.apple.developer.networking.networkextension = [packet-tunnel-provider]`。Near 原有 App Group 保留。此配置使用 NETunnelProviderManager，不需要为了它另开 Personal VPN 的 allow-vpn。
 - `NearTunnel/Info.plist` 指定扩展点 com.apple.networkextension.packet-tunnel 和主类 $(PRODUCT_MODULE_NAME).PacketTunnelProvider。
 - `Near/PhoneControlPage.swift` 挂载 `Near/NearTunnelPanel.swift`。手动测试使用包内 NearTunnel.appex 的实际标识查找配置。禁用按需连接，不删除其他配置。
 - `NearTunnel/PacketTunnelProvider.swift` 设置 10.7.0.2 和唯一目标 10.7.0.1/32。不设默认路由或 DNS。启动选项 nearProbe 打开 6 秒诊断窗口，仅测 49152。消息 1 只读就绪状态，不延长窗口。消息 2 读取一次握手观测并关闭窗口。直连模式单独启动。扩展在诊断模式 90 秒、直连模式 960 秒兜底退出。
+
+## build-528 日志与复测
+
+原包的扩展标识为 com.near.app.NearTunnel，入口为 NearTunnel.PacketTunnelProvider。主程序从内嵌扩展读取标识，重签后仍需核对两端的 Packet Tunnel 权限。主程序和扩展使用已有的 group.com.near.app.WQ 共享诊断文件，重签时两个描述文件都要支持该组。没有共享容器时按日志编号查系统日志。文件缺失本身不能证明扩展未启动。
+
+| 主程序时间 | 旧日志能确认的现象 | 新版对照方法 |
+| --- | --- | --- |
+| 09:25:57.841 | 12 秒内轮询只看到状态 1，最近断开原因 NEVPNConnectionErrorDomain 12 | 对照状态通知、扩展入口、配置校验、网络设置起止与停止原因。网络设置 8 秒未回调会单独报错。 |
+| 09:26:16.129 和 09:26:18.495 | 状态 3 后约 11 和 7 毫秒，指令 3 收到空回调 | 先用指令 7 校验本次启动编号，再发指令 3。对照主程序发送、扩展收到、扩展应答、主程序收到四个时间点。 |
+
+新版导出文件尾部含最近 96 条扩展阶段记录。用同一编号对照主程序 [vpn] 和系统日志的 vpn 分类。指令 7 最多短暂重试三次，指令 3 和 4 仅在空回调时原样重试一次，重复授权不延长时限。指令 2 会取走结果，不能重放。状态 3 只表明系统报告连接成功。
 
 ## build-497 截图排查
 

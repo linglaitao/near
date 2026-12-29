@@ -13,23 +13,40 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var direct = false
     private var probing = false
     private var loggedRead = false
+    private var attempt = "—"
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
-        log.notice("startTunnel entered")
+        let trace = (options?["nearAttempt"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+        let tag = String(trace.uuidString.prefix(8))
+        log.notice("[\(tag, privacy: .public)] startTunnel entered")
+        NearTunnelTrace.record(tag, .entered)
         queue.async {
             guard self.generation == nil else {
-                self.log.error("startTunnel duplicate · NearTunnel 1")
+                self.log.error("[\(tag, privacy: .public)] startTunnel duplicate · NearTunnel 1")
+                NearTunnelTrace.record(tag, .rejected, code: 1)
                 completionHandler(NSError(domain: "NearTunnel", code: 1))
                 return
             }
+            let config = self.protocolConfiguration as? NETunnelProviderProtocol
+            let version = config?.providerConfiguration?["nearProtocol"] as? String
+            let direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
+            let probe = (options?["nearProbe"] as? NSNumber)?.boolValue == true
+            self.log.notice("[\(tag, privacy: .public)] profile v\(version ?? "?", privacy: .public) direct=\(direct) probe=\(probe)")
+            guard version == "2", direct != probe else {
+                NearTunnelTrace.record(tag, .rejected, code: 2)
+                self.log.error("[\(tag, privacy: .public)] invalid profile or missing start options")
+                completionHandler(NSError(domain: "NearTunnel.Start", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "扩展已启动，配置版本或启动模式无效，请从 Near 重新连接。"
+                ]))
+                return
+            }
             let id = UUID()
+            self.attempt = tag
             self.generation = id
-            self.direct = (options?["nearDirect"] as? NSNumber)?.boolValue == true
-            let probe = !self.direct && (options?["nearProbe"] as? NSNumber)?.boolValue == true
+            self.direct = direct
             self.pending = completionHandler
             self.loggedRead = false
-            self.log.notice("startTunnel options direct=\(self.direct) probe=\(probe)")
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.7.0.1")
             // 与 LocalDevVPN 一致，接口前缀和唯一目标的主机路由分开。
             // RSD 地址由 Reach.rs 后续协商，仅在它的用户态隧道使用。
@@ -38,7 +55,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ip.includedRoutes = [NEIPv4Route(destinationAddress: "10.7.0.1", subnetMask: mask)]
             ip.excludedRoutes = [NEIPv4Route.default()]
             settings.ipv4Settings = ip
-            self.log.notice("setTunnelNetworkSettings begin · IPv4 10.7.0.2/24 → 10.7.0.1/32 · default excluded · system MTU · no DNS/IPv6")
+            NearTunnelTrace.record(tag, .settings)
+            self.log.notice("[\(tag, privacy: .public)] setTunnelNetworkSettings begin · IPv4 10.7.0.2/24 → 10.7.0.1/32 · default excluded")
             self.setTunnelNetworkSettings(settings) { error in
                 self.queue.async {
                     guard self.generation == id else { return }
@@ -46,17 +64,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.pending = nil
                     if let error {
                         let cause = error as NSError
-                        self.log.error("setTunnelNetworkSettings: \(cause.domain, privacy: .public) \(cause.code), \(cause.localizedDescription, privacy: .public)")
+                        NearTunnelTrace.record(tag, .failed, code: cause.code)
+                        self.log.error("[\(tag, privacy: .public)] setTunnelNetworkSettings failed: \(cause.domain, privacy: .public) \(cause.code)")
                         self.generation = nil
                         finish?(cause)
                     } else {
-                        self.log.notice("setTunnelNetworkSettings completed, starting packet flow")
+                        self.log.notice("[\(tag, privacy: .public)] setTunnelNetworkSettings completed, starting packet flow")
+                        NearTunnelTrace.record(tag, .applied)
                         self.gate = NearLocalFlow()
                         self.probing = probe
                         if probe { self.gate.deadline = .now() + 6 }
                         self.pump(id)
-                        self.log.notice("packetFlow.readPackets armed · startTunnel ready")
+                        NearTunnelTrace.record(tag, .ready)
+                        self.log.notice("[\(tag, privacy: .public)] packetFlow.readPackets armed · startTunnel ready")
                         finish?(nil)
+                        NearTunnelTrace.record(tag, .started)
+                        self.log.notice("[\(tag, privacy: .public)] startTunnel completion returned")
                     }
                 }
             }
@@ -64,14 +87,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard self.generation == id, let finish = self.pending else { return }
                 self.pending = nil
                 self.generation = nil
-                self.log.error("setTunnelNetworkSettings timed out · NearTunnel.Settings -1001")
+                self.log.error("[\(tag, privacy: .public)] setTunnelNetworkSettings timed out · NearTunnel.Settings -1001")
+                NearTunnelTrace.record(tag, .failed, code: -1001)
                 finish(NSError(domain: "NearTunnel.Settings", code: -1001, userInfo: [
                     NSLocalizedDescriptionKey: "setTunnelNetworkSettings 在 8 秒内未回调"
                 ]))
             }
             self.queue.asyncAfter(deadline: .now() + (self.direct ? 960 : 90)) {
                 guard self.generation == id else { return }
-                self.log.notice("session lifetime reached")
+                self.log.notice("[\(tag, privacy: .public)] session lifetime reached")
                 self.clear()
                 self.cancelTunnelWithError(nil)
             }
@@ -90,37 +114,49 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
         queue.async {
-            self.log.info("stopTunnel reason=\(reason.rawValue)")
+            self.log.notice("[\(self.attempt, privacy: .public)] stopTunnel reason=\(reason.rawValue)")
+            NearTunnelTrace.record(self.attempt, .stopped, code: Int(reason.rawValue))
             self.clear()
             completionHandler()
         }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        let command = messageData.first ?? 0
         queue.async {
-            self.log.info("handleAppMessage command=\(messageData.first ?? 0) reply=\(completionHandler != nil)")
+            self.log.notice("[\(self.attempt, privacy: .public)] handleAppMessage entered command=\(command) hasHandler=\(completionHandler != nil)")
+            NearTunnelTrace.record(self.attempt, .message, code: Int(command))
+            let reply: (Data) -> Void = { data in
+                NearTunnelTrace.record(self.attempt, .reply, code: Int(command), result: data.first.map { Int($0) })
+                self.log.notice("[\(self.attempt, privacy: .public)] handleAppMessage command=\(command) reply=\(data.first ?? 0)")
+                completionHandler?(data)
+            }
+            guard self.generation != nil else { reply(Data([3])); return }
+            guard self.pending == nil else { reply(Data([2])); return }
+            // 直连先做只读就绪握手，确认 IPC 送到了本次启动的实例，不授予任何端口。
+            if command == 7 {
+                let expected = Data([7]) + Data(self.attempt.utf8)
+                reply(Data([self.direct && messageData == expected ? 1 : 6]))
+                return
+            }
             // 诊断协议。1 只询问就绪状态，2 取走本轮结果。空回执留给系统通信失败。
             if messageData == Data([1]) || messageData == Data([2]) {
-                guard self.generation != nil else { completionHandler?(Data([3])); return }
-                guard self.pending == nil else { completionHandler?(Data([2])); return }
-                guard self.probing else { completionHandler?(Data([4])); return }
+                guard self.probing else { reply(Data([4])); return }
                 if messageData == Data([1]) {
                     let live = DispatchTime.now() < self.gate.deadline
-                    completionHandler?(Data([live ? 1 : 5]))
+                    reply(Data([live ? 1 : 5]))
                 } else {
                     let answered = self.gate.answered
                     self.probing = false
                     self.gate = NearLocalFlow()
-                    completionHandler?(Data([answered ? 1 : 0]))
+                    reply(Data([answered ? 1 : 0]))
                 }
                 return
             }
-            guard self.generation != nil else { completionHandler?(Data([3])); return }
-            guard self.pending == nil else { completionHandler?(Data([2])); return }
             if self.direct {
-                completionHandler?(Data([self.gate.authorize(messageData) ? 1 : 0]))
+                reply(Data([self.gate.authorize(messageData) ? 1 : 0]))
             } else {
-                completionHandler?(Data([6]))
+                reply(Data([6]))
             }
         }
     }
@@ -131,7 +167,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard self.generation == id else { return }
                 if !self.loggedRead {
                     self.loggedRead = true
-                    self.log.notice("packetFlow first read count=\(packets.count)")
+                    self.log.notice("[\(self.attempt, privacy: .public)] packetFlow first read count=\(packets.count)")
                 }
                 for (packet, family) in zip(packets, families) where family.int32Value == AF_INET {
                     if let local = self.gate.returnPacket(packet) {
@@ -149,10 +185,13 @@ struct NearLocalFlow {
     private var control = NearSocketFlow(port: 49152)
     private var dataFlow: NearSocketFlow?
     private var direct = false
+    private var lastGrant: Data?
     var answered: Bool { control.answered }
 
     mutating func authorize(_ message: Data) -> Bool {
         guard message.count == 3 else { return false }
+        // 系统可能丢失回执。仅确认当前会话最后一次已批准的相同请求，不重开流或延长期限。
+        if message == lastGrant, DispatchTime.now() < deadline { return true }
         let port = Int(message[1]) << 8 | Int(message[2])
         guard port >= 49152, port != 62078 else { return false }
         switch message[0] {
@@ -167,6 +206,7 @@ struct NearLocalFlow {
         default:
             return false
         }
+        lastGrant = message
         return true
     }
 

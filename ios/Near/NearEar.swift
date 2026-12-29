@@ -24,6 +24,15 @@ private final class NativeSpeechFeed {
     private var paused = false
     private var lastFrame: TimeInterval?
     private var audibleSeconds: TimeInterval = 0
+    private var lastVoice: TimeInterval?
+    private var monitorPauses = false
+
+    var quietForPause: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let lastVoice else { return false }
+        return ProcessInfo.processInfo.systemUptime - lastVoice >= 0.6
+    }
 
     // 麦克风持续交付静音帧也会使 receivedInput 为真。只用有声帧启动连发的无结果计时，
     // 不用音量判定句尾或决定发送，轻声的 Speech 回包仍正常处理。
@@ -54,9 +63,11 @@ private final class NativeSpeechFeed {
 
     private var generation = 0
 
-    func attach(_ request: SpeechBuffers?, generation: Int) {
+    func attach(_ request: SpeechBuffers?, generation: Int, monitorPauses: Bool = false) {
         lock.lock()
         target = request
+        self.monitorPauses = monitorPauses
+        lastVoice = nil
         if self.generation != generation { audibleSeconds = 0 }
         self.generation = generation
         lock.unlock()
@@ -73,10 +84,11 @@ private final class NativeSpeechFeed {
         defer { lock.unlock() }
         if buffer.frameLength > 0 { lastFrame = ProcessInfo.processInfo.systemUptime }
         guard !paused else { return (false, generation) }
-        if audibleSeconds < 0.12, buffer.frameLength > 0, buffer.format.sampleRate > 0 {
+        if monitorPauses || audibleSeconds < 0.12, buffer.frameLength > 0, buffer.format.sampleRate > 0 {
             if let samples = buffer.floatChannelData?[0] {
                 for index in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
                     if abs(samples[index * buffer.stride]) > 0.003 {
+                        if monitorPauses { lastVoice = lastFrame }
                         audibleSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
                         break
                     }
@@ -139,7 +151,27 @@ final class NearEar: ObservableObject {
 
     private let engine = AVAudioEngine()
     private var offline: NearOfflineDictation?
+    var liveFormat: NearSpeechFormat?
+    private var live: NearSpeechStream?
     private var localContinuous = false
+    private var localStart: TimeInterval?
+    private var captureEnd: TimeInterval?
+    private var firstText = false
+    private var sentences = 0
+    private var localFailure = false
+
+    private func noteText(final: Bool) {
+        guard let localStart else { return }
+        let ms = Int((ProcessInfo.processInfo.systemUptime - localStart) * 1000)
+        if !firstText {
+            firstText = true
+            NearLog.log("asr", "首段文字 +\(ms) ms")
+        }
+        if final {
+            sentences += 1
+            NearLog.log("asr", "第 \(sentences) 段定稿 +\(ms) ms")
+        }
+    }
     private static var useSystemContinuous: Bool { UserDefaults.standard.bool(forKey: "near.speech.systemContinuous") }
     private var recognizer: SFSpeechRecognizer?
     private var buffers: SpeechBuffers?
@@ -157,6 +189,7 @@ final class NearEar: ObservableObject {
     @Published private(set) var finishing = false
     private var generation = 0
     private var silence: DispatchWorkItem?
+    private var pauseFinalization: Task<Void, Never>?
     private var prefix = ""
     @Published private var paused = false
     @Published private var heardSound = false
@@ -165,16 +198,20 @@ final class NearEar: ObservableObject {
     var inputHint: String? {
         guard isListening else { return nil }
         if paused { return continuousHint }
+        if live != nil && !continuous {
+            return finishing ? "正在确认文字，再点取消" : "中文实时听写 · 再点麦克风结束，最长 30 秒"
+        }
         if finishing { return continuous ? "正在确认这句话…" : "正在离线识别，再点麦克风取消" }
         if continuous && (hasTranscript || (localContinuous && tapped)) { return continuousHint }
         guard tapped else { return "正在准备麦克风…" }
         if quietInput && !heardSound { return "麦克风已打开，尚未检测到明显声音，请检查输入设备" }
-        if !continuous { return "离线听写 · 再点麦克风转成文字，最长 30 秒" }
+        if !continuous { return "备用离线听写 · 停顿后分段出字，再点结束，最长 30 秒" }
         let channel = cloud ? "伶鹊" : (systemMode ? "系统" : "端上")
         return heardSound ? "已收到声音，\(channel)识别中…" : "正在听 · 说完一句自动发送"
     }
     var recognitionStatus: String? {
         guard isListening, !paused else { return nil }
+        if live != nil { return finishing ? "正在确认文字" : "中文实时转写中" }
         if !continuous { return finishing ? "离线识别中" : (tapped ? "正在录音" : "正在准备麦克风…") }
         if localContinuous { return "离线连续识别中" }
         if cloud { return "伶鹊识别中" }
@@ -214,7 +251,7 @@ final class NearEar: ObservableObject {
         continuous = repeatMode
         localContinuous = repeatMode && !Self.useSystemContinuous
         if !repeatMode || localContinuous {
-            Task { @MainActor in SpeechModelDownload.shared.start() }
+            Task { @MainActor in SpeechModelDownload.shared.prepare(install: true) }
         }
         isListening = true
         if repeatMode { continuousHint = "正在准备麦克风…" }
@@ -321,31 +358,48 @@ final class NearEar: ObservableObject {
             if encode != nil { backup = nextBackup ?? LingqueInput() }
             nextBackup = nil
             let native = feed
-            native.attach(buffers, generation: token)
+            native.attach(buffers, generation: token, monitorPauses: localContinuous && liveFormat != nil)
             if !tapped {
-                if !useSystem {
+                if !useSystem, #available(iOS 26.0, *), let target = liveFormat {
+                    live = NearLiveDictation(source: format, target: target) { [weak self] event in
+                        guard let self, self.generation == token, self.live != nil else { return }
+                        self.receiveLive(event)
+                    }
+                }
+                if !useSystem && live == nil {
                     let receive: (NearOfflineDictation.Outcome) -> Void = { [weak self] outcome in
-                        guard let self, self.generation == token, self.continuous, self.localContinuous else { return }
+                        guard let self, self.generation == token, self.offline != nil else { return }
                         switch outcome {
                         case .success(let text):
-                            self.continuousHint = "已识别 · " + String(text.suffix(36))
-                            self.callback?(text)
+                            self.noteText(final: true)
+                            if self.localContinuous {
+                                self.continuousHint = "已识别 · " + String(text.suffix(36))
+                                self.callback?(text)
+                            } else {
+                                self.partial += text
+                                self.hasTranscript = true
+                                self.onPartial?(self.partial)
+                            }
                         case .empty:
-                            self.continuousHint = "没听清这句，继续听…"
+                            if self.localContinuous { self.continuousHint = "没听清这句，继续听…" }
                         case .failure(let message):
                             self.fail(message)
                         }
                     }
-                    guard let recording = NearOfflineDictation(format: format, onSentence: localContinuous ? receive : nil) else {
+                    guard let recording = NearOfflineDictation(format: format, continuous: localContinuous, onSentence: receive) else {
                         fail("麦克风格式无法转换为离线听写需要的 16 kHz 单声道")
                         return
                     }
                     offline = recording
                 }
                 let sentence = offline
+                let stream = live
                 node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                     let (listening, frameGeneration) = native.append(buffer)
-                    if listening { sentence?.append(buffer) }
+                    if listening {
+                        stream?.append(buffer)
+                        sentence?.append(buffer)
+                    }
                     if let encode {
                         // 朗读期间只给在线 ASR 送等长静音，锁屏下不用关掉再重新申请麦克风。
                         let bytes = listening ? encode(buffer) : Data(count: Int(Double(buffer.frameLength) * 16000 / format.sampleRate) * 2)
@@ -366,19 +420,22 @@ final class NearEar: ObservableObject {
                 try engine.start()
                 checkMicrophone()
             }
+            if live != nil || offline != nil {
+                localStart = ProcessInfo.processInfo.systemUptime
+                let model = live != nil ? "SpeechAnalyzer" : (NearSpeechModel.ready ? "Whisper Base" : "Whisper Tiny")
+                NearLog.log("asr", "\(model) 开始\(localContinuous ? "连发" : "单发")")
+            }
             if localContinuous {
-                continuousHint = "离线连发 · 停顿后自动发送，点麦克风结束"
-                NearLog.log("asr", "开始本地连续听写")
+                continuousHint = live != nil ? "中文实时转写 · 停顿后自动发送" : "备用离线连发 · 停顿后自动发送"
                 return
             }
-            if offline != nil {
+            if live != nil || offline != nil {
                 let limit = DispatchWorkItem { [weak self] in
                     guard let self, self.generation == token, !self.finishing else { return }
                     self.endUtterance()
                 }
                 deadline = limit
                 DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: limit)
-                NearLog.log("asr", "开始离线听写")
                 return
             }
             continuousHint = "正在听，说完一句自动发送"
@@ -589,6 +646,63 @@ final class NearEar: ObservableObject {
         if finishing, self.backup === backup { backup.finish() }
     }
 
+    // 临时结果仅替换未定稿的尾部。连发必须等系统定稿，绝不把逐字预览发给引擎。
+    @available(iOS 26.0, *)
+    private func receiveLive(_ event: NearLiveDictation.Event) {
+        switch event {
+        case .text(let text, let final):
+            silence?.cancel()
+            pauseFinalization?.cancel()
+            partial = prefix + text
+            if final { prefix = partial }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { noteText(final: final) }
+            if !hasTranscript && !partial.isEmpty { hasTranscript = true }
+            guard continuous else { onPartial?(partial); return }
+            if !paused { continuousHint = String(partial.suffix(50)) }
+            guard !finishing else { return }
+            let token = generation
+            // 持续听写可能一直只有临时文本。停顿后请求定稿，仍然只发送系统确认的句子。
+            guard final else {
+                pauseFinalization = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: 900_000_000) } catch { return }
+                    guard let self, self.generation == token, !self.finishing, !self.paused,
+                          self.feed.quietForPause, let stream = self.live else { return }
+                    await stream.finalizePause()
+                }
+                return
+            }
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == token, self.live != nil else { return }
+                self.sendLiveSentence()
+            }
+            silence = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: item)
+        case .finished:
+            guard finishing else { fail("中文转写已中断，请重新开始听写"); return }
+            if continuous {
+                let token = generation
+                sendLiveSentence()
+                if generation == token { stop() }
+            } else {
+                partial = prefix
+                complete()
+            }
+        case .failure(let reason):
+            liveFormat = nil
+            fail("中文实时转写失败，请重新录音 · " + reason)
+        }
+    }
+
+    private func sendLiveSentence() {
+        let text = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        partial = ""
+        prefix = ""
+        hasTranscript = false
+        guard !text.isEmpty else { return }
+        continuousHint = "已识别 · " + String(text.suffix(36))
+        callback?(text)
+    }
+
     private func update(_ text: String) {
         guard partial != prefix + text else { return }
         partial = prefix + text
@@ -623,19 +737,27 @@ final class NearEar: ObservableObject {
         guard !finishing, tapped else { stop(); notice = "已取消语音输入，未发送"; return }
         finishing = true
         deadline?.cancel()
-        if localContinuous, let offline {
+        if let localStart {
+            let now = ProcessInfo.processInfo.systemUptime
+            captureEnd = now
+            NearLog.log("asr", "停止收音 · 录音 \(Int((now - localStart) * 1000)) ms")
+        }
+        if let live {
             stopCapture()
+            live.finish()
             let token = generation
-            offline.drain { [weak self] in
-                guard let self, self.generation == token else { return }
-                self.stop()
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == token, self.live != nil else { return }
+                self.fail("中文转写收尾超时，已停止录音")
             }
+            deadline = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
             return
         }
         if let offline {
             stopCapture()
             guard feed.receivedInput else { fail("麦克风没有交付音频，请检查输入设备"); return }
-            guard feed.heardSound else { fail("没有检测到明显人声，请靠近麦克风再试"); return }
+            guard localContinuous || hasTranscript || feed.heardSound else { fail("没有检测到明显人声，请靠近麦克风再试"); return }
             let token = generation
             let timer = DispatchWorkItem { [weak self] in
                 guard let self, self.generation == token else { return }
@@ -643,20 +765,11 @@ final class NearEar: ObservableObject {
             }
             deadline = timer
             DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timer)
-            offline.finish { [weak self, weak offline] result in
+            offline.drain { [weak self, weak offline] in
                 guard let self, self.generation == token, self.finishing,
                       let offline, self.offline === offline else { return }
-                switch result {
-                case .success(let text):
-                    NearLog.log("asr", "离线听写完成")
-                    self.partial = text
-                    self.complete()
-                case .empty:
-                    self.fail("没有听清，请再说一次")
-                case .failure(let message):
-                    NearLog.log("asr", "离线听写失败 \(message)")
-                    self.fail(message)
-                }
+                if self.localContinuous { self.stop() }
+                else { self.complete() }
             }
             return
         }
@@ -724,6 +837,17 @@ final class NearEar: ObservableObject {
     }
 
     func stop() {
+        if let start = localStart {
+            let now = ProcessInfo.processInfo.systemUptime
+            let end = captureEnd ?? now
+            let reason = localFailure ? "失败" : (finishing ? "结束" : "取消")
+            NearLog.log("asr", "\(localContinuous ? "连发" : "单发")\(reason) · 录音 \(Int((end - start) * 1000)) ms · 收尾 \(Int((now - end) * 1000)) ms · 定稿 \(sentences) 段")
+        }
+        localStart = nil
+        captureEnd = nil
+        firstText = false
+        sentences = 0
+        localFailure = false
         recordingID = UUID()
         let stopped = onRecordingStopped
         onRecordingStopped = nil
@@ -746,12 +870,15 @@ final class NearEar: ObservableObject {
 
     private func fail(_ message: String) {
         let notify = continuous && !shortcutStarting
+        localFailure = true
         stop()
         notice = message
         if notify { Notifier.shared.voice("连续语音已停止", text: message) }
     }
 
     private func stopCapture() {
+        pauseFinalization?.cancel()
+        pauseFinalization = nil
         micCheck?.cancel()
         micCheck = nil
         feed.detach()
@@ -780,6 +907,8 @@ final class NearEar: ObservableObject {
 
     private func releaseInput(keepSession: Bool = false) {
         generation += 1
+        live?.cancel()
+        live = nil
         offline?.cancel()
         offline = nil
         heardSound = false

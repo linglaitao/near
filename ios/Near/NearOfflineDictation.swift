@@ -4,15 +4,13 @@ import Foundation
 /// 每次单发独占转换器、缓冲和取消标志。推理串行，避免快速重录时同时载入两套模型。
 final class NearOfflineDictation: @unchecked Sendable {
     private static let inference = DispatchQueue(label: "near.whisper", qos: .userInitiated)
-    private static let capacity = 30 * 16_000 * 2
     private let lock = NSLock()
     private let encode: (AVAudioPCMBuffer) -> Data?
-    private var pcm = Data()
     private var failed = false
     private var closed = false
-    private var segments = SpeechSegments()
+    private var segments: SpeechSegments
     private var inFlight = 0
-    private let continuousResult: ((Outcome) -> Void)?
+    private let onSentence: (Outcome) -> Void
 
     var hasPendingSpeech: Bool {
         lock.lock()
@@ -23,36 +21,32 @@ final class NearOfflineDictation: @unchecked Sendable {
     private let decoder = NearWhisper()
     #endif
 
-    init?(format: AVAudioFormat, onSentence: ((Outcome) -> Void)? = nil) {
-        continuousResult = onSentence
+    init?(format: AVAudioFormat, continuous: Bool, onSentence: @escaping (Outcome) -> Void) {
+        self.onSentence = onSentence
+        segments = SpeechSegments(preview: !continuous)
         guard let convert = LingqueInput.encoder(format) else { return nil }
         encode = convert
-        pcm.reserveCapacity(Self.capacity)
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard !closed, !failed, pcm.count < Self.capacity else { return }
+        guard !closed, !failed else { return }
         guard let frame = encode(buffer) else {
             failed = true
-            if let reply = continuousResult {
-                DispatchQueue.main.async { reply(.failure("麦克风输入格式已改变，请重新开启连续语音")) }
+            DispatchQueue.main.async { [onSentence] in
+                onSentence(.failure("麦克风输入格式已改变，请重新开启听写"))
             }
             return
         }
-        guard let reply = continuousResult else {
-            pcm.append(frame.prefix(Self.capacity - pcm.count))
-            return
-        }
-        if let bytes = segments.append(frame) { submit(bytes, reply) }
+        if let bytes = segments.append(frame) { submit(bytes, onSentence) }
     }
 
-    // 停止连发时先交付最后一句。会话切换调用 cancel，直接丢弃旧录音。
+    // 先交付最后一句，再将完成通知排入同一个主队列。会话切换调用 cancel 丢弃旧录音。
     func drain(completion: @escaping () -> Void) {
         lock.lock()
         closed = true
-        if let reply = continuousResult, let bytes = segments.flush() { submit(bytes, reply) }
+        if !failed, let bytes = segments.flush() { submit(bytes, onSentence) }
         lock.unlock()
         Self.inference.async { DispatchQueue.main.async { completion() } }
     }
@@ -61,7 +55,7 @@ final class NearOfflineDictation: @unchecked Sendable {
     private func submit(_ bytes: Data, _ reply: @escaping (Outcome) -> Void) {
         guard inFlight < 4 else {
             failed = true
-            DispatchQueue.main.async { reply(.failure("语音识别积压，已停止连发，请稍后再试")) }
+            DispatchQueue.main.async { reply(.failure("语音识别积压，已停止听写，请稍后再试")) }
             return
         }
         inFlight += 1
@@ -80,23 +74,10 @@ final class NearOfflineDictation: @unchecked Sendable {
         #endif
         lock.lock()
         closed = true
-        pcm = Data()
         lock.unlock()
     }
 
     enum Outcome { case success(String), failure(String), empty }
-
-    func finish(_ reply: @escaping (Outcome) -> Void) {
-        lock.lock()
-        closed = true
-        let bytes = pcm
-        let invalid = failed
-        pcm = Data()
-        lock.unlock()
-        guard !invalid else { reply(.failure("无法转换麦克风音频，请检查输入设备")); return }
-        guard bytes.count >= 8000 else { reply(.failure("录音太短，请说完一句再点麦克风")); return }
-        decode(bytes, reply)
-    }
 
     private func decode(_ bytes: Data, _ reply: @escaping (Outcome) -> Void) {
         #if NEAR_DIRECT

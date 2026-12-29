@@ -175,7 +175,8 @@ final class NearPluginImport: ObservableObject {
     var busy: Bool { progress != nil || refreshing }
     // 下载依赖期间安装 RPC 可能长时间没有响应体。普通清单与聊天仍用原来的短超时。
     private let installClient = EngineHTTPClient(requestTimeout: 180, resourceTimeout: 240)
-    private let bundleClient = EngineHTTPClient(requestTimeout: 5, resourceTimeout: 6)
+    // listBundles 在本机同步扫描 profile、安装清单和包元数据，冷读可能超过 5 秒。
+    private let bundleClient = EngineHTTPClient(requestTimeout: 9, resourceTimeout: 11)
 
     @MainActor
     private func request(_ method: String, _ args: [String: Any] = [:]) async throws -> Any {
@@ -183,7 +184,7 @@ final class NearPluginImport: ObservableObject {
             throw EngineStateFailure("请先启动引擎")
         }
         let installing = method == "installBundle" || method == "waitForInstall"
-        let client = installing ? installClient : (method == "listBundles" ? bundleClient : EngineState.shared.httpClient)
+        let client = installing ? installClient : EngineState.shared.httpClient
         let reply: EngineHTTPClient.Reply
         do {
             // 限制整次 RPC（包括握手和重新认证），不能让两次 240 秒资源超时串起来。
@@ -231,11 +232,41 @@ final class NearPluginImport: ObservableObject {
     }
 
     private func readPackages() async throws -> [Package] {
-        let base = NearEngine.shared.baseUrl
-        let token = NearEngine.shared.token
-        let rows = try await PluginRead.bounded("安装包清单") {
-            let value = try await self.request("listBundles")
-            return try await Self.packages(value)
+        guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
+            throw EngineStateFailure("请先启动引擎")
+        }
+        let id = refreshID
+        let start = ProcessInfo.processInfo.systemUptime
+        defer {
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            NearLog.log("plugin", "listBundles 总耗时 \(elapsed) ms")
+        }
+        // 只重试幂等读取。更换引擎、离开页面或安装接管时放弃旧请求。
+        let rows: [Package] = try await PluginRead.bounded("安装包清单", seconds: 21) {
+            for attempt in 1...2 {
+                try Task.checkCancellation()
+                guard self.refreshID == id else { throw CancellationError() }
+                guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
+                    throw EngineStateFailure("引擎已重启，请刷新插件")
+                }
+                do {
+                    let reply = try await self.bundleClient.call(
+                        base: base, token: token, endpoint: "pluginManager/listBundles", args: [:]
+                    )
+                    let packages = try await Self.packages(reply.value)
+                    NearLog.log("plugin", "listBundles 第 \(attempt) 次成功 · 已安装 \(packages.count) 个包")
+                    return packages
+                } catch let error as URLError {
+                    try Task.checkCancellation()
+                    NearLog.log("plugin", "listBundles 第 \(attempt) 次失败 · \(error.code.rawValue)")
+                    NearEngine.shared.recheck()
+                    guard attempt == 1, error.code == .timedOut || error.code == .networkConnectionLost else {
+                        throw EngineStateFailure(EngineConnectionIssue.describe(error, base: base))
+                    }
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            throw EngineStateFailure("读取安装包清单失败")
         }
         try Task.checkCancellation()
         guard NearEngine.shared.baseUrl == base, NearEngine.shared.token == token else {
@@ -437,7 +468,7 @@ final class NearPluginImport: ObservableObject {
         }
         switch error["code"] as? String {
         case "already-installed": return "同名插件已安装，未覆盖已有文件"
-        case "invalid-spec": return "引擎无法识别插件来源，请重新选择 ZIP 或文件夹"
+        case "invalid-spec": return "引擎无法识别插件来源，请重新选择 ZIP、TGZ、tar.gz 或文件夹"
         case "unsupported-platform": return "此安装包不支持当前平台"
         case "not-bundle": return "未找到有效的插件包配置"
         case "unknown-plugin": return "引擎中找不到此插件，请刷新清单"
