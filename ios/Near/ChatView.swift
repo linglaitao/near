@@ -132,13 +132,10 @@ struct ChatView: View {
         var jumpingToBottom = false
     }
     @State private var scrollYRef = ScrollYRef()
-    /// 离底较远时提供回到最新消息的菜单项，不悬浮在正文上。
-    ///
-    /// 只在**翻上去一段之后**才出现（离底距离 `> 160`，见 `handleBottomDistance`），
-    /// 而且是「变了才写 @State」—— 每帧写一次就回到 ui-freeze 那条教训了。
-    /// 回到贴底自动收掉；点它 = 把 `followBottom` 放回 true 并滚到底
+    /// 离底就显示悬浮箭头，翻远后菜单也提供同一操作。
+    @State private var showJumpArrow = false
     @State private var showJumpBottom = false
-    /// 菜单发出滚动请求，messageLayer 持有实际的 ScrollViewProxy。
+    /// 两个入口共用 messageLayer 的 ScrollViewProxy。
     @State private var jumpBottomTick = 0
 
     /// 「选择文本」页要摊开的那一段。
@@ -518,6 +515,7 @@ struct ChatView: View {
             // 旧会话停在历史中间时，新会话仍应从最新消息开始。
             scrollYRef = ScrollYRef()
             following = true
+            showJumpArrow = false
             showJumpBottom = false
             attachmentHint = nil
             toastQueue.removeAll()
@@ -1154,8 +1152,9 @@ struct ChatView: View {
         updateJumpButton(distance)
     }
 
-    /// 浮动按钮显隐：翻上去超过 160pt 才给，回到贴底自己收掉
     private func updateJumpButton(_ distance: CGFloat) {
+        let arrow = !scrollYRef.atBottom && !store.isEmptySession
+        if arrow != showJumpArrow { showJumpArrow = arrow }
         let wantJump = distance > 160 && !store.isEmptySession
         if wantJump != showJumpBottom {
             withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.86)) {
@@ -1495,14 +1494,10 @@ struct ChatView: View {
 
     private func messageViewport(proxy: ScrollViewProxy, viewport: MessageLayout) -> some View {
         ObservedMessages(chat: self, store: store, viewport: viewport)
-            // 支持尺寸锚点的系统会同时处理内容增长和键盘动画，不再叠加命令式滚动。
-            // 旧系统将条数和正文合为一次变更，首块正文抵达时只跟随一次。
+            // 本机发送后用栈外的稳定终点校准一次，不等执行卡或第一片正文到达。
             .onChange(of: streamTailLength) { _ in
-                // **主人往上翻历史时不许抢他的位置。**
-                //
-                // 原来这里无条件 `scrollTo`：引擎一秒推几十片，等于每帧把他
-                // 拽回底部 —— 想看上面那段就怎么都看不成。
-                // 判据用滚动位置：离底部超过一屏就不跟（`followBottom`）
+                // 翻历史时不抢位置。手指一旦离底就暂停，停稳贴底或点回底才恢复。
+                // 这也覆盖了旧的判据用滚动位置：离底部超过一屏就不跟（`followBottom`）
                 guard followBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
@@ -1542,6 +1537,20 @@ struct ChatView: View {
             }
             // ScrollView 在 ZStack 里也得撑满 —— 不然它可能只按内容量高
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 放在滚动容器外，避开输入区、朗读控件及右侧浏览器小窗。
+            .overlay(alignment: .bottom) {
+                if showJumpArrow && !store.isEmptySession {
+                    Button(action: jumpToBottom) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                            .glassCircle(36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("回到最新消息")
+                    .padding(.bottom, viewport.bottom + 6)
+                }
+            }
     }
 
     private struct MessageEdges: ViewModifier {
@@ -1630,6 +1639,22 @@ struct ChatView: View {
     }
 
     private var messageRows: some View {
+        // 长表格和执行卡高度悬殊，懒栈在插入时只能估算未出现的行高。
+        // 让上轮尾行、本轮输入和执行卡与 bottom 同步实测，旧历史仍按需加载。
+        let renderRows = rows
+        let split = max(0, renderRows.count - 3)
+        return VStack(alignment: .leading, spacing: 0) {
+            historyRows(renderRows, end: split)
+            VStack(alignment: .leading, spacing: 0) {
+                chatRows(renderRows, in: split..<renderRows.count)
+            }
+            .modifier(ChatRowTargets(reading: !following))
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, studioTheme ? 5 : 0)
+    }
+
+    private func historyRows(_ renderRows: [ChatRow], end: Int) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             // 滚到最顶上就自动往更早翻一页。
             // 挂在 LazyVStack 里是为了"出现才加载"：一页不够铺满屏幕时
@@ -1654,49 +1679,36 @@ struct ChatView: View {
                 historyHeader
             }
 
-            // 渲染按 rows 走（不是 items）：连续的工具调用在这里已经收成一组了。
-            // rows 是计算属性，items 一变就重算
-            let renderRows = rows
-            ForEach(Array(renderRows.enumerated()), id: \.element.id) { idx, row in
-                Group {
-                    switch row {
-                    case .msg(let m):
-                        bubble(m)
-                    case .tools(let g):
-                        toolGroupView(g)
-                    case .turn(let t):
-                        turnView(t)
-                    case .note(let n):
-                        noteRowView(n)
-                    }
-                }
-                .padding(.top, gap(at: idx, in: renderRows))
-                .transition(
-                    .asymmetric(
-                        insertion: .opacity
-                            .combined(with: .move(edge: .bottom))
-                            .combined(with: .scale(scale: 0.96, anchor: .bottom)),
-                        removal: .opacity
-                    )
-                )
-            }
-
+            chatRows(renderRows, in: 0..<end)
         }
         .modifier(ChatRowTargets(reading: !following))
-        // 插入旧页、查看历史或减速期间禁用整列弹簧，避免把高度变化也做成位移动画。
-        .animation(followBottom && !store.viewingEngineHistory
-                   ? Motion.spring(response: 0.38, dampingFraction: 0.86) : nil, value: store.items.count)
-        .padding(.horizontal, 18)
-        .padding(.top, studioTheme ? 5 : 0)
+    }
+
+    private func chatRows(_ renderRows: [ChatRow], in range: Range<Int>) -> some View {
+        ForEach(Array(renderRows[range].enumerated()), id: \.element.id) { offset, row in
+            VStack(alignment: .leading, spacing: 0) {
+                switch row {
+                case .msg(let m): bubble(m)
+                case .tools(let g): toolGroupView(g)
+                case .turn(let t): turnView(t)
+                case .note(let n): noteRowView(n)
+                }
+            }
+            .padding(.top, gap(at: range.lowerBound + offset, in: renderRows))
+        }
     }
 
     private var jumpBottomButton: some View {
-        Button("回到最新消息") {
-            Haptics.tap()
-            following = true
-            scrollYRef.jumpingToBottom = true
-            jumpBottomTick &+= 1
-        }
+        Button("回到最新消息", action: jumpToBottom)
+    }
+
+    private func jumpToBottom() {
+        Haptics.tap()
+        following = true
+        scrollYRef.userDriving = false
+        scrollYRef.jumpingToBottom = true
+        store.chromeHidden = false
+        jumpBottomTick &+= 1
     }
 
     // MARK: - 历史的上边界（加载中 / 到底了 / 拉不到）
@@ -1775,7 +1787,7 @@ struct ChatView: View {
     /// 流式回复时 `items.count` 不变，涨的只有这一条的字 —— 自动滚动要盯它。
     /// 从后往前找第一条 `msg`：工具行可能插在末尾，直接取 `items.last` 会拿错
     private var streamTailLength: [Int] {
-        if #available(iOS 17, *) { return [] }
+        if #available(iOS 17, *) { return [store.sentMessageRevision] }
         // 16 没有尺寸锚点。执行卡展开、完成收起时，正文长度可能完全没变。
         let layout = [store.items.count, openTurns.count, openToolGroups.count]
         for item in store.items.reversed() {

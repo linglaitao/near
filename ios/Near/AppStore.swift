@@ -1627,10 +1627,14 @@ final class AppStore: ObservableObject {
         text.isEmpty ? "\u{0}image" : text
     }
 
+    // 和随后发布的 items 同步。只在本机发送或插话时定位一次，不跟着每个引擎分片滚动。
+    private(set) var sentMessageRevision = 0
+
     /// 登记一条「已经画上屏、等引擎确认」的气泡。
     ///
     /// 两本账都记：rpcId 那本精确、文本那本排队兜底
     private func registerOptimistic(_ m: ChatMessage) {
+        sentMessageRevision &+= 1
         if let rid = m.rpcId, !rid.isEmpty {
             optimistic[rid] = m.id
             if !m.images.isEmpty { SentPictures.store(m.images, request: rid) }
@@ -2016,9 +2020,7 @@ final class AppStore: ObservableObject {
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
-        withAnimation(Motion.spring(response: 0.36, dampingFraction: 0.86)) {
-            items.append(.msg(mine))
-        }
+        items.append(.msg(mine))
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2246,9 +2248,7 @@ final class AppStore: ObservableObject {
         let mine = ChatMessage(role: .me, text: text, images: outgoingPictures,
                                rpcId: reqId)
         registerOptimistic(mine)
-        withAnimation(Motion.spring(response: 0.36, dampingFraction: 0.86)) {
-            items.append(.msg(mine))
-        }
+        items.append(.msg(mine))
 
         // 按发送那一刻先摆出「在跑」—— 引擎的 `turn/start` 可能晚到几十毫秒，
         // 不先摆着的话点发送到第一次有反应之间会空一拍。
