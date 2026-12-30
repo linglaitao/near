@@ -11,6 +11,9 @@ struct SessionsView: View {
     var close: () -> Void
 
     @State private var showMenu = false
+    @State private var showArchived = false
+    @State private var deleteTarget: Session?
+    @State private var actionError: String?
     @State private var showNew = false
     /// 0 = 按时间，1 = 按名称
     @State private var sortBy = 0
@@ -126,6 +129,21 @@ struct SessionsView: View {
             }
         }
         .ignoresSafeArea(.container)
+        .alert("永久删除会话？", isPresented: Binding(
+            get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }
+        ), presenting: deleteTarget) { target in
+            Button("取消", role: .cancel) {}
+            Button("永久删除", role: .destructive) { change(target, .delete) }
+        } message: { target in
+            Text("将从引擎删除「\(target.name)」及其子代理记录。此操作无法撤销。")
+        }
+        .alert("会话操作失败", isPresented: Binding(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(actionError ?? "")
+        }
         // 每次打开都刷一遍，并且**看着的时候跟着引擎自己动**：
         //   ① 列表：`session/list` + `$events` 的 `api-session/*` 通知（事件驱动）
         //   ② 摘要：`session/page` 只拉列表上露头那几条（默认 8 条）
@@ -148,9 +166,12 @@ struct SessionsView: View {
     /// 那一句只能从 `session/page` 里取。限定只拉 8 条，避免会话一多就打十几条请求
     @MainActor
     private func refreshList() async {
+        async let archive: Void = engine.refreshArchives()
         await engine.refreshSessions()
+        await archive
         guard !Task.isCancelled else { return }
-        let ids = visibleSessions.prefix(Self.collapsedCount).map(\.sid)
+        let ids = visibleSessions.filter { showArchived || engine.archivedSessionIDs?.contains($0.sid) != true }
+            .prefix(Self.collapsedCount).map(\.sid)
         await engine.refreshSummaries(ids: ids)
     }
 
@@ -212,7 +233,10 @@ struct SessionsView: View {
 
     private var list: some View {
         // 本轮渲染的空态、列表和展开计数共用一次映射、搜索和排序。
-        let sessions = visibleSessions
+        let matched = visibleSessions
+        let archiveIDs = engine.archivedSessionIDs ?? []
+        let sessions = matched.filter { !archiveIDs.contains($0.sid) }
+        let archived = matched.filter { archiveIDs.contains($0.sid) }
         let rows = sessions.prefix(showAll ? sessions.count : Self.collapsedCount)
         return ScrollView(.vertical, showsIndicators: false) {
             // 用 Lazy：会话攒到几百个的时候，VStack 会把每一行连同 contextMenu
@@ -239,7 +263,10 @@ struct SessionsView: View {
                     errorBanner(err)
                 }
 
-                if sessions.isEmpty {
+                if let err = engine.archiveError { errorBanner(err) }
+                if engine.archivedSessionIDs == nil && engine.archiveError == nil && engine.lastError == nil {
+                    ProgressView("正在加载会话…").frame(maxWidth: .infinity).padding(.top, 48)
+                } else if matched.isEmpty {
                     if engine.loading && engine.sessions.isEmpty {
                         ProgressView("正在加载会话…")
                             .frame(maxWidth: .infinity)
@@ -265,88 +292,7 @@ struct SessionsView: View {
                         .accessibilityElement(children: .combine)
                     }
                 } else {
-                    ForEach(rows) { s in
-                        let current = s.sid == store.sessionId
-                        Button {
-                            Haptics.select()
-                            // 点进去 = 钉住引擎那条会话 + 把历史拉回来。
-                            // 以前只写了 `store.sessionId = s.sid` 就完事，
-                            // 历史一个字都看不到 —— 那正是「前后端不搭」的根
-                            if let row = engine.sessions.first(where: { $0.id == s.sid }) {
-                                store.openEngineSession(row)
-                            } else {
-                                // 刷新时条目已被移除，不能只改 ID 而保留旧会话内容。
-                                Task { await refreshList() }
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                // **在跑的那条，名字前面挂个转圈。**
-                                //
-                                // 引擎推 `api-session/status` 时就知道它跑没跑，
-                                // 以前这个字段收下来了但没画 —— 列表里看不出哪条在跑，
-                                // 得点进去才发现。转圈跟聊天页那颗同一个尺寸感
-                                if s.running {
-                                    ProgressView()
-                                        .scaleEffect(0.5)
-                                        .frame(width: 12, height: 12)
-                                }
-                                if current {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.body).foregroundStyle(Palette.blue)
-                                        .accessibilityHidden(true)
-                                }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(s.name)
-                                        .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: current ? .semibold : .regular))
-                                        .foregroundStyle(Palette.ink)
-                                        .lineLimit(1)
-                                    if !s.preview.isEmpty {
-                                        Text(s.preview)
-                                            .font(VisualTheme.isStudio ? .studio() : .system(.caption))
-                                            .foregroundStyle(Palette.dim)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if s.pinned {
-                                    Image(systemName: Icon.pin)
-                                        .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
-                                        .foregroundStyle(Palette.blue.opacity(0.7))
-                                        .accessibilityLabel("已置顶")
-                                }
-                                Text(s.time)
-                                    .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
-                                    .foregroundStyle(Palette.faint)
-                                    .frame(minWidth: 44, alignment: .trailing)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 13)
-                            .frame(minHeight: 56)
-                            .background {
-                                if current {
-                                    if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.ocean, recessed: true) }
-                                    else { RoundedRectangle(cornerRadius: 14).fill(Palette.ink.opacity(0.06)) }
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RowPressStyle())
-                        .accessibilityAddTraits(current ? .isSelected : [])
-                        .studioContext {
-                            Button {
-                                store.togglePin(s)
-                            } label: {
-                                Label(s.pinned ? "取消置顶" : "置顶",
-                                      systemImage: s.pinned ? "pin.slash" : "pin")
-                            }
-                            Button(role: .destructive) {
-                                store.deleteSession(s)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
+                    ForEach(rows) { s in sessionRow(s, archived: false) }
 
                     if sessions.count > Self.collapsedCount {
                         Button {
@@ -365,11 +311,150 @@ struct SessionsView: View {
                         }
                         .buttonStyle(RowPressStyle())
                     }
+                    if !archived.isEmpty {
+                        Button {
+                            showArchived.toggle()
+                        } label: {
+                            HStack {
+                                Label("已归档（\(archived.count)）", systemImage: "archivebox")
+                                Spacer()
+                                Image(systemName: showArchived ? "chevron.up" : "chevron.down")
+                            }
+                            .font(VisualTheme.isStudio ? .studio() : .subheadline)
+                            .foregroundStyle(Palette.inkSoft)
+                            .padding(.horizontal, 22)
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowPressStyle())
+                        if showArchived {
+                            ForEach(archived) { s in sessionRow(s, archived: true) }
+                        }
+                    }
                 }
             }
             .padding(.bottom, 190 + Screen.bottom)
         }
         .scrollDismissesKeyboard(VisualTheme.isStudio ? .automatic : .interactively)
+    }
+
+    private func sessionRow(_ s: Session, archived: Bool) -> some View {
+        let current = s.sid == store.sessionId
+        return HStack(spacing: 0) {
+            Button {
+                Haptics.select()
+                // 点进去 = 钉住引擎那条会话 + 把历史拉回来。
+                // 以前只写了 `store.sessionId = s.sid` 就完事，
+                // 历史一个字都看不到 —— 那正是「前后端不搭」的根
+                if let row = engine.sessions.first(where: { $0.id == s.sid }) {
+                    store.openEngineSession(row)
+                } else {
+                    // 刷新时条目已被移除，不能只改 ID 而保留旧会话内容。
+                    Task { await refreshList() }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    // **在跑的那条，名字前面挂个转圈。**
+                    //
+                    // 引擎推 `api-session/status` 时就知道它跑没跑，
+                    // 以前这个字段收下来了但没画 —— 列表里看不出哪条在跑，
+                    // 得点进去才发现。转圈跟聊天页那颗同一个尺寸感
+                    if s.running {
+                        ProgressView()
+                            .scaleEffect(0.5)
+                            .frame(width: 12, height: 12)
+                    }
+                    if current {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.body).foregroundStyle(Palette.blue)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(s.name)
+                            .font(VisualTheme.isStudio ? .studio() : .system(.callout, weight: current ? .semibold : .regular))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        if !s.preview.isEmpty {
+                            Text(s.preview)
+                                .font(VisualTheme.isStudio ? .studio() : .system(.caption))
+                                .foregroundStyle(Palette.dim)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if s.pinned && !archived {
+                        Image(systemName: Icon.pin)
+                            .font(VisualTheme.isStudio ? .studio() : .system(.caption2))
+                            .foregroundStyle(Palette.blue.opacity(0.7))
+                            .accessibilityLabel("已置顶")
+                    }
+                    Text(s.time)
+                        .font(VisualTheme.isStudio ? .studio() : .system(.footnote))
+                        .foregroundStyle(Palette.faint)
+                        .frame(minWidth: 44, alignment: .trailing)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 13)
+                .frame(minHeight: 56)
+                .background {
+                    if current {
+                        if VisualTheme.isStudio { StudioPanel(fill: StudioPalette.ocean, recessed: true) }
+                        else { RoundedRectangle(cornerRadius: 14).fill(Palette.ink.opacity(0.06)) }
+                    }
+                }
+                .padding(.leading, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RowPressStyle())
+            .accessibilityAddTraits(current ? .isSelected : [])
+            .studioContext { sessionActions(s, archived: archived) }
+            if engine.changingSessionID == s.sid {
+                ProgressView().frame(width: 44, height: 44)
+            } else {
+                Menu { sessionActions(s, archived: archived) } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Palette.dim)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(s.name)的会话操作")
+            }
+        }
+        .padding(.trailing, 6)
+        .disabled(engine.changingSessionID != nil)
+    }
+
+    @ViewBuilder
+    private func sessionActions(_ s: Session, archived: Bool) -> some View {
+        if !archived {
+            Button { store.togglePin(s) } label: {
+                Label(s.pinned ? "取消置顶" : "置顶", systemImage: s.pinned ? "pin.slash" : "pin")
+            }
+        }
+        if engine.archivedSessionIDs != nil {
+            Button { change(s, .archive(!archived)) } label: {
+                Label(archived ? "取消归档" : "归档", systemImage: archived ? "tray.and.arrow.up" : "archivebox")
+            }
+        }
+        Button(role: .destructive) { deleteTarget = s } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    @MainActor
+    private func change(_ s: Session, _ change: EngineState.SessionChange) {
+        Task { @MainActor in
+            do {
+                switch change {
+                case .delete:
+                    try await store.deleteSession(s)
+                case .archive(let archived):
+                    try await engine.changeSession(s.sid, .archive(archived))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if store.showSessions { actionError = error.localizedDescription }
+                else { store.approvalNotice = error.localizedDescription }
+            }
+        }
     }
 
     /// 列表拉不到时的提示条 + 重试

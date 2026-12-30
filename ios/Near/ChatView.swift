@@ -1899,18 +1899,11 @@ struct ChatView: View {
                         Label("引用", systemImage: "quote.opening")
                     }
 
-                    // 分叉 / 删除只对**本地这一轮**的气泡给。
-                    // 历史气泡是引擎那份账本的只读回放：删了只是本地消失，
-                    // 下次点进来又从引擎读回来；分叉也是基于本地 items 算的，
-                    // 拿历史当上下文分出来的是半截 —— 两个手势都不该出现在这儿
-                    if m.origin == .local {
-                        Button {
-                            withAnimation(Motion.spring(response: 0.24, dampingFraction: 0.82)) {
-                                store.fork(from: m.id)
-                            }
-                        } label: {
+                    if m.engineSeq != nil && !store.sessionId.isEmpty {
+                        Button { store.fork(from: m.id) } label: {
                             Label("从这里分叉", systemImage: "arrow.triangle.branch")
                         }
+                        .disabled(store.busy || store.forkingSession)
                     }
 
                     Button {
@@ -3059,6 +3052,12 @@ struct ChatView: View {
                 Text(store.sessionName)
                 if showJumpBottom { jumpBottomButton }
                 Button { store.newSession() } label: { Label("新会话", systemImage: "square.and.pencil") }
+                if !store.sessionId.isEmpty {
+                    Button { store.fork(from: nil) } label: {
+                        Label(store.forkingSession ? "正在分叉…" : "从最近完成的对话分叉", systemImage: "arrow.triangle.branch")
+                    }
+                    .disabled(store.busy || store.forkingSession)
+                }
                 Button { renameDraft = store.sessionName; showRename = true } label: { Label("重命名", systemImage: "pencil") }
                 Button { UIPasteboard.general.string = store.sessionId; toastText = "会话 ID 已复制" } label: {
                     Label("复制会话 ID", systemImage: "doc.on.doc")

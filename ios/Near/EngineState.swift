@@ -3,14 +3,13 @@ import Combine
 
 // MARK: - 引擎状态的镜像层
 
-/// App 侧的「引擎状态镜像」：**只读**那一半。
+/// App 侧的引擎状态镜像。会话操作以引擎回执为准。
 ///
 /// 为什么要有这一层：
 ///   App 里原来自己攒了一套本地会话（AppStore.sessions / SessionStore），
 ///   引擎那边其实也有会话、有标题、有模型 —— 两边各过各的，
 ///   结果就是引擎里明明叫「回复一个字：好」，列表上全是「新会话」。
-///   这里的定位是：引擎是唯一事实源，App 只负责读出来显示、
-///   以后再把操作转发过去。本地不保留第二份「应该叫什么」。
+///   引擎是唯一事实源。App 只转发操作、展示回包，不另存标题和归档状态。
 ///
 /// 为什么不塞进 `EngineChatService`：
 ///   那边跑的是 WebSocket 流 + 工具行，生命周期跟一条一元 RPC 完全不同，
@@ -35,6 +34,12 @@ final class EngineState: ObservableObject {
     /// 引擎里真实的会话列表，按 updatedAt 从新到旧。空就是引擎真没有会话，
     /// 不是"还没拉" —— 那种情况看 `loading`
     @Published private(set) var sessions: [EngineSessionRow] = []
+    // session/list 不带归档集合。nil 表示尚未取得 workspace 基线，不能当成全未归档。
+    @Published private(set) var archivedSessionIDs: Set<String>?
+    @Published private(set) var archiveError: String?
+    @Published private(set) var changingSessionID: String?
+    private var archiveRevision = 0
+    private var engineGeneration = 0
 
     /// 最近一次失败的原因。**不静默吞**：引擎没跑、cookie 过期、
     /// 接口 404、引擎自己 result.ok=false，全落这儿给界面兜底
@@ -202,6 +207,8 @@ final class EngineState: ObservableObject {
     /// 引擎重启 / 停止时调：上一轮进程的会话 id 在新进程里根本不存在，
     /// 留着只会让界面显示一堆点进去必然失败的行
     func reset() {
+        engineGeneration &+= 1
+        changingSessionID = nil
         inflight?.cancel()
         feedRefreshTask?.cancel()
         feedRefreshTask = nil
@@ -223,12 +230,126 @@ final class EngineState: ObservableObject {
     }
 
     private func clearSessions() {
+        archiveRevision &+= 1
+        archivedSessionIDs = nil
+        archiveError = nil
         sessions = []
         rawSessionListJSON = nil
         sessionItemKeys = []
         sessionProjectionKeys = []
         summaries = [:]
         liveRunning = [:]
+    }
+
+    // MARK: - 会话管理
+
+    func refreshArchives() async {
+        guard let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else { return }
+        archiveRevision &+= 1
+        let revision = archiveRevision
+        do {
+            let ids = try await EngineHTTPClient().archiveSnapshot(base: base, token: token)
+            guard !Task.isCancelled, revision == archiveRevision,
+                  base == NearEngine.shared.baseUrl, token == NearEngine.shared.token else { return }
+            archivedSessionIDs = ids
+            archiveError = nil
+        } catch {
+            guard !Task.isCancelled, revision == archiveRevision,
+                  base == NearEngine.shared.baseUrl, token == NearEngine.shared.token else { return }
+            archiveError = "归档分组读取失败，\(archivedSessionIDs == nil ? "暂列全部会话" : "保留上次分组")。\(Self.describe(error))"
+        }
+    }
+
+    enum SessionChange {
+        case archive(Bool)
+        case delete
+    }
+
+    func forkSession(_ source: String, atSeq: Int?, title: String) async throws -> (EngineSessionRow, String?) {
+        guard changingSessionID == nil, !source.isEmpty, let base = NearEngine.shared.baseUrl,
+              let token = NearEngine.shared.token else { throw EngineStateFailure("引擎尚未就绪或正在处理其他会话操作。") }
+        let generation = engineGeneration
+        changingSessionID = source
+        defer { if engineGeneration == generation { changingSessionID = nil } }
+        @MainActor func checkSource() throws {
+            try Task.checkCancellation()
+            guard generation == engineGeneration, base == NearEngine.shared.baseUrl,
+                  token == NearEngine.shared.token else { throw EngineStateFailure("引擎已切换，请刷新会话列表。") }
+        }
+        let client = EngineHTTPClient()
+        var request: [String: Any] = ["sessionId": source]
+        if let atSeq { request["atSeq"] = atSeq }
+        try checkSource()
+        let reply = try await client.call(base: base, token: token, endpoint: "session/fork", args: ["request": request])
+        try checkSource()
+        guard let value = reply.value as? [String: Any],
+              let child = value["sessionId"] as? String, !child.isEmpty, child != source else {
+            throw EngineStateFailure("引擎未返回有效的分叉会话 ID，请先刷新列表核对。")
+        }
+        // 普通分叉的列表投影不保证包含 forkLineage。将来源写入子会话标题，跨设备也能看到。
+        let parent = sessions.first(where: { $0.id == source })?.title ?? title
+        let name = "分叉 · \(parent.prefix(24)) · \(source.suffix(8))"
+        var row = EngineSessionRow(id: child, title: nil, updatedAt: nil)
+        var notice: String?
+        do {
+            let result = try await client.call(base: base, token: token, endpoint: "session/rename",
+                                               args: ["request": ["sessionId": child, "title": name]])
+            guard let value = result.value as? [String: Any], let title = value["title"] as? String,
+                  !title.isEmpty else { throw EngineStateFailure("引擎未确认标题") }
+            row.title = title
+        } catch {
+            // 分叉已经成功。命名失败不能重新 fork 或丢掉子会话。
+            notice = "分叉已创建，来源标题未保存。\(Self.describe(error))"
+        }
+        try checkSource()
+        noteEngineActivity()
+        return (row, notice)
+    }
+
+    func changeSession(_ id: String, _ change: SessionChange) async throws {
+        guard changingSessionID == nil, !id.isEmpty, !id.contains("/"), sessions.contains(where: { $0.id == id }),
+              let base = NearEngine.shared.baseUrl, let token = NearEngine.shared.token else {
+            throw EngineStateFailure("会话或引擎状态已变化，请刷新后重试。")
+        }
+        let generation = engineGeneration
+        changingSessionID = id
+        defer { if generation == engineGeneration { changingSessionID = nil } }
+        let client = EngineHTTPClient()
+        @MainActor func checkTarget() throws {
+            try Task.checkCancellation()
+            guard generation == engineGeneration, base == NearEngine.shared.baseUrl,
+                  token == NearEngine.shared.token else { throw EngineStateFailure("引擎已切换，请刷新会话列表。") }
+        }
+        try checkTarget()
+        switch change {
+        case .archive(let archived):
+            let method = archived ? "workspace/archiveSession" : "workspace/unarchiveSession"
+            let reply: EngineHTTPClient.Reply
+            do {
+                reply = try await client.call(base: base, token: token, endpoint: method,
+                                              args: ["request": ["sessionId": id]])
+            } catch EngineStateFailure.remote(code: "workspace/session-active", message: _) {
+                throw EngineStateFailure("会话仍有活动任务，请结束后再归档。")
+            }
+            try checkTarget()
+            guard let value = reply.value as? [String: Any],
+                  let ids = value["archivedSessionIds"] as? [String], ids.contains(id) == archived else {
+                throw EngineStateFailure("引擎没有确认归档状态，请刷新后核对。")
+            }
+            archiveRevision &+= 1
+            archivedSessionIDs = Set(ids)
+            archiveError = nil
+        case .delete:
+            try await client.deleteSession(base: base, token: token, id: id)
+            try checkTarget()
+            // 旧 list 可能在删除前已取到数据，禁止它再把这条会话放回来。
+            inflight?.cancel()
+            archiveRevision &+= 1
+            archivedSessionIDs?.remove(id)
+            sessions.removeAll { $0.id == id }
+            summaries[id] = nil
+            liveRunning[id] = nil
+        }
     }
 
     // MARK: - 跟着引擎自己刷新（不是轮询）
@@ -671,6 +792,97 @@ final class EngineHTTPClient {
 
     /// 手里只这一张
     private func cookieHeader(base: String) -> String { cachedCookie }
+
+    // 单独取一帧工作区基线。不要在聊天的 WebSocket 上抢读 follow 或中断消息流。
+    func archiveSnapshot(base: String, token: String) async throws -> Set<String> {
+        try await authorize(base: base, token: token, force: false)
+        guard var parts = URLComponents(string: Self.join(base, "/api/remote.mux")) else {
+            throw EngineStateFailure("工作区连接地址无效")
+        }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        guard let url = parts.url else { throw EngineStateFailure("工作区连接地址无效") }
+        var request = URLRequest(url: url)
+        request.setValue(cookieHeader(base: base), forHTTPHeaderField: "Cookie")
+        let socket = session.webSocketTask(with: request)
+        let stream = UUID().uuidString
+        let frame: [String: Any] = ["type": "open", "streamId": stream, "endpoint": "workspace/follow",
+                                    "payload": ["args": [String: Any]()]]
+        let data = try JSONSerialization.data(withJSONObject: frame)
+        try Task.checkCancellation()
+        socket.resume()
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer {
+            timeout.cancel()
+            socket.cancel(with: .normalClosure, reason: nil)
+        }
+        return try await withTaskCancellationHandler {
+            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            while true {
+                try Task.checkCancellation()
+                let bytes: Data
+                switch try await socket.receive() {
+                case .string(let text): bytes = Data(text.utf8)
+                case .data(let data): bytes = data
+                @unknown default: throw EngineStateFailure("工作区响应格式未知")
+                }
+                guard let envelope = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      envelope["streamId"] as? String == stream else { continue }
+                guard envelope["type"] as? String == "item",
+                      let item = envelope["value"] as? [String: Any], item["type"] as? String == "baseline",
+                      let value = item["value"] as? [String: Any],
+                      let ids = value["archivedSessionIds"] as? [String] else {
+                    throw EngineStateFailure("workspace/follow 未返回归档集合")
+                }
+                return Set(ids)
+            }
+        } onCancel: {
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
+    // 原生桥的删除接口独立于 Typert。先问当前宿主，确认支持才提交一次，不重试写请求。
+    func deleteSession(base: String, token: String, id: String) async throws {
+        try await authorize(base: base, token: token, force: false)
+        func send(_ path: String, body: Data? = nil) async throws -> [String: Any] {
+            try Task.checkCancellation()
+            guard let url = URL(string: Self.join(base, "/dsh-go/v1/sessions/" + path)) else {
+                throw EngineStateFailure("删除地址无效")
+            }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            req.setValue(cookieHeader(base: base), forHTTPHeaderField: "Cookie")
+            if let body {
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+            }
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            guard status == 200, let value, value["error"] == nil else {
+                let detail = value?["error"] as? [String: Any]
+                switch detail?["code"] as? String {
+                case "session-active": throw EngineStateFailure("会话仍有任务运行，请结束后再删除。")
+                case "session-related": throw EngineStateFailure("会话关联了计划任务，请先处理这些任务。")
+                case "writer-held": throw EngineStateFailure("会话正在写入，请稍后重试。")
+                case "not-found": throw EngineStateFailure("引擎未找到此会话，请刷新列表。")
+                case "unavailable": throw EngineStateFailure("当前引擎未启用安全删除。")
+                default: throw EngineStateFailure("引擎未确认删除（HTTP \(status)），请刷新后核对。")
+                }
+            }
+            return value
+        }
+        let capability = try await send("deletion")
+        guard capability["supported"] as? Bool == true, capability["version"] as? Int == 1 else {
+            throw EngineStateFailure("当前引擎不支持安全删除，已保留会话。")
+        }
+        let reply = try await send("delete", body: JSONSerialization.data(withJSONObject: ["sessionId": id]))
+        guard reply["deleted"] as? Bool == true, reply["sessionId"] as? String == id else {
+            throw EngineStateFailure("删除回执与会话不符，请刷新后核对。")
+        }
+    }
 
     // MARK: 一元调用
 

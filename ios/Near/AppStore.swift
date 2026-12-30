@@ -178,6 +178,9 @@ final class AppStore: ObservableObject {
         stopContinuousVoice()
         clearVoiceQueue()
         sessionGeneration &+= 1
+        forkTask?.cancel()
+        forkTask = nil
+        forkingSession = false
         openingSession?.cancel()
         openingSession = nil
         if let round = siriRound {
@@ -212,7 +215,7 @@ final class AppStore: ObservableObject {
         historyUnknownTypes = []
         historyError = nil
         historyHasMore = false
-        // 换屏或本地分叉时，工作区和两个会话投影都要撤下。
+        // 换屏时，工作区和两个会话投影都要撤下。
         applyWorkspaceFromEngine("")
         historyOldestSeq = nil
         let generation = sessionGeneration
@@ -575,20 +578,17 @@ final class AppStore: ObservableObject {
         openSession(stored)
     }
 
-    /// 删掉一屏。
-    ///
-    /// 引擎没有「删会话」这条 RPC（`session` 命名空间里只有 create / cancel /
-    /// fork / rename / events / page …，实测列了一遍），所以这里只能清**本地**：
-    /// 磁盘缓存 + 置顶标记。引擎里那条还在，下次刷新列表它照样回来 ——
-    /// 界面不要假装删掉了
-    func deleteSession(_ s: Session) {
+    /// 只在引擎确认删除后清除该 ID 的本地附属数据。迟到的回执不能切掉另一屏。
+    @MainActor
+    func deleteSession(_ s: Session) async throws {
+        let generation = sessionGeneration
+        if sessionId == s.sid && busy { throw EngineStateFailure("当前会话正在运行，请先结束任务。") }
+        try await EngineState.shared.changeSession(s.sid, .delete)
+        guard !Task.isCancelled else { return }
         SessionStore.shared.delete(s.sid)
         PinStore.shared.setPinned(s.sid, false)
-        if s.sid == sessionId {
-            newSession()
-        }
-        // 列表不用在这儿重排：`PinStore.pinned` 变了视图自己会刷，
-        // 引擎那份列表（`EngineState.sessions`）本来就不受本地删除影响
+        if sessionGeneration == generation, sessionId == s.sid { newSession() }
+        await EngineState.shared.refreshSessions(force: true)
     }
     // `sheetOpen` 删了。
     //
@@ -1922,39 +1922,51 @@ final class AppStore: ObservableObject {
         applyRunState(.idle, elapsedMs: nil)
     }
 
-    /// 从这里分叉：把这条之前的上下文整段留下，后面的砍掉，当成一个新会话接着聊。
-    ///
-    /// **本地只做"这一屏显示什么"**：真正的分叉在引擎那边是 `session/fork`，
-    /// 这一轮没接（未实测）。不收窄的话，下一句话会带着半截上下文进**原来那条**
-    /// 引擎会话，看着像分叉其实没分
-    func fork(from id: UUID) {
-        guard let idx = items.firstIndex(where: {
-            if case .msg(let m) = $0 { return m.id == id }
-            return false
-        }) else { return }
+    @Published private(set) var forkingSession = false
+    private var forkTask: Task<Void, Never>?
 
-        invalidateSessionTasks()
-        let keep = Array(items.prefix(through: idx))
-        items = keep
-        optimistic = optimistic.filter { entry in
-            keep.contains(where: { $0.id == entry.value })
+    /// nil 由引擎选最后一个完整轮次。指定消息时只使用日志序号，绝不用屏幕行号。
+    @MainActor
+    func fork(from id: UUID?) {
+        guard !forkingSession, !busy, !sessionId.isEmpty else { return }
+        var boundary: Int?
+        if let id {
+            guard let item = items.first(where: { $0.id == id }),
+                  case .msg(let message) = item, let seq = message.engineSeq else {
+                approvalNotice = "这条消息还没有引擎记录，暂时不能分叉。"
+                return
+            }
+            boundary = seq
         }
-        optimisticLoose = optimisticLoose.compactMapValues { ids in
-            let alive = ids.filter { id in keep.contains(where: { $0.id == id }) }
-            return alive.isEmpty ? nil : alive
+        let source = sessionId, generation = sessionGeneration, revision = sentMessageRevision
+        let title = sessionName
+        forkingSession = true
+        forkTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.sessionGeneration == generation {
+                    self.forkingSession = false
+                    self.forkTask = nil
+                }
+            }
+            do {
+                let (child, notice) = try await EngineState.shared.forkSession(source, atSeq: boundary, title: title)
+                guard !Task.isCancelled, self.sessionGeneration == generation, self.sessionId == source else { return }
+                guard revision == self.sentMessageRevision, !self.busy else {
+                    self.approvalNotice = "分叉已创建，可从会话列表打开。"
+                    return
+                }
+                // 到此才交接游标和绑定。子会话从自身的第一页和 follow 重建上下文。
+                self.forkTask = nil
+                self.seqCursor.reset()
+                self.openEngineSession(child)
+                self.chromeHidden = false
+                self.approvalNotice = notice
+            } catch {
+                guard !Task.isCancelled, self.sessionGeneration == generation, self.sessionId == source else { return }
+                self.approvalNotice = "分叉未确认，请检查会话列表。\(error.localizedDescription)"
+            }
         }
-        isEmptySession = keep.isEmpty
-        chromeHidden = false
-        // 分叉出去就是一屏新的：引擎会话绑定摘掉，下一句话由引擎新开一条
-        sessionId = ""
-        EngineChatService.shared.unbindEngineSession()
-        // **游标也要归零。** `fork` 之后那条会话由引擎新开、seq 从 0 起，
-        // 兜底轮询带旧会话的最大 seq 当 `afterSeq` 会大于所有记录 ——
-        // 一旦 socket 半死就彻底静默，一条记录也补不回来。
-        // `resetEngineSession` 里是明确调了它的，这里漏了
-        seqCursor.reset()
-        reducer.reset()
-        applyRunState(.idle, elapsedMs: nil)
     }
 
     func startNewSession() {

@@ -746,7 +746,8 @@ final class EngineEventReducer {
             old.text = Self.merge(old.text, text)
             if !thinking.isEmpty { old.thinking = Self.merge(old.thinking, thinking) }
             old.addReplyFiles(files)
-            if old.engineSeq == nil { old.engineSeq = event.seq }
+            // 助手的一条气泡可能合并多条日志。分叉要包含最后一次已提交的更新。
+            if let seq = event.seq { old.engineSeq = max(old.engineSeq ?? seq, seq) }
             items[idx] = .msg(old)
             return old
         }
