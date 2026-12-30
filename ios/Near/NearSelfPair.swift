@@ -173,7 +173,7 @@ final class NearSelfPair {
         try NearPairStore.save(record)
     }
 
-    func localPort() async throws -> UInt16 {
+    func localPort() async throws -> UInt16? {
         try checkService()
         services.browse()
         defer { stop() }
@@ -191,7 +191,7 @@ final class NearSelfPair {
         }
         // 无本机公告时仅尝试已有诊断用的本机端口，不扫描、不联系外部设备。
         // 必须经 NearTunnel + 配对记录验签后才可开启屏幕服务。
-        if services.port == 0 { return 49152 }
+        if services.port == 0 { return nil }
         guard settled >= 3, let port = UInt16(exactly: services.port), port >= 49152, port != 62078 else {
             throw NearPhoneFailure("没有唯一有效的本机配对端口，请确认系统配对状态。")
         }

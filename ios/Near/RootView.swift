@@ -145,7 +145,7 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-            NearTunnelCheck.shared.cancel()
+            NearTunnelCheck.shared.cancel(reason: "设备即将锁定")
         }
         .onReceive(NearSpeaker.shared.$playbackPhase.removeDuplicates()) { value in
             NearLiveActivity.shared.reading(value, sessionId: store.sessionId, name: store.sessionName)

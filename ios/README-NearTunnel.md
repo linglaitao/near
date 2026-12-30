@@ -2,6 +2,33 @@
 
 目标是在 iOS 27 及以上的同一台 iPhone 上完成配对、建立回环、准备开发者服务和前台操控。用户不需要电脑中继、导入电脑配对文件或另装 VPN。开发者模式、系统授权和合规签名仍然必需。真机结果以当前重签安装包为准。
 
+## build-537 / 540 在 5G 下显示状态 3，VPN 图标很快消失
+
+保留现有配对，先在系统设置里**连上一张 Wi-Fi 网络**，也可试另一台手机的热点。只打开 Wi-Fi 开关不够。回 Near 重新连接即可，无需电脑。
+
+build-540（e8067ab）的 NearTunnelPanel.swift 第 471–490、579–584 行依次探测 49152、62078，每个端口最多休眠 30 次，每次 50 ms。都不通时第 514 行先记录 VPN 状态，第 357 行的 defer 随后调用 finish，主 App 在第 331 行主动请求停止 VPN。这能解释 3.18 秒和图标消失。仅凭图标无法确认系统是否也在断开，或手机上哪个服务在监听。
+
+本次修改保留第一轮时限。首选 RemotePairing 端口超时、没有配对端口接通且未检测到本地网络权限被拒时，在同一条 VPN 上只补测首选端口一次，最长再等 3 秒。没有动态公告时两次首测加一次补测的等待预算约 6 秒。明确拒绝连接时不重复试该端口。结束或取消后仍关闭本次 VPN。
+
+[LocalDevVPN 的 iOS 27.0 实测](https://github.com/jkcoxson/LocalDevVPN/issues/31)记录了纯蜂窝下 VPN 已连接但虚拟地址不通。[Poki 的记录](https://github.com/JosssphZhou/poki/blob/main/docs/ios-loopback.md#cellular-connections-and-automation)也有类似现象。现有证据无法确认所有 iOS 27、运营商和机型的表现相同。Near 仍会在蜂窝网络尝试连接。
+
+### 看懂断开记录
+
+高级诊断和「复制连接诊断」带有构建提交号和本次编号。两端用同一系统运行时间计算相对毫秒数。NearTunnel 只往配置指定的 App Group（默认 group.com.near.app.WQ）的 near-tunnel-stages.json 写入阶段、错误域和码、汇总计数。若看不到记录，可在「设置 → 引擎 → 运行日志」导出，按编号对照主 App 的 vpn 与扩展的 NearTunnel。
+
+- 主 App 记录请求停止前的 VPN 状态及原因。若已观察到 VPN 先行断开或正在断开，不重复发停止请求。收到系统的 [stopTunnel](https://developer.apple.com/documentation/networkextension/nepackettunnelprovider/stoptunnel%28with%3Acompletionhandler%3A%29) 回调时，扩展写入 NEProviderStopReason。用户或应用请求这类原因码本身无法区分来源，要看主 App 的调用时间。
+- [stopVPNTunnel](https://developer.apple.com/documentation/networkextension/nevpnconnection/stopvpntunnel%28%29) 异步返回。主 App 等状态变为已断开或无效后，再查 [fetchLastDisconnectError](https://developer.apple.com/documentation/networkextension/nevpnconnection/fetchlastdisconnecterror%28completionhandler%3A%29)。系统只给最近错误，没有启动编号。无错误码、未确认断开、回调超时分别显示。缺失扩展结束记录不能单独证明崩溃。
+- 扩展等 setTunnelNetworkSettings 成功、挂上读取才调用启动完成回调。失败时记录错误域和码，8 秒未回调记 NearTunnel.Settings -1001。[readPackets](https://developer.apple.com/documentation/networkextension/nepackettunnelflow/readpackets%28completionhandler%3A%29) 没有错误参数，分别看回调次数、空批次和包数。扩展主动取消时区分写回失败（NearTunnel.Loopback 1）与达到时限。
+
+### 在手机上定位故障
+
+同一台手机分别在纯蜂窝、接入 Wi-Fi 后点「高级诊断 → 测试 VPN 端口」。每轮结束后先「复制连接诊断」，再开始下一轮。对照各自的编号查看 Bonjour 是否公告了新端口、VPN 配置与状态、各端口实际用时、系统错误和扩展计数。可再切回蜂窝重测。不要删除配对。
+
+- Swift 探测用 [requiredLocalEndpoint](https://developer.apple.com/documentation/network/nwparameters/requiredlocalendpoint) 绑定 10.7.0.2，正式连接在 Native/Reach.rs 用同一源地址。都只连接 10.7.0.1。[路径接口类型](https://developer.apple.com/documentation/network/nwpath/usesinterfacetype(_:))可能包含 VPN 底层的物理网络，不能单凭「蜂窝」「其他」判断绕过或命中了 VPN。
+- 先看同编号的设置完成和读取启动记录。未取得扩展记录时计数未知。若已启动读取且收包为零，只能确认快照时没看到包。若有收包但反射为零，检查包族、端点、分片及首部校验。写回失败会停止隧道。
+- SYN、SYN+ACK、RST 是通过校验的包的累计标志计数，包含重传以及这条路由上的其他 TCP 流量，不能归到单个端口。写回成功仅表示系统接受写入。以各次 TCP 结果判断端口是否接通。POSIX 61 表示连接被拒，可能没有监听者。限时内无应答无法判断监听状态。
+- 10.7.0.1 是反射用的虚拟地址。扩展只把包写回本机，没有在这个地址启动服务器。配对记录和 Bonjour 公告都不能证明服务正在接受连接。仅 62078 通时只能说明 lockdown 端口可达。正式连接要先接通 RemotePairing（本机公告端口或默认 49152），通过验签再协商第二端口，建立 TLS-PSK 通道后才得到 RSD 的地址和端口。按 RSD 的服务目录判断是否需要镜像。首轮 TCP 不通时，尚未走到这一步。
+
 ## 从 build-535 升级
 
 旧版在 VPN 状态 3 之后还要等指令 7 回包，后续端口也依赖指令 3 和 4。空回包会让程序在发起 TCP 之前退出。截图中的共享记录是扩展阶段日志，不能据此判断配对凭据丢失或空回包的系统原因。升级后先保留原配对，直接点「连接本机并开启屏幕会话」。
