@@ -4,10 +4,10 @@ import UIKit
 
 /// 桌面小组件读的那把钥匙（App Group）。
 ///
-/// **必须跟 App 侧 `NearLiveActivity.suite` 一致。** 自签时如果描述文件里
+/// 和主应用读取相同的 NearTunnelGroup，旧配置回退到原有默认组。自签时如果描述文件里
 /// 没勾 App Group，`UserDefaults(suiteName:)` 会返回 nil → 小组件显示占位文案，
 /// 不崩；那条「没数据」本身就是没勾 group 的信号
-private let nearWidgetSuite = "group.com.near.app.WQ"
+private let nearWidgetSuite = NearTunnelTrace.configuredGroup(default: "group.com.near.app.WQ")
 
 struct NearWidgetEntry: TimelineEntry {
     let date: Date

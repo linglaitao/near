@@ -144,8 +144,9 @@ final class NearLiveActivity {
     }
 
     private func publishWidget(_ value: Snapshot) {
-        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.suite) != nil,
-              let group = UserDefaults(suiteName: Self.suite) else { return }
+        let suite = NearTunnelTrace.configuredGroup(default: Self.suite)
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suite) != nil,
+              let group = UserDefaults(suiteName: suite) else { return }
         group.set(value.key, forKey: "near.widget.key")
         group.set(value.key == "idle" ? "在呢" : value.text, forKey: "near.widget.text")
         group.set(value.name, forKey: "near.widget.session")

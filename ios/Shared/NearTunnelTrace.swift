@@ -24,11 +24,12 @@ enum NearTunnelTrace {
     }
 
     private static let io = DispatchQueue(label: "com.near.tunnel.diagnostics", qos: .utility)
-    // 重签可在两端 Info.plist 同时指定实际组名。绝不尝试无关的已授权组。
-    static var group: String {
-        let configured = Bundle.main.object(forInfoDictionaryKey: "NearTunnelGroup") as? String
-        return configured ?? "group.com.near.app.WQ"
+    // 主程序、隧道和小组件只用各自 Info.plist 明确指定的组，不枚举签名里的其他组。
+    static func configuredGroup(default fallback: String) -> String {
+        Bundle.main.object(forInfoDictionaryKey: "NearTunnelGroup") as? String ?? fallback
     }
+
+    static let group = configuredGroup(default: "group.com.near.app.WQ")
 
     private static var url: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?

@@ -1,0 +1,5 @@
+# 只在显式选择此入口时覆盖三个 target。个人签名配置不进仓库。
+include:
+  - project.yml
+  - path: Signing.local/targets.json
+    relativePaths: false

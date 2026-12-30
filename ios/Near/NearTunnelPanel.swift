@@ -87,12 +87,13 @@ struct NearTunnelPanel: View {
             Text("当前构建不支持本机直连，请使用真机版本。")
             #endif
             DisclosureGroup("高级诊断") {
+                Text(tunnel.bundleSummary).font(.caption).textSelection(.enabled)
                 if !tunnel.diagnostic.isEmpty { Text(tunnel.diagnostic).font(.caption).textSelection(.enabled) }
                 if !tunnel.attempt.isEmpty {
                     Text("本次日志编号 \(tunnel.attempt) · 系统日志筛选 NearTunnel / vpn")
                         .font(.caption).textSelection(.enabled)
                     Button("复制连接诊断") {
-                        UIPasteboard.general.string = "NearTunnel [\(tunnel.attempt)] · iOS \(UIDevice.current.systemVersion)\n\(tunnel.note)\n\(tunnel.diagnostic)"
+                        UIPasteboard.general.string = "NearTunnel [\(tunnel.attempt)] · iOS \(UIDevice.current.systemVersion)\n\(tunnel.bundleSummary)\n\(tunnel.note)\n\(tunnel.diagnostic)"
                     }.disabled(tunnel.testing)
                 }
                 Text("端口测试不会发起配对。临时 VPN 可能断开其他 VPN，测试结束后会断开。")
@@ -147,6 +148,21 @@ final class NearTunnelCheck: ObservableObject {
     @Published private(set) var attempt = ""
     @Published private(set) var diagnostic = ""
     @Published private(set) var paired = false
+    // 包内声明在本次安装期间固定。实际共享权限仍由容器和钥匙串的读写结果判断。
+    let bundleSummary: String = {
+        func description(_ name: String, _ bundle: Bundle?) -> String {
+            guard let bundle else { return "\(name) · 未找到" }
+            let group = bundle.infoDictionary?["NearTunnelGroup"] as? String
+            return "\(name) · \(bundle.bundleIdentifier ?? "无 ID") · \(group ?? "未声明组")"
+        }
+        var lines = ["安装包声明（Bundle ID / App Group）", description("Near", Bundle.main)]
+        for name in ["NearTunnel", "NearWidget"] {
+            let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent(name + ".appex")
+            lines.append(description(name, url.flatMap { Bundle(url: $0) }))
+        }
+        return lines.joined(separator: "\n")
+    }()
+
     var summary: String {
         if connected { return "本机已连接" }
         if testing { return "处理中…" }

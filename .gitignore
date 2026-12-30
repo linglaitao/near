@@ -2,6 +2,9 @@
 Thumbs.db
 node_modules/
 *.ipa
+*.mobileprovision
+*.p12
+/ios/Signing.local/
 owner-ipa-private.pem
 __pycache__/
 ios/Near.xcodeproj/
